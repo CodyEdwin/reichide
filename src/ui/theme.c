@@ -1,0 +1,141 @@
+/*
+ * reichide/ui/theme.c — palette + GtkCssProvider management.
+ */
+#include "reichide/ui/theme.h"
+
+#include <gtk/gtk.h>
+#include <string.h>
+
+static const RhThemeColors COLORS = {
+    .app_bg = "#08040f",
+    .panel_bg = "#0d0618",
+    .bar_bg = "#0a0512",
+    .border = "#3b1d5c",
+    .fg = "#c9ffdd",
+    .dim = "#7f9b8c",
+    .accent = "#7b2cbf",
+    .editor_bg = "#0a0512",
+    .editor_fg = "#d7dde5",
+    .editor_gutter_bg = "#07030d",
+    .editor_gutter_fg = "#5b6678",
+    .editor_gutter_active_fg = "#c9ffdd",
+    .editor_current_line = "#141024",
+    .editor_bracket_bg = "#3b1d5c",
+    .editor_bracket_fg = "#ffffff",
+    .syntax_keyword = "#c792ea",
+    .syntax_string = "#a5e075",
+    .syntax_char = "#b5e08a",
+    .syntax_comment = "#6b7a8f",
+    .syntax_number = "#f6a465",
+    .syntax_annotation = "#ffd580",
+};
+
+static GtkCssProvider *app_provider;
+
+const RhThemeColors *rh_theme_colors(void) {
+    return &COLORS;
+}
+
+/* Strip characters that could break out of a CSS string in font_family. */
+static char *safe_font_family(const char *family) {
+    GString *out = g_string_new(NULL);
+    if (family != NULL) {
+        for (const char *p = family; *p != '\0'; p++) {
+            if (*p == '"' || *p == '\'' || *p == ';' || *p == '{' ||
+                *p == '}' || *p == '\n' || *p == '\r') {
+                continue;
+            }
+            g_string_append_c(out, *p);
+        }
+    }
+    if (out->len == 0) {
+        g_string_append(out, "JetBrainsMono Nerd Font");
+    }
+    return g_string_free(out, FALSE);
+}
+
+void rh_theme_apply_css(const RhSettings *settings) {
+    const RhThemeColors *c = &COLORS;
+    GtkSettings *gtk_settings = gtk_settings_get_default();
+    if (gtk_settings != NULL) {
+        g_object_set(gtk_settings, "gtk-interface-color-scheme",
+                     GTK_INTERFACE_COLOR_SCHEME_DARK, NULL);
+    }
+    char *family = safe_font_family(
+        settings != NULL ? rh_settings_get_font_family(settings) : NULL);
+    int font_size = settings != NULL ? rh_settings_get_font_size(settings) : 12;
+    char *css = g_strdup_printf(
+        "* { -gtk-icon-style: symbolic; }\n"
+        "window, window.csd, window.solid-csd, .rh-app { background-color: %s; color: %s; }\n"
+        ".titlebar, headerbar, windowhandle, .rh-bar { background-color: %s; color: %s;"
+        "  border-bottom: 1px solid %s; box-shadow: none; }\n"
+        "windowtitle { color: %s; font-weight: 600; }\n"
+        "windowcontrols button, headerbar button, .titlebar button {"
+        "  background: transparent; border: none; color: %s;"
+        "  min-height: 24px; min-width: 24px; padding: 2px 7px; }\n"
+        "windowcontrols button:hover, headerbar button:hover,"
+        "  .titlebar button:hover { background-color: %s; color: #ffffff; }\n"
+        "menubar, .rh-menubar { background-color: %s; color: %s; padding: 0 4px; }\n"
+        "menubar > item, .rh-menubar > item { color: %s; padding: 4px 8px; }\n"
+        "menubar > item:hover, .rh-menubar > item:hover { background-color: %s;"
+        "  color: #ffffff; border-radius: 4px; }\n"
+        "popover, popover.menu, popover.background { background-color: %s;"
+        "  color: %s; border: 1px solid %s; }\n"
+        "popover modelbutton:hover { background-color: %s; color: #ffffff; }\n"
+        "notebook, notebook > header { background-color: %s; }\n"
+        "notebook > header tab { color: %s; padding: 5px 10px; min-height: 0; }\n"
+        "notebook > header tab:checked { color: %s; background-color: %s;"
+        "  border-bottom: 2px solid %s; }\n"
+        "paned > separator { background-color: %s; min-width: 1px; min-height: 1px; }\n"
+        ".rh-sidebar { background-color: %s; color: %s; }\n"
+        ".rh-sidebar row { padding: 3px 4px; border-radius: 4px; }\n"
+        ".rh-sidebar row:selected { background-color: %s; color: #ffffff; }\n"
+        ".rh-status { background-color: %s; color: %s;"
+        "  border-top: 1px solid %s; padding: 3px 8px; font-size: 11px; }\n"
+        ".rh-editor { background-color: %s; }\n"
+        ".rh-gutter { background-color: %s; }\n"
+        ".rh-editor-view { background-color: %s; color: %s;"
+        "  caret-color: #3ddc84; font-family: \"%s\", monospace;"
+        "  font-size: %dpx; }\n"
+        ".rh-editor-view text selection { background-color: %s; color: #ffffff; }\n"
+        ".rh-output { background-color: %s; color: %s;"
+        "  font-family: \"%s\", monospace; font-size: 11px; padding: 6px; }\n"
+        "button { background-color: %s; color: %s; border: 1px solid %s;"
+        "  border-radius: 6px; padding: 4px 10px; }\n"
+        "button:hover { background-color: %s; color: #ffffff; }\n"
+        "entry, spinbutton { background-color: %s; color: %s;"
+        "  border: 1px solid %s; border-radius: 6px; padding: 4px 6px; }\n"
+        "label.dim-label { color: %s; }\n",
+        c->app_bg, c->fg,
+        c->bar_bg, c->fg, c->border,
+        c->fg, c->fg, c->accent,
+        c->bar_bg, c->fg,
+        c->fg, c->accent,
+        c->panel_bg, c->fg, c->border,
+        c->accent,
+        c->panel_bg,
+        c->dim, c->fg, c->panel_bg, c->accent,
+        c->border,
+        c->panel_bg, c->fg,
+        c->accent,
+        c->bar_bg, c->dim, c->border,
+        c->editor_bg,
+        c->editor_gutter_bg,
+        c->editor_bg, c->editor_fg, family, font_size,
+        c->accent,
+        c->editor_bg, c->editor_fg, family,
+        c->panel_bg, c->fg, c->border,
+        c->accent,
+        c->editor_bg, c->editor_fg, c->border,
+        c->dim);
+    g_free(family);
+
+    if (app_provider == NULL) {
+        app_provider = gtk_css_provider_new();
+        gtk_style_context_add_provider_for_display(
+            gdk_display_get_default(), GTK_STYLE_PROVIDER(app_provider),
+            GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    gtk_css_provider_load_from_string(app_provider, css);
+    g_free(css);
+}

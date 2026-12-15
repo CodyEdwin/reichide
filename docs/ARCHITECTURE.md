@@ -1,0 +1,60 @@
+# Architecture
+
+## Processes
+
+```
+reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
+  ui/ editor/tree/settings/theme                    protocol/ dispatcher
+  core/ util/settings/workspace/syntax              gradle/ (isolated Tooling loader)
+  engine/ client (GIOChannel watch, no threads)     lsp/ (jdtls)  agent/ (opencode ACP)
+                                                                 │
+                                                    Gradle Tooling API daemon
+                                                    jdtls (LSP over stdio, Content-Length)
+                                                    opencode acp (ACP over stdio)
+```
+
+- The UI process never blocks on Gradle/LSP/ACP: the engine is a child process;
+  requests carry ids, responses correlate by id, server events carry
+  `{"event":"...","data":{...}}`. The C client watches the child's stdout fd in
+  the GTK main loop (no worker threads in the UI process).
+- The Java engine keeps only small protocol/Gradle-facade classes on its own
+  classpath (gson + engine classes). The Gradle Tooling API implementation
+  (`gradle.tooling.ToolingGradleBackend`) is loaded by `BackendLoader` in a
+  child-first class loader whose URLs are the engine code source plus the
+  selected Gradle installation's `lib/*.jar` and `lib/plugins/*.jar`. This
+  keeps startup independent of Gradle and avoids bundling Gradle jars.
+- jdtls and opencode are external system installations discovered at runtime
+  (settings override), never bundled. Their child processes are owned by the
+  engine and use stdio protocols (LSP Content-Length frames; ACP JSON-RPC).
+
+## C packages
+
+| Package | Files | Responsibility |
+| --- | --- | --- |
+| `core` | util, settings, workspace, syntax | pure GLib modules; no GTK; unit-tested |
+| `engine` | engine.c | spawn Java engine, line framing, pending response table, event dispatch |
+| `ui` | theme, editor, project_tree, settings_dialog, app | GTK4 widgets and controller |
+
+All public C types are opaque structs (`Rh*`) with explicit ownership in
+headers. `ui/app.c` owns the window, tabs (`RhEditorTab`), settings, project
+tree and engine; tabs own their `RhEditor`; `RhProjectTree` takes ownership of
+the scanned `RhNode` tree.
+
+## Java packages
+
+| Package | Responsibility |
+| --- | --- |
+| `protocol` | JSON-RPC codec, Dispatcher (worker pool), EventSink, StdioEventSink |
+| `util` | Gson configuration/defensive accessors, Argv tokenizer, LineOutputStream |
+| `gradle` | GradleDiscovery (pure), GradleInstallation, GradleService facade, BackendLoader, GradleBackend |
+| `gradle.tooling` | Tooling API implementation (sync/run/cancel, streaming output) |
+| `lsp` (planned/in progress) | jdtls discovery/process lifecycle, LSP JSON-RPC framing, semantic tokens/diagnostics |
+| `agent` (planned) | opencode ACP lifecycle, sessions, permissions, streaming |
+
+## Data formats
+
+- Settings: `~/.config/reichide/settings.ini` (GKeyFile groups `general`,
+  `editor`, `gradle`, `agent`, `jdtls`, `window`), written atomically.
+- Engine protocol: `docs/PROTOCOL.md` (one compact JSON object per line).
+- jdtls workspace data: `~/.cache/reichide/jdtls`; opencode uses its own
+  `~/.config/opencode` / `~/.local/share/opencode`.

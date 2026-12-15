@@ -1,0 +1,122 @@
+# AGENTS — reichide
+
+## Scope
+
+`reichide` is the native desktop Java IDE. It owns the GTK 4/C UI process, the
+headless Java engine (Gradle Tooling API, compiler integration, OpenCode ACP
+client), packaging and its tests. It does not own the Android app
+(`ReichArch`), the desktop shell (`reichdesk`) or OS tooling (`reich-os`).
+
+## Quality bar (standing user requirement)
+
+**HIGHEST QUALITY. NO CORNER CUTTING. NO KNOWN BUGS. FULL TESTS.**
+
+- **ALWAYS BE AS MODULAR AS POSSIBLE — everywhere, without exception.**
+  Split code by responsibility into small modules/classes; one public job per
+  module; narrow interfaces; real encapsulation (opaque structs in C, private
+  fields in Java, no reach-through); prefer new focused files over growing
+  existing ones; refactor when a module starts doing too much. Do not wait to
+  be asked.
+- **COMMENT EVERYTHING that matters.** Every file has a header comment stating
+  its responsibility and ownership rules; every public function/type documents
+  what it does, parameters, return/ownership and thread assumptions; every
+  non-trivial block explains *why*, not just what. No noise comments and no
+  commented-out code.
+- **Package cleanly.** C modules live in `src/core/`, `src/protocol/`,
+  `src/engine/`, `src/ui/`, with matching headers under `include/reichide/`
+  and `rh_` namespaced symbols; Java code lives in responsibility-based
+  packages under `org.reicharch.ide.engine.*`; install assets live under
+  `packaging/` and are installed into standard FHS locations
+  (`/usr/local/bin`, `/usr/local/lib/reichide`, `/usr/share/applications`,
+  `/usr/share/icons`) by `make install`. Keep packaging metadata versioned
+  from one source of truth (`Makefile` VERSION).
+- UI thread never blocks on filesystem scans, network, Gradle or agent I/O.
+- Checked allocations and file descriptors; every callback has a clear owner
+  and lifetime; no use-after-free/dangling pointers; compile with
+  `-Wall -Wextra` and zero warnings.
+- Every behavior is covered by a test that runs in `make test`; tests must be
+  deterministic and pass 100% before commit.
+- Document limitations honestly in `INTENT.md`, `STATE`-like notes and
+  `CHANGELOG.md`; never claim a feature is done before its test passes.
+
+## Language profile
+
+- **C first** (GTK 4, GLib, Cairo, Pango) for the native UI and core logic:
+  smallest memory/disk footprint, consistent with `reich-comp`.
+- **Python** when it is the best tool for developer scripts, build/test
+  automation and tooling helpers; do not add Python as a runtime dependency of
+  the IDE.
+- **Java only where the JVM is required**: the headless engine for Gradle
+  Tooling API / javac / ACP client (Gradle is JVM-only), using the JDK already
+  on the system. Never Kotlin. No Rust, Electron, Node, JavaFX.
+
+## Versioning and release standards
+
+- Follow `VERSIONING.md` (shared ReichArch SemVer profile): PATCH for fixes and
+  internal work only; MINOR (reset PATCH to 0) for new user-visible capability
+  or milestone; MAJOR for breaking changes or 1.0. Start at `0.1.0`.
+- Every shipped change updates `CHANGELOG.md` and appends to `LEDGER.md`
+  (narrative, append-only). Architectural choices go in `docs/DECISIONS.md`.
+- Update `INTENT.md` when a milestone or a non-negotiable changes.
+
+## Hard rules
+
+1. Never touch DRM/SurfaceFlinger or Android's shared mounts; the IDE is a
+   normal desktop app.
+2. Bind any local sockets/IPC to loopback/stdio; validate paths; don't follow
+   workspace symlinks outside the workspace for agent file writes.
+3. Never bundle `opencode`, the JDK, or Gradle; locate them at runtime, with
+   settings overrides.
+4. Do not add heavyweight runtimes/libraries. Gson (Apache-2.0, ~280 KB) is
+   vendored in `engine/lib/` for JSON-RPC because writing a JSON parser is
+   riskier than the space saving; everything else in C uses system GLib/
+   json-glib/GTK 4.
+5. Keep the default Java engine heap bounded (`-Xms16m -Xmx256m`) and one
+   Gradle daemon per configured Gradle home.
+6. After installing/updating the Android app for integration testing, use
+   `../reicharch/scripts/restart-app.sh` so the app is relaunched automatically.
+7. All tests must pass (`make test`) before every commit. Do not commit
+   generated `.class`/object binaries; only source, assets, docs and tests.
+
+## Layout
+
+```
+src/ include/reichide/   C GTK4 UI + core modules
+engine/src/              headless Java engine (Gradle Tooling API + ACP)
+engine/tests/            Java test runner
+tests/                   C unit tests
+scripts/                 build/test/install helpers
+docs/                    ARCHITECTURE.md, DECISIONS.md
+assets/                  icons, .desktop templates
+```
+
+## Build / test / run
+
+```sh
+make                 # build C binary + Java engine
+make test            # build and run all C + Java tests (must be 0 failures)
+make smoke           # launch the GTK app in smoke mode (needs a display)
+make install         # install to /usr/local (+ .desktop entry)
+scripts/run-tests.sh # same as make test
+```
+
+The JDK/Gradle already installed in the rootfs are used; no network is needed
+after the initial Gson copy.
+
+## Essential integrations
+
+- **Eclipse JDT LS (jdtls)** is a first-class requirement: implement a real
+  LSP client in the Java engine (Content-Length framed JSON-RPC over stdio),
+  feed it Gradle's classpath/source roots, and surface diagnostics,
+  completion, hover, definition, references, formatting, code actions,
+  rename and symbols in the editor. Discover jdtls from settings/PATH/common
+  locations; keep its workspace data under `~/.cache/reichide/jdtls`.
+- **OpenCode ACP** (`opencode acp`) is a first-class requirement: agent panel
+  with sessions, streaming, permissions, diffs and context attach.
+- **Gradle Tooling API** is the source of truth for project/build models,
+  never shell-parsing `gradle` output for build semantics.
+
+## History
+
+- 0.1.0 — initial foundation: SemVer profile, C GTK4 shell/editor/tree/settings,
+  Java engine IPC with Gradle discovery/sync/run, unit tests and smoke mode.

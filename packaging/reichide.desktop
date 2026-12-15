@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ReichIDE
+GenericName=Java IDE
+Comment=Native Java IDE with full Gradle integration, jdtls and OpenCode
+Exec=/usr/local/bin/reichide
+Icon=reichide
+Terminal=false
+Categories=Development;IDE;Java;
+StartupNotify=true
+StartupWMClass=reichide
