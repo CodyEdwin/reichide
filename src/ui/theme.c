@@ -28,6 +28,10 @@ static const RhThemeColors COLORS = {
     .syntax_comment = "#6b7a8f",
     .syntax_number = "#f6a465",
     .syntax_annotation = "#ffd580",
+    .syntax_type = "#ffcb6b",
+    .syntax_method = "#82aaff",
+    .syntax_parameter = "#fdcd6d",
+    .syntax_variable = "#89ddff",
 };
 
 static GtkCssProvider *app_provider;
@@ -98,6 +102,9 @@ void rh_theme_apply_css(const RhSettings *settings) {
         "  caret-color: #3ddc84; font-family: \"%s\", monospace;"
         "  font-size: %dpx; }\n"
         ".rh-editor-view text selection { background-color: %s; color: #ffffff; }\n"
+        ".rh-hover, popover.rh-hover { background-color: %s; color: %s;"
+        "  border: 1px solid %s; }\n"
+        ".rh-hover label { color: %s; font-size: 11px; }\n"
         ".rh-output { background-color: %s; color: %s;"
         "  font-family: \"%s\", monospace; font-size: 11px; padding: 6px; }\n"
         "button { background-color: %s; color: %s; border: 1px solid %s;"
@@ -123,6 +130,7 @@ void rh_theme_apply_css(const RhSettings *settings) {
         c->editor_gutter_bg,
         c->editor_bg, c->editor_fg, family, font_size,
         c->accent,
+        c->panel_bg, c->fg, c->border, c->fg,
         c->editor_bg, c->editor_fg, family,
         c->panel_bg, c->fg, c->border,
         c->accent,

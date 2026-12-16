@@ -4,9 +4,14 @@ Native desktop Java IDE for ReichArch and Linux desktops: C/GTK 4 UI, a
 headless Java engine for Gradle Tooling API / compiler / language-server /
 OpenCode ACP integration, and zero heavyweight runtimes.
 
-- **Editor**: tabs, line numbers, Java syntax highlighting, current-line and
-  bracket highlight, auto-indent, undo/redo, atomic save, dirty tracking,
-  workspace tree.
+- **Editor**: tabs, line numbers, Java syntax highlighting plus jdtls
+  semantic tokens, diagnostic squiggles, current-line and bracket highlight,
+  auto-indent, undo/redo, atomic save, dirty tracking, workspace tree.
+- **Java language intelligence**: Eclipse JDT LS via the engine LSP client —
+  hover (F1), go to definition (F12), find references (Shift+F12), completion
+  (Ctrl+Space), format document (Ctrl+Shift+F), rename (F2), restart server;
+  Java menu and status-bar indicator; fallback regex highlighting when jdtls
+  is absent.
 - **Settings**: all preferences persisted atomically in
   `~/.config/reichide/settings.ini` (General, Editor, Gradle, Agent,
   Language Server pages).
@@ -14,8 +19,11 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader
   from the selected Gradle installation, so the engine starts without Gradle.
-- **Roadmap**: Gradle version/JVM management, jdtls LSP integration (in
-  progress), OpenCode ACP agent panel, terminal, debugger; see `INTENT.md`,
+- **JDKs**: always Eclipse Temurin — JDK 21 (`/opt/temurin/jdk-21`) for the
+  engine, Gradle and projects, JDK 25 (`/opt/temurin/jdk-25`) as the jdtls
+  runtime.
+- **Roadmap**: Gradle version/JVM selection UI, code actions/symbols,
+  OpenCode ACP agent panel, terminal, debugger; see `INTENT.md`,
   `VERSIONING.md`, `docs/ARCHITECTURE.md`.
 
 ## Build, test, run
@@ -28,10 +36,11 @@ make install         # install to /usr/local + desktop entry/icon (may need sudo
 ./build/reichide [folder] [file.java]
 ```
 
-Requirements: GTK 4, json-glib, gio-unix, GLib (dev packages), a JDK 17+
-(`JAVA_HOME` or `/usr/lib/jvm/java-21-openjdk-arm64`) and an installed Gradle
-distribution (for the Tooling API compile-time jar; runtime uses the Gradle
-selected in Settings).
+Requirements: GTK 4, json-glib, gio-unix, GLib (dev packages), Eclipse
+Temurin JDK 21 and 25 (`packaging/install-temurin.sh`, installed under
+`/opt/temurin`), jdtls (`packaging/install-jdtls.sh`, auto-discovered from
+`/opt/jdtls` or Settings) and an installed Gradle distribution (for the
+Tooling API compile-time jar; runtime uses the Gradle selected in Settings).
 
 ## Repository standards
 

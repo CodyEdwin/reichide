@@ -61,4 +61,46 @@ void rh_editor_set_cursor_callback(RhEditor *self, RhEditorCursorFunc cb,
                                    gpointer user_data);
 void rh_editor_get_cursor(const RhEditor *self, int *line, int *column);
 
+/* ---- LSP integration hooks ------------------------------------------- */
+
+/* Semantic token span in GtkTextBuffer character offsets; @type is a
+ * server-legend token type name ("keyword", "method", "type", ...). The
+ * editor copies/stores nothing: tags are applied immediately. */
+typedef struct {
+    int start_char;
+    int end_char;
+    const char *type;
+} RhSemanticSpan;
+
+void rh_editor_set_semantic_spans(RhEditor *self,
+                                  const RhSemanticSpan *spans, guint n_spans);
+void rh_editor_clear_semantic_spans(RhEditor *self);
+
+/* Diagnostics drawn as squiggly underlines; severity matches LSP
+ * (1 error, 2 warning, 3 info, 4 hint). */
+void rh_editor_clear_lsp_diagnostics(RhEditor *self);
+void rh_editor_add_lsp_diagnostic(RhEditor *self, int start_char,
+                                  int end_char, int severity,
+                                  const char *message);
+
+/* Convert between LSP (0-based line, UTF-16 character) and buffer character
+ * offsets. offset_from_lsp returns -1 when line is out of range. */
+int rh_editor_offset_from_lsp(const RhEditor *self, int line, int character);
+void rh_editor_lsp_from_offset(const RhEditor *self, int offset, int *line,
+                               int *character);
+
+/* Text/document access used by the LSP bridge. rh_editor_get_text returns
+ * newly allocated UTF-8 text (caller frees). */
+char *rh_editor_get_text(const RhEditor *self, gsize *out_len);
+int rh_editor_get_cursor_offset(const RhEditor *self);
+void rh_editor_set_cursor_offset(RhEditor *self, int offset);
+gboolean rh_editor_get_selection(const RhEditor *self, int *start_char,
+                                 int *end_char);
+/* Replace [start_char, end_char) with @text as one undoable edit. */
+gboolean rh_editor_replace_range(RhEditor *self, int start_char, int end_char,
+                                 const char *text);
+
+/* Show a dismissible popover near the cursor (hover/completion text). */
+void rh_editor_show_popup(RhEditor *self, const char *text);
+
 #endif /* REICHIDE_UI_EDITOR_H */

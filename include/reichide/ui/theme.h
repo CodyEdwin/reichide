@@ -33,6 +33,10 @@ typedef struct {
     const char *syntax_comment;
     const char *syntax_number;
     const char *syntax_annotation;
+    const char *syntax_type;
+    const char *syntax_method;
+    const char *syntax_parameter;
+    const char *syntax_variable;
 } RhThemeColors;
 
 /* Static palette; never NULL, caller does not free. */

@@ -47,8 +47,13 @@ client), packaging and its tests. It does not own the Android app
   automation and tooling helpers; do not add Python as a runtime dependency of
   the IDE.
 - **Java only where the JVM is required**: the headless engine for Gradle
-  Tooling API / javac / ACP client (Gradle is JVM-only), using the JDK already
-  on the system. Never Kotlin. No Rust, Electron, Node, JavaFX.
+  Tooling API / javac / LSP / ACP client (Gradle and Eclipse JDT LS are
+  JVM-only). Never Kotlin. No Rust, Electron, Node, JavaFX.
+- **Always use Eclipse Temurin JDKs when a JDK is needed.** Install the pinned
+  Temurin JDK 21 (`/opt/temurin/jdk-21`, full JDK for the engine/Gradle and
+  Java projects) and JDK 25 (`/opt/temurin/jdk-25`, runtime for jdtls 1.64)
+  with `packaging/install-temurin.sh`. `Makefile`, `rh_engine_find_java()` and
+  `JdkDiscovery` prefer Temurin over `/usr/lib/jvm` system runtimes.
 
 ## Versioning and release standards
 
@@ -65,8 +70,9 @@ client), packaging and its tests. It does not own the Android app
    normal desktop app.
 2. Bind any local sockets/IPC to loopback/stdio; validate paths; don't follow
    workspace symlinks outside the workspace for agent file writes.
-3. Never bundle `opencode`, the JDK, or Gradle; locate them at runtime, with
-   settings overrides.
+3. Never bundle `opencode`, `jdtls`, the JDK, or Gradle; locate them at
+   runtime, with settings overrides. Only Eclipse Temurin JDKs are used for
+   building/running the IDE and jdtls (install script is pinned by SHA-256).
 4. Do not add heavyweight runtimes/libraries. Gson (Apache-2.0, ~280 KB) is
    vendored in `engine/lib/` for JSON-RPC because writing a JSON parser is
    riskier than the space saving; everything else in C uses system GLib/
@@ -100,8 +106,10 @@ make install         # install to /usr/local (+ .desktop entry)
 scripts/run-tests.sh # same as make test
 ```
 
-The JDK/Gradle already installed in the rootfs are used; no network is needed
-after the initial Gson copy.
+Eclipse Temurin JDK 21/25 are installed under `/opt/temurin` by
+`packaging/install-temurin.sh`; `make` prefers them. jdtls is installed by
+`packaging/install-jdtls.sh` into `/opt/jdtls`. Gradle comes from the wrapper
+cache or `GRADLE_HOME`; no network is needed once those are present.
 
 ## Essential integrations
 
@@ -120,3 +128,7 @@ after the initial Gson copy.
 
 - 0.1.0 — initial foundation: SemVer profile, C GTK4 shell/editor/tree/settings,
   Java engine IPC with Gradle discovery/sync/run, unit tests and smoke mode.
+- 0.2.0 — Temurin JDK 21/25 policy, jdtls discovery/lifecycle/LSP engine
+  (`lsp.*`), semantic highlighting, diagnostics, hover/definition/references/
+  completion/format/rename in the editor, LSP bridge + UTF-16 position tests,
+  real jdtls integration test.

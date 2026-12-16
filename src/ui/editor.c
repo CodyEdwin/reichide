@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "reichide/core/syntax.h"
+#include "reichide/core/textpos.h"
 #include "reichide/core/util.h"
 #include "reichide/ui/theme.h"
 
@@ -39,6 +40,7 @@ struct _RhEditor {
     gboolean java_source;
     guint highlight_source;
     guint gutter_source;
+    GtkWidget *popup;
 
     /* copied preferences */
     int tab_width;
@@ -54,6 +56,66 @@ struct _RhEditor {
     RhEditorCursorFunc cursor_cb;
     gpointer cursor_user_data;
 };
+
+static const char *const SEMANTIC_TYPES[] = {
+    "namespace", "type", "class", "enum", "interface", "struct",
+    "typeParameter", "parameter", "variable", "property", "enumMember",
+    "event", "function", "method", "macro", "keyword", "modifier",
+    "comment", "string", "number", "regexp", "operator", "decorator",
+};
+
+static const char *semantic_color_for(const char *type) {
+    const RhThemeColors *c = rh_theme_colors();
+    if (type == NULL) {
+        return NULL;
+    }
+    if (g_strcmp0(type, "namespace") == 0) {
+        return c->syntax_type;
+    }
+    if (g_strcmp0(type, "type") == 0 || g_strcmp0(type, "class") == 0 ||
+        g_strcmp0(type, "enum") == 0 || g_strcmp0(type, "interface") == 0 ||
+        g_strcmp0(type, "struct") == 0 ||
+        g_strcmp0(type, "typeParameter") == 0) {
+        return c->syntax_type;
+    }
+    if (g_strcmp0(type, "method") == 0 || g_strcmp0(type, "function") == 0) {
+        return c->syntax_method;
+    }
+    if (g_strcmp0(type, "parameter") == 0) {
+        return c->syntax_parameter;
+    }
+    if (g_strcmp0(type, "variable") == 0 || g_strcmp0(type, "property") == 0 ||
+        g_strcmp0(type, "enumMember") == 0 || g_strcmp0(type, "event") == 0) {
+        return c->syntax_variable;
+    }
+    if (g_strcmp0(type, "keyword") == 0 || g_strcmp0(type, "modifier") == 0 ||
+        g_strcmp0(type, "operator") == 0 || g_strcmp0(type, "macro") == 0) {
+        return c->syntax_keyword;
+    }
+    if (g_strcmp0(type, "comment") == 0) {
+        return c->syntax_comment;
+    }
+    if (g_strcmp0(type, "string") == 0 || g_strcmp0(type, "regexp") == 0) {
+        return c->syntax_string;
+    }
+    if (g_strcmp0(type, "number") == 0) {
+        return c->syntax_number;
+    }
+    if (g_strcmp0(type, "decorator") == 0) {
+        return c->syntax_annotation;
+    }
+    return NULL;
+}
+
+static void add_diag_tag(GtkTextTagTable *table, const char *name,
+                         PangoUnderline style, const char *color) {
+    GdkRGBA rgba;
+    gdk_rgba_parse(&rgba, color);
+    gtk_text_tag_table_add(table, g_object_new(
+        GTK_TYPE_TEXT_TAG, "name", name, "underline", style,
+        "underline-rgba", &rgba, NULL));
+}
+
 
 /* ---- helpers ---------------------------------------------------------- */
 
@@ -399,6 +461,118 @@ static void update_bracket_highlight(RhEditor *self) {
     g_free(full);
 }
 
+void rh_editor_clear_semantic_spans(RhEditor *self) {
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    GtkTextIter start;
+    GtkTextIter end;
+    gtk_text_buffer_get_bounds(self->buffer, &start, &end);
+    GtkTextTagTable *table = gtk_text_buffer_get_tag_table(self->buffer);
+    for (size_t i = 0; i < G_N_ELEMENTS(SEMANTIC_TYPES); i++) {
+        char *tag_name = g_strdup_printf("rh_sem_%s", SEMANTIC_TYPES[i]);
+        GtkTextTag *tag = gtk_text_tag_table_lookup(table, tag_name);
+        if (tag != NULL) {
+            gtk_text_buffer_remove_tag(self->buffer, tag, &start, &end);
+        }
+        g_free(tag_name);
+    }
+}
+
+void rh_editor_set_semantic_spans(RhEditor *self, const RhSemanticSpan *spans,
+                                  guint n_spans) {
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    rh_editor_clear_semantic_spans(self);
+    if (spans == NULL || n_spans == 0) {
+        return;
+    }
+    int char_count = gtk_text_buffer_get_char_count(self->buffer);
+    GtkTextTagTable *table = gtk_text_buffer_get_tag_table(self->buffer);
+    for (guint i = 0; i < n_spans; i++) {
+        int start = MAX(0, MIN(spans[i].start_char, char_count));
+        int end = MAX(0, MIN(spans[i].end_char, char_count));
+        if (end <= start || spans[i].type == NULL) {
+            continue;
+        }
+        char *tag_name = g_strdup_printf("rh_sem_%s", spans[i].type);
+        GtkTextTag *tag = gtk_text_tag_table_lookup(table, tag_name);
+        g_free(tag_name);
+        if (tag == NULL) {
+            continue;
+        }
+        GtkTextIter it_start;
+        GtkTextIter it_end;
+        gtk_text_buffer_get_iter_at_offset(self->buffer, &it_start, start);
+        gtk_text_buffer_get_iter_at_offset(self->buffer, &it_end, end);
+        gtk_text_buffer_apply_tag(self->buffer, tag, &it_start, &it_end);
+    }
+}
+
+static void clear_diag_tags(RhEditor *self) {
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    GtkTextIter start;
+    GtkTextIter end;
+    gtk_text_buffer_get_bounds(self->buffer, &start, &end);
+    GtkTextTagTable *table = gtk_text_buffer_get_tag_table(self->buffer);
+    static const char *const names[] = {"rh_diag_error", "rh_diag_warning",
+                                        "rh_diag_info", "rh_diag_hint"};
+    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
+        GtkTextTag *tag = gtk_text_tag_table_lookup(table, names[i]);
+        if (tag != NULL) {
+            gtk_text_buffer_remove_tag(self->buffer, tag, &start, &end);
+        }
+    }
+}
+
+void rh_editor_clear_lsp_diagnostics(RhEditor *self) {
+    clear_diag_tags(self);
+}
+
+void rh_editor_add_lsp_diagnostic(RhEditor *self, int start_char,
+                                  int end_char, int severity,
+                                  const char *message) {
+    (void)message; /* reserved for future hover/popover detail */
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    int char_count = gtk_text_buffer_get_char_count(self->buffer);
+    int start = MAX(0, MIN(start_char, char_count));
+    int end = MAX(0, MIN(end_char, char_count));
+    if (end < start) {
+        int tmp = start;
+        start = end;
+        end = tmp;
+    }
+    if (end == start) {
+        if (start >= char_count) {
+            return;
+        }
+        end = start + 1;
+    }
+    const char *tag_name = "rh_diag_info";
+    switch (severity) {
+    case 1: tag_name = "rh_diag_error"; break;
+    case 2: tag_name = "rh_diag_warning"; break;
+    case 3: tag_name = "rh_diag_info"; break;
+    case 4: tag_name = "rh_diag_hint"; break;
+    default: break;
+    }
+    GtkTextTag *tag = gtk_text_tag_table_lookup(
+        gtk_text_buffer_get_tag_table(self->buffer), tag_name);
+    if (tag == NULL) {
+        return;
+    }
+    GtkTextIter it_start;
+    GtkTextIter it_end;
+    gtk_text_buffer_get_iter_at_offset(self->buffer, &it_start, start);
+    gtk_text_buffer_get_iter_at_offset(self->buffer, &it_end, end);
+    gtk_text_buffer_apply_tag(self->buffer, tag, &it_start, &it_end);
+}
+
 /* ---- buffer signal handlers ------------------------------------------ */
 
 static void on_buffer_changed(GtkTextBuffer *buffer, gpointer user_data) {
@@ -408,6 +582,7 @@ static void on_buffer_changed(GtkTextBuffer *buffer, gpointer user_data) {
         return;
     }
     self->dirty = TRUE;
+    rh_editor_clear_semantic_spans(self);
     schedule_highlight(self);
     schedule_gutter_redraw(self);
     update_current_line_tag(self);
@@ -505,6 +680,22 @@ static void create_syntax_tags(RhEditor *self) {
         colors->syntax_annotation, NULL));
     gtk_text_tag_table_add(table, g_object_new(
         GTK_TYPE_TEXT_TAG, "name", "rh_tok_identifier", NULL));
+    /* Created after regex tags so their foreground wins when jdtls supplies
+     * semantic tokens. */
+    for (size_t i = 0; i < G_N_ELEMENTS(SEMANTIC_TYPES); i++) {
+        const char *color = semantic_color_for(SEMANTIC_TYPES[i]);
+        if (color == NULL) {
+            continue;
+        }
+        char *tag_name = g_strdup_printf("rh_sem_%s", SEMANTIC_TYPES[i]);
+        gtk_text_tag_table_add(table, g_object_new(
+            GTK_TYPE_TEXT_TAG, "name", tag_name, "foreground", color, NULL));
+        g_free(tag_name);
+    }
+    add_diag_tag(table, "rh_diag_error", PANGO_UNDERLINE_ERROR, "#e05a5a");
+    add_diag_tag(table, "rh_diag_warning", PANGO_UNDERLINE_ERROR, "#e0a53a");
+    add_diag_tag(table, "rh_diag_info", PANGO_UNDERLINE_SINGLE, "#7b8794");
+    add_diag_tag(table, "rh_diag_hint", PANGO_UNDERLINE_SINGLE, "#7f9b8c");
     self->current_line_tag = gtk_text_buffer_create_tag(
         self->buffer, "rh_current_line", "paragraph-background",
         colors->editor_current_line, NULL);
@@ -670,6 +861,8 @@ gboolean rh_editor_load_file(RhEditor *self, const char *path, GError **error) {
     rh_editor_set_path(self, path);
     self->java_source = is_java_path(path);
     self->dirty = FALSE;
+    rh_editor_clear_semantic_spans(self);
+    clear_diag_tags(self);
     update_current_line_tag(self);
     update_bracket_highlight(self);
     schedule_highlight(self);
@@ -757,4 +950,202 @@ void rh_editor_get_cursor(const RhEditor *self, int *line, int *column) {
     if (column != NULL) {
         *column = gtk_text_iter_get_line_offset(&cursor) + 1;
     }
+}
+
+int rh_editor_offset_from_lsp(const RhEditor *self, int line, int character) {
+    if (self == NULL || self->buffer == NULL || line < 0) {
+        return -1;
+    }
+    int line_count = gtk_text_buffer_get_line_count(self->buffer);
+    if (line >= line_count) {
+        return -1;
+    }
+    GtkTextIter iter;
+    gtk_text_buffer_get_iter_at_line(self->buffer, &iter, line);
+    int base = gtk_text_iter_get_offset(&iter);
+    GtkTextIter line_end = iter;
+    if (!gtk_text_iter_ends_line(&line_end)) {
+        gtk_text_iter_forward_to_line_end(&line_end);
+    }
+    char *text = gtk_text_buffer_get_text(self->buffer, &iter, &line_end, FALSE);
+    gsize bytes = strlen(text);
+    gsize units = character < 0 ? 0 : (gsize)character;
+    gsize byte_off = rh_utf8_bytes_for_utf16_prefix(text, bytes, units);
+    glong chars = g_utf8_pointer_to_offset(text, text + byte_off);
+    g_free(text);
+    return base + (int)chars;
+}
+
+void rh_editor_lsp_from_offset(const RhEditor *self, int offset, int *line,
+                               int *character) {
+    if (line != NULL) {
+        *line = 0;
+    }
+    if (character != NULL) {
+        *character = 0;
+    }
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    int char_count = gtk_text_buffer_get_char_count(self->buffer);
+    offset = MAX(0, MIN(offset, char_count));
+    GtkTextIter iter;
+    gtk_text_buffer_get_iter_at_offset(self->buffer, &iter, offset);
+    int line_no = gtk_text_iter_get_line(&iter);
+    GtkTextIter line_start = iter;
+    gtk_text_iter_set_line_offset(&line_start, 0);
+    int col_chars = offset - gtk_text_iter_get_offset(&line_start);
+    GtkTextIter line_end = line_start;
+    if (!gtk_text_iter_ends_line(&line_end)) {
+        gtk_text_iter_forward_to_line_end(&line_end);
+    }
+    char *text = gtk_text_buffer_get_text(self->buffer, &line_start, &line_end,
+                                          FALSE);
+    glong len_chars = g_utf8_strlen(text, -1);
+    if (col_chars > len_chars) {
+        col_chars = (int)len_chars;
+    }
+    const char *ptr = g_utf8_offset_to_pointer(text, col_chars);
+    gsize byte_len = (gsize)(ptr - text);
+    int units = (int)rh_utf16_units_for_utf8_prefix(text, byte_len);
+    g_free(text);
+    if (line != NULL) {
+        *line = line_no;
+    }
+    if (character != NULL) {
+        *character = units;
+    }
+}
+
+char *rh_editor_get_text(const RhEditor *self, gsize *out_len) {
+    if (self == NULL || self->buffer == NULL) {
+        if (out_len != NULL) {
+            *out_len = 0;
+        }
+        return g_strdup("");
+    }
+    GtkTextIter start;
+    GtkTextIter end;
+    gtk_text_buffer_get_bounds(self->buffer, &start, &end);
+    char *text = gtk_text_buffer_get_text(self->buffer, &start, &end, FALSE);
+    if (out_len != NULL) {
+        *out_len = strlen(text);
+    }
+    return text;
+}
+
+int rh_editor_get_cursor_offset(const RhEditor *self) {
+    if (self == NULL || self->buffer == NULL) {
+        return 0;
+    }
+    GtkTextIter cursor;
+    gtk_text_buffer_get_iter_at_mark(self->buffer, &cursor,
+                                     gtk_text_buffer_get_insert(self->buffer));
+    return gtk_text_iter_get_offset(&cursor);
+}
+
+void rh_editor_set_cursor_offset(RhEditor *self, int offset) {
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    int char_count = gtk_text_buffer_get_char_count(self->buffer);
+    offset = MAX(0, MIN(offset, char_count));
+    GtkTextIter iter;
+    gtk_text_buffer_get_iter_at_offset(self->buffer, &iter, offset);
+    gtk_text_buffer_place_cursor(self->buffer, &iter);
+    gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(self->text_view), &iter, 0.15,
+                                 FALSE, 0.0, 0.0);
+}
+
+gboolean rh_editor_get_selection(const RhEditor *self, int *start_char,
+                                 int *end_char) {
+    if (self == NULL || self->buffer == NULL) {
+        return FALSE;
+    }
+    GtkTextIter start;
+    GtkTextIter end;
+    if (!gtk_text_buffer_get_selection_bounds(self->buffer, &start, &end)) {
+        return FALSE;
+    }
+    gtk_text_iter_order(&start, &end);
+    if (start_char != NULL) {
+        *start_char = gtk_text_iter_get_offset(&start);
+    }
+    if (end_char != NULL) {
+        *end_char = gtk_text_iter_get_offset(&end);
+    }
+    return TRUE;
+}
+
+gboolean rh_editor_replace_range(RhEditor *self, int start_char, int end_char,
+                                 const char *text) {
+    if (self == NULL || self->buffer == NULL || text == NULL) {
+        return FALSE;
+    }
+    int char_count = gtk_text_buffer_get_char_count(self->buffer);
+    int start = MAX(0, MIN(start_char, char_count));
+    int end = MAX(0, MIN(end_char, char_count));
+    if (end < start) {
+        int tmp = start;
+        start = end;
+        end = tmp;
+    }
+    if (start == end && text[0] == '\0') {
+        return TRUE;
+    }
+    gtk_text_buffer_begin_user_action(self->buffer);
+    if (end > start) {
+        GtkTextIter it_start;
+        GtkTextIter it_end;
+        gtk_text_buffer_get_iter_at_offset(self->buffer, &it_start, start);
+        gtk_text_buffer_get_iter_at_offset(self->buffer, &it_end, end);
+        gtk_text_buffer_delete(self->buffer, &it_start, &it_end);
+    }
+    if (text[0] != '\0') {
+        GtkTextIter where;
+        gtk_text_buffer_get_iter_at_offset(self->buffer, &where, start);
+        gtk_text_buffer_insert(self->buffer, &where, text, -1);
+    }
+    gtk_text_buffer_end_user_action(self->buffer);
+    return TRUE;
+}
+
+void rh_editor_show_popup(RhEditor *self, const char *text) {
+    if (self == NULL || self->text_view == NULL || text == NULL) {
+        return;
+    }
+    if (self->popup == NULL) {
+        self->popup = gtk_popover_new();
+        gtk_widget_add_css_class(self->popup, "rh-hover");
+        GtkWidget *label = gtk_label_new("");
+        gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+        gtk_label_set_max_width_chars(GTK_LABEL(label), 80);
+        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+        gtk_widget_set_margin_top(label, 8);
+        gtk_widget_set_margin_bottom(label, 8);
+        gtk_widget_set_margin_start(label, 10);
+        gtk_widget_set_margin_end(label, 10);
+        gtk_popover_set_child(GTK_POPOVER(self->popup), label);
+        gtk_widget_set_parent(self->popup, self->text_view);
+    }
+    GtkWidget *label = gtk_popover_get_child(GTK_POPOVER(self->popup));
+    gtk_label_set_text(GTK_LABEL(label), text);
+    GtkTextIter cursor;
+    gtk_text_buffer_get_iter_at_mark(self->buffer, &cursor,
+                                     gtk_text_buffer_get_insert(self->buffer));
+    GdkRectangle rect;
+    gtk_text_view_get_iter_location(GTK_TEXT_VIEW(self->text_view), &cursor,
+                                    &rect);
+    int wx = 0;
+    int wy = 0;
+    gtk_text_view_buffer_to_window_coords(GTK_TEXT_VIEW(self->text_view),
+                                          GTK_TEXT_WINDOW_WIDGET, rect.x,
+                                          rect.y, &wx, &wy);
+    rect.x = wx;
+    rect.y = wy;
+    if (rect.height < 18) {
+        rect.height = 18;
+    }
+    gtk_popover_set_pointing_to(GTK_POPOVER(self->popup), &rect);
+    gtk_popover_popup(GTK_POPOVER(self->popup));
 }

@@ -40,3 +40,43 @@ remains for when jdtls is unavailable.
 
 Adopted `VERSIONING.md` shared across ReichArch projects: PATCH for fixes,
 MINOR for new capabilities/milestones, MAJOR for breaking changes/1.0.
+
+## ADR-005: Separate JVM for jdtls and project/Gradle (2026-12-15)
+
+**Decision:** `JdkDiscovery` classifies runtimes as full JDK (javac) or JRE.
+jdtls 1.64 runs on the newest installed runtime (JDK 25) because Eclipse
+4.42 requires it, while `JAVA_HOME`, `PATH` and `java.configuration.runtimes`
+for Buildship/Gradle projects use the best full compiler JDK compatible with
+Gradle (JDK 21, preferring Eclipse Temurin). Runtime names are deduplicated
+per major and the chosen project JDK is marked `default`.
+
+**Why:** A newer JRE-only system runtime lacks `javac`, which made Buildship
+fail with missing `JAVA_COMPILER` capability; conversely old Gradle 8.x cannot
+compile scripts on Java 25. Separating the two concerns makes both work.
+
+## ADR-006: Eclipse Temurin JDKs are mandatory (2026-12-15)
+
+**Decision:** Pin Temurin JDK 21 and 25 in `packaging/install-temurin.sh`
+(SHA-256 verified) installed to `/opt/temurin/jdk-{21,25}`; Makefile, C
+`rh_engine_find_java()` and Java `JdkDiscovery` prefer these over system
+`/usr/lib/jvm` runtimes.
+
+**Why:** User requirement: always use Temurin JDKs when a JDK is needed.
+Temurin is a consistent, well-maintained LTS distribution with both runtime and
+full compiler tooling, avoided Debian's split JRE-only JDK 25.
+
+## ADR-007: LSP bridge owns document sync and position mapping (2026-12-15)
+
+**Decision:** The GTK UI gets a dedicated `ui/lsp_bridge` module that tracks
+open Java editors as LSP documents, debounces didChange, parses the semantic
+token legend, maps relative token data to editor tags, applies diagnostics and
+edits, and routes hover/locations results through app callbacks. UTF-16 ↔ UTF-8
+position math lives in pure `core/textpos` (unit-tested) with editor helpers
+converting LSP positions to buffer character offsets. Byte-offset requests
+time out safely and callbacks are tracked so late replies cannot touch closed
+editors; `lsp.*` engine events reach the bridge via the app's engine event
+dispatcher.
+
+**Why:** Keeps GTK widgets free of protocol details, makes edge cases (emoji,
+surrogate pairs) testable without a display, and prevents async callbacks from
+outliving editors or the bridge.

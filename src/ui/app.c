@@ -25,6 +25,7 @@
 #include "reichide/core/workspace.h"
 #include "reichide/engine/engine.h"
 #include "reichide/ui/editor.h"
+#include "reichide/ui/lsp_bridge.h"
 #include "reichide/ui/project_tree.h"
 #include "reichide/ui/settings_dialog.h"
 #include "reichide/ui/theme.h"
@@ -60,10 +61,12 @@ struct _RhApp {
     GtkTextBuffer *output_buffer;
     GtkWidget *status_workspace;
     GtkWidget *status_cursor;
+    GtkWidget *status_lsp;
     GtkWidget *status_engine;
 
     GPtrArray *tabs; /* RhEditorTab* */
     RhEngine *engine;
+    RhLspBridge *lsp;
     gboolean engine_started;
     gboolean syncing;
     GString *build_log_display; /* reserved for future paging */
@@ -120,6 +123,10 @@ static void on_engine_event(RhEngine *engine, const char *event,
                                   JsonNode *data, gpointer user_data) {
     (void)engine;
     RhApp *self = user_data;
+    if (g_str_has_prefix(event, "lsp.")) {
+        rh_lsp_bridge_handle_event(self->lsp, event, data);
+        return;
+    }
     JsonObject *obj = (data != NULL && JSON_NODE_HOLDS_OBJECT(data))
                           ? json_node_get_object(data)
                           : NULL;
@@ -172,9 +179,6 @@ static void on_engine_event(RhEngine *engine, const char *event,
 }
 
 static gboolean ensure_engine(RhApp *self) {
-    if (self->engine == NULL) {
-        self->engine = rh_engine_new(on_engine_event, self);
-    }
     if (!rh_engine_is_running(self->engine)) {
         GError *error = NULL;
         if (!rh_engine_start(self->engine, &error)) {
@@ -388,6 +392,7 @@ static void refresh_tab_label(RhApp *self, RhEditorTab *tab) {
 static void on_editor_changed(RhEditor *editor, gpointer user_data) {
     RhEditorTab *tab = user_data;
     refresh_tab_label(tab->app, tab);
+    rh_lsp_bridge_document_changed(tab->app->lsp, editor);
 }
 
 static void on_editor_cursor(RhEditor *editor, int line, int column,
@@ -460,6 +465,7 @@ static void destroy_tab(RhApp *self, RhEditorTab *tab, gboolean free_editor) {
     if (tab == NULL) {
         return;
     }
+    rh_lsp_bridge_close_document(self->lsp, tab->editor);
     int index = gtk_notebook_page_num(GTK_NOTEBOOK(self->notebook), tab->page);
     if (index >= 0) {
         g_object_ref(tab->page);
@@ -618,6 +624,7 @@ static void open_file(RhApp *self, const char *path) {
         return;
     }
     add_editor_tab(self, editor);
+    rh_lsp_bridge_open_document(self->lsp, editor);
     g_free(canonical);
 }
 
@@ -692,6 +699,9 @@ static void on_save_dialog_chosen(GObject *source, GAsyncResult *result,
         g_free(path);
         return;
     }
+    /* Save As changes the document URI; detach the old LSP document so the
+     * new path opens under its canonical URI. */
+    rh_lsp_bridge_close_document(self->lsp, tab->editor);
     rh_editor_set_path(tab->editor, path);
     GError *save_error = NULL;
     if (!rh_editor_save(tab->editor, &save_error)) {
@@ -706,6 +716,10 @@ static void on_save_dialog_chosen(GObject *source, GAsyncResult *result,
         tab->close_after_save = FALSE;
     } else {
         refresh_tab_label(self, tab);
+        rh_lsp_bridge_document_saved(self->lsp, tab->editor);
+        if (g_str_has_suffix(path, ".java")) {
+            rh_lsp_bridge_open_document(self->lsp, tab->editor);
+        }
         if (tab->close_after_save) {
             tab->close_after_save = FALSE;
             destroy_tab(self, tab, TRUE);
@@ -755,6 +769,8 @@ static void save_editor(RhApp *self, RhEditor *editor) {
         append_output(self, msg->str);
         g_string_free(msg, TRUE);
         g_clear_error(&error);
+    } else {
+        rh_lsp_bridge_document_saved(self->lsp, editor);
     }
 }
 
@@ -819,6 +835,9 @@ static void set_workspace(RhApp *self, const char *path) {
     update_window_title(self);
     update_status(self);
     update_empty_state(self);
+    if (self->lsp != NULL && ensure_engine(self)) {
+        rh_lsp_bridge_start(self->lsp, canonical, self->settings);
+    }
 }
 
 /* ---- actions ---------------------------------------------------------- */
@@ -1068,6 +1087,9 @@ static void on_settings_applied(const RhSettings *applied,
     if (hidden_changed && self->workspace != NULL) {
         set_workspace(self, self->workspace);
     }
+    if (self->workspace != NULL && self->lsp != NULL && ensure_engine(self)) {
+        rh_lsp_bridge_restart(self->lsp, self->workspace, self->settings);
+    }
     append_output(self, "==> Settings applied");
 }
 
@@ -1102,6 +1124,296 @@ static gboolean on_window_close_request(GtkWindow *window, gpointer user_data) {
         g_free(path);
     }
     return FALSE;
+}
+
+/* ---- LSP callbacks / language actions -------------------------------- */
+
+static RhEditor *active_editor(RhApp *self) {
+    RhEditorTab *tab = active_tab(self);
+    return tab != NULL ? tab->editor : NULL;
+}
+
+static void on_lsp_status(const char *message, gboolean ready,
+                          gpointer user_data) {
+    RhApp *self = user_data;
+    if (self->status_lsp == NULL) {
+        return;
+    }
+    if (ready) {
+        gtk_label_set_text(GTK_LABEL(self->status_lsp), "Java: ready");
+        return;
+    }
+    if (message == NULL) {
+        message = "off";
+    }
+    if (g_str_has_prefix(message, "Java language server starting")) {
+        gtk_label_set_text(GTK_LABEL(self->status_lsp), "Java: starting…");
+    } else if (g_str_has_prefix(message, "Java language server stopped")) {
+        gtk_label_set_text(GTK_LABEL(self->status_lsp), "Java: stopped");
+    } else {
+        GString *text = g_string_new("Java: ");
+        const char *p = message;
+        for (int i = 0; i < 48 && p[i] != '\0'; i++) {
+            g_string_append_c(text, p[i]);
+        }
+        gtk_label_set_text(GTK_LABEL(self->status_lsp), text->str);
+        g_string_free(text, TRUE);
+    }
+}
+
+static void on_lsp_log(const char *message, gpointer user_data) {
+    RhApp *self = user_data;
+    if (message != NULL && message[0] != '\0') {
+        append_output(self, message);
+    }
+}
+
+static void on_lsp_hover(RhEditor *editor, const char *text,
+                         gpointer user_data) {
+    (void)user_data;
+    if (editor != NULL && text != NULL) {
+        rh_editor_show_popup(editor, text);
+    }
+}
+
+typedef struct {
+    RhApp *app;
+    char *path;
+    int line;
+    int character;
+} LspOpenLocation;
+
+static gboolean open_location_idle(gpointer user_data) {
+    LspOpenLocation *loc = user_data;
+    RhApp *self = loc->app;
+    if (g_file_test(loc->path, G_FILE_TEST_IS_REGULAR)) {
+        open_file(self, loc->path);
+        RhEditor *editor = active_editor(self);
+        if (editor != NULL) {
+            int offset = rh_editor_offset_from_lsp(editor, loc->line,
+                                                   loc->character);
+            if (offset >= 0) {
+                rh_editor_set_cursor_offset(editor, offset);
+            }
+            rh_editor_focus(editor);
+        }
+    } else {
+        GString *msg = g_string_new("==> File not found: ");
+        g_string_append(msg, loc->path);
+        append_output(self, msg->str);
+        g_string_free(msg, TRUE);
+    }
+    g_free(loc->path);
+    g_free(loc);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean parse_locations(RhApp *self, JsonNode *node,
+                                LspOpenLocation *first_out) {
+    int count = 0;
+    if (node == NULL || JSON_NODE_HOLDS_NULL(node)) {
+        return FALSE;
+    }
+    JsonNode *single[1] = {node};
+    JsonArray *array = NULL;
+    guint n = 0;
+    JsonNode *one = NULL;
+    if (JSON_NODE_HOLDS_ARRAY(node)) {
+        array = json_node_get_array(node);
+        n = json_array_get_length(array);
+    } else if (JSON_NODE_HOLDS_OBJECT(node)) {
+        one = node;
+        n = 1;
+    }
+    for (guint i = 0; i < n; i++) {
+        JsonNode *item = array != NULL ? json_array_get_element(array, i) : one;
+        if (!JSON_NODE_HOLDS_OBJECT(item)) {
+            continue;
+        }
+        JsonObject *obj = json_node_get_object(item);
+        const char *uri = json_object_get_string_member_with_default(obj, "uri", "");
+        if (uri[0] == '\0') {
+            continue;
+        }
+        GError *error = NULL;
+        char *path = g_filename_from_uri(uri, NULL, &error);
+        if (path == NULL) {
+            g_clear_error(&error);
+            continue;
+        }
+        int line = 0;
+        int character = 0;
+        if (json_object_has_member(obj, "range")) {
+            JsonNode *rnode = json_object_get_member(obj, "range");
+            if (JSON_NODE_HOLDS_OBJECT(rnode)) {
+                JsonObject *range = json_node_get_object(rnode);
+                JsonObject *s = json_object_get_object_member(range, "start");
+                if (s != NULL) {
+                    line = json_object_get_int_member_with_default(s, "line", 0);
+                    character = json_object_get_int_member_with_default(
+                        s, "character", 0);
+                }
+            }
+        }
+        if (count == 0) {
+            first_out->path = path;
+            first_out->line = line;
+            first_out->character = character;
+        } else {
+            GString *msg = g_string_new("[jdtls] ");
+            g_string_append_printf(msg, "%s:%d:%d", path, line + 1,
+                                   character + 1);
+            append_output(self, msg->str);
+            g_string_free(msg, TRUE);
+            g_free(path);
+        }
+        count++;
+    }
+    (void)single;
+    return count > 0;
+}
+
+static void on_lsp_locations(RhEditor *source, JsonNode *locations,
+                             gpointer user_data) {
+    (void)source;
+    RhApp *self = user_data;
+    LspOpenLocation first = {.app = self, .path = NULL, .line = 0, .character = 0};
+    if (!parse_locations(self, locations, &first)) {
+        append_output(self, "==> No locations found");
+        return;
+    }
+    LspOpenLocation *copy = g_new0(LspOpenLocation, 1);
+    *copy = first;
+    g_idle_add(open_location_idle, copy);
+}
+
+static void action_java_hover(GSimpleAction *action, GVariant *parameter,
+                              gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_lsp_bridge_hover(self->lsp, editor);
+    }
+}
+
+static void action_java_definition(GSimpleAction *action, GVariant *parameter,
+                                   gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_lsp_bridge_definition(self->lsp, editor);
+    }
+}
+
+static void action_java_references(GSimpleAction *action, GVariant *parameter,
+                                   gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_lsp_bridge_references(self->lsp, editor);
+    }
+}
+
+static void action_java_format(GSimpleAction *action, GVariant *parameter,
+                               gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_lsp_bridge_format(self->lsp, editor);
+    }
+}
+
+static void action_java_complete(GSimpleAction *action, GVariant *parameter,
+                                 gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_lsp_bridge_complete(self->lsp, editor);
+    }
+}
+
+typedef struct {
+    RhApp *app;
+    GtkWidget *window;
+    GtkWidget *entry;
+} RenameDialog;
+
+static void on_rename_submit(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    RenameDialog *rd = user_data;
+    RhEditor *editor = active_editor(rd->app);
+    const char *name = gtk_editable_get_text(GTK_EDITABLE(rd->entry));
+    if (editor != NULL && name != NULL && name[0] != '\0') {
+        rh_lsp_bridge_rename(rd->app->lsp, editor, name);
+    }
+    gtk_window_destroy(GTK_WINDOW(rd->window));
+}
+
+static void on_rename_destroy(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    RenameDialog *rd = user_data;
+    g_free(rd);
+}
+
+static void action_java_rename(GSimpleAction *action, GVariant *parameter,
+                               gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor == NULL) {
+        return;
+    }
+    RenameDialog *rd = g_new0(RenameDialog, 1);
+    rd->app = self;
+    rd->window = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(rd->window), "Rename Symbol");
+    gtk_window_set_transient_for(GTK_WINDOW(rd->window), self->window);
+    gtk_window_set_modal(GTK_WINDOW(rd->window), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(rd->window), 380, 100);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_margin_top(box, 12);
+    gtk_widget_set_margin_bottom(box, 12);
+    gtk_widget_set_margin_start(box, 12);
+    gtk_widget_set_margin_end(box, 12);
+    rd->entry = gtk_entry_new();
+    gtk_widget_set_hexpand(rd->entry, TRUE);
+    int sel_start = 0;
+    int sel_end = 0;
+    if (rh_editor_get_selection(editor, &sel_start, &sel_end) &&
+        sel_end > sel_start) {
+        char *text = rh_editor_get_text(editor, NULL);
+        /* Buffer character offsets match g_utf8 offsets (GTK counts Unicode
+         * codepoints), so slicing the full UTF-8 text is exact. */
+        const char *pa = g_utf8_offset_to_pointer(text, sel_start);
+        const char *pb = g_utf8_offset_to_pointer(text, sel_end);
+        char *selected = g_strndup(pa, (gsize)(pb - pa));
+        gtk_editable_set_text(GTK_EDITABLE(rd->entry), selected);
+        g_free(selected);
+        g_free(text);
+    }
+    g_signal_connect(rd->entry, "activate", G_CALLBACK(on_rename_submit), rd);
+    GtkWidget *button = gtk_button_new_with_label("Rename");
+    gtk_widget_add_css_class(button, "suggested-action");
+    g_signal_connect(button, "clicked", G_CALLBACK(on_rename_submit), rd);
+    gtk_box_append(GTK_BOX(box), rd->entry);
+    gtk_box_append(GTK_BOX(box), button);
+    gtk_window_set_child(GTK_WINDOW(rd->window), box);
+    g_signal_connect(rd->window, "destroy", G_CALLBACK(on_rename_destroy), rd);
+    gtk_window_present(GTK_WINDOW(rd->window));
+}
+
+static void action_java_restart(GSimpleAction *action, GVariant *parameter,
+                                gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    if (self->workspace != NULL && ensure_engine(self)) {
+        rh_lsp_bridge_restart(self->lsp, self->workspace, self->settings);
+    }
 }
 
 /* ---- menu / actions setup -------------------------------------------- */
@@ -1152,6 +1464,27 @@ static const char *const MENU_XML =
     "      <section>"
     "        <item><attribute name='label'>Settings…</attribute>"
     "          <attribute name='action'>app.settings</attribute></item>"
+    "      </section>"
+    "    </submenu>"
+    "    <submenu>"
+    "      <attribute name='label'>Java</attribute>"
+    "      <section>"
+    "        <item><attribute name='label'>Show Hover</attribute>"
+    "          <attribute name='action'>app.java-hover</attribute></item>"
+    "        <item><attribute name='label'>Go to Definition</attribute>"
+    "          <attribute name='action'>app.java-definition</attribute></item>"
+    "        <item><attribute name='label'>Find References</attribute>"
+    "          <attribute name='action'>app.java-references</attribute></item>"
+    "        <item><attribute name='label'>Format Document</attribute>"
+    "          <attribute name='action'>app.java-format</attribute></item>"
+    "        <item><attribute name='label'>Code Completion</attribute>"
+    "          <attribute name='action'>app.java-complete</attribute></item>"
+    "        <item><attribute name='label'>Rename Symbol</attribute>"
+    "          <attribute name='action'>app.java-rename</attribute></item>"
+    "      </section>"
+    "      <section>"
+    "        <item><attribute name='label'>Restart Language Server</attribute>"
+    "          <attribute name='action'>app.java-restart</attribute></item>"
     "      </section>"
     "    </submenu>"
     "    <submenu>"
@@ -1234,9 +1567,11 @@ static GtkWidget *build_status_bar(RhApp *self) {
                             PANGO_ELLIPSIZE_MIDDLE);
     gtk_widget_set_hexpand(self->status_workspace, TRUE);
     self->status_cursor = gtk_label_new("Ln 1, Col 1");
+    self->status_lsp = gtk_label_new("Java: off");
     self->status_engine = gtk_label_new("Engine: stopped");
     gtk_box_append(GTK_BOX(bar), self->status_workspace);
     gtk_box_append(GTK_BOX(bar), self->status_cursor);
+    gtk_box_append(GTK_BOX(bar), self->status_lsp);
     gtk_box_append(GTK_BOX(bar), self->status_engine);
     return bar;
 }
@@ -1360,6 +1695,13 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "gradle-sync", .activate = action_gradle_sync},
         {.name = "gradle-run", .activate = action_gradle_run},
         {.name = "gradle-cancel", .activate = action_gradle_cancel},
+        {.name = "java-hover", .activate = action_java_hover},
+        {.name = "java-definition", .activate = action_java_definition},
+        {.name = "java-references", .activate = action_java_references},
+        {.name = "java-format", .activate = action_java_format},
+        {.name = "java-complete", .activate = action_java_complete},
+        {.name = "java-rename", .activate = action_java_rename},
+        {.name = "java-restart", .activate = action_java_restart},
         {.name = "quit", .activate = action_quit},
         {.name = "about", .activate = action_about},
     };
@@ -1376,6 +1718,12 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {"app.redo", "<Control><Shift>z"},
         {"app.settings", "<Control>comma"},
         {"app.gradle-sync", "<Control><Alt>s"},
+        {"app.java-hover", "F1"},
+        {"app.java-definition", "F12"},
+        {"app.java-references", "<Shift>F12"},
+        {"app.java-format", "<Control><Shift>f"},
+        {"app.java-complete", "<Control>space"},
+        {"app.java-rename", "F2"},
     };
     for (size_t i = 0; i < G_N_ELEMENTS(accels); i++) {
         const char *list[] = {accels[i][1], NULL};
@@ -1418,8 +1766,14 @@ void rh_app_activate(GApplication *application, gpointer user_data) {
         gtk_window_maximize(self->window);
     }
 
+    /* Explicit CLI paths win over session restore so a single launch does
+     * not start jdtls for the previous workspace and immediately restart it
+     * for the new one. */
+    /* Smoke mode only constructs/tears down the UI: never auto-start the
+     * language server or Gradle just to exit 900 ms later. */
     const char *last = rh_settings_get_last_workspace(self->settings);
-    if (rh_settings_get_restore_session(self->settings) && last != NULL &&
+    if (!self->smoke && self->initial_paths->len == 0 &&
+        rh_settings_get_restore_session(self->settings) && last != NULL &&
         last[0] != '\0' && g_file_test(last, G_FILE_TEST_IS_DIR)) {
         set_workspace(self, last);
     }
@@ -1483,12 +1837,24 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
     self->tabs = g_ptr_array_new();
     self->initial_paths = g_ptr_array_new_with_free_func(g_free);
     self->build_log_display = g_string_new(NULL);
+    self->engine = rh_engine_new(on_engine_event, self);
+    RhLspCallbacks lsp_callbacks = {
+        .status = on_lsp_status,
+        .log = on_lsp_log,
+        .hover = on_lsp_hover,
+        .locations = on_lsp_locations,
+    };
+    self->lsp = rh_lsp_bridge_new(self->engine, &lsp_callbacks, self);
     return self;
 }
 
 void rh_app_free(RhApp *self) {
     if (self == NULL) {
         return;
+    }
+    if (self->lsp != NULL) {
+        rh_lsp_bridge_free(self->lsp);
+        self->lsp = NULL;
     }
     if (self->engine != NULL) {
         rh_engine_stop(self->engine);

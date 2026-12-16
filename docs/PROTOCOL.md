@@ -20,7 +20,7 @@ Server events:
 {"jsonrpc":"2.0","event":"gradle.output","data":{"stream":"stdout","line":"..."}}
 ```
 
-## Methods (0.1.0)
+## Methods (0.2.0)
 
 - `ping` → `{pong:true, engine_version}`
 - `engine.info` → runtime/Java info + discovered Gradle installations
@@ -32,6 +32,26 @@ Server events:
   - `gradle.output` `{stream:"stdout"|"stderr", line}`
   - `gradle.build.finished` `{workspace, success, cancelled, message}`
 - `gradle.cancel` → `{cancelling:true|false}`
+
+### Language server (jdtls, 0.2.0)
+
+- `lsp.discover` (`jdtls_path?`) → `{arch, installations:[{home,config_dir,launcher_jar,version,source}]}`
+- `lsp.start` (`workspace`, `jdtls_path?`, `java_home?`, `data_dir?`, `heap_mb?`, `restart?`)
+  → `{workspace, root_uri, java_home, jdtls:{...}, data_dir, capabilities, semantic_tokens_legend}`
+  Starts/reuses the single jdtls process; `restart:true` forces a restart.
+- `lsp.stop` → `{stopped:boolean}`
+- `lsp.didOpen` (`uri`, `text`, `languageId?`, `version?`) → `{ok:true}`
+- `lsp.didChange` (`uri`, `version`, `text`) → `{ok:true}` (full-text sync)
+- `lsp.didSave` (`uri`, `text?`) → `{ok:true}`
+- `lsp.didClose` (`uri`) → `{ok:true}`
+- `lsp.request` (`method`, `params?`, `timeout_ms?`) → raw LSP result/error
+- Events: `lsp.status {type,message}`, `lsp.progress {token,value}`,
+  `lsp.diagnostics {uri,version?,diagnostics:[...]}`, `lsp.log {level,message}`,
+  `lsp.exited {message}`.
+
+jdtls runs on the newest installed runtime (Temurin 25); `JAVA_HOME`, `PATH`
+and `java.configuration.runtimes` for Gradle/projects use the best full
+compiler JDK (Temurin 21).
 
 Error codes: JSON-RPC -32700/-32600/-32601/-32602/-32603 plus -32000 server
 error, -32001 busy (build already running), -32002 cancelled.

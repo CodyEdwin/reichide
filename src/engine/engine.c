@@ -17,6 +17,7 @@
 #include <gio/gio.h>
 #include <gio/gunixinputstream.h>
 #include <json-glib/json-glib.h>
+#include <signal.h>
 #include <string.h>
 
 #include "reichide/core/util.h"
@@ -57,20 +58,21 @@ char *rh_engine_find_java(void) {
     if (override != NULL && override[0] != '\0') {
         return g_strdup(override);
     }
-    /* JAVA_HOME is the conventional explicit JDK selection. */
+    /* Respect JAVA_HOME only when it points at a Temurin JDK. */
     const char *java_home = g_getenv("JAVA_HOME");
-    if (java_home != NULL && java_home[0] != '\0') {
+    if (java_home != NULL && strstr(java_home, "temurin") != NULL) {
         char *candidate = g_build_filename(java_home, "bin", "java", NULL);
         if (is_executable_file(candidate)) {
             return candidate;
         }
         g_free(candidate);
     }
-    /* On ReichArch /usr/bin/java may point at a very new JDK that the
-     * installed Gradle's Groovy cannot compile build scripts with (e.g.
-     * Java 25 vs Gradle 8.13). Prefer a known-compatible LTS JDK found in
-     * the standard JVM directory before falling back to PATH. */
+    /* Project rule: always use Eclipse Temurin JDK 21 for engine/Gradle
+     * tooling. It is installed under /opt/temurin by packaging/install-temurin.sh
+     * and is compatible with Gradle's Groovy build scripts (newer JREs such as
+     * system Java 25 can break older Gradle releases). */
     static const char *const preferred[] = {
+        "/opt/temurin/jdk-21/bin/java",
         "/usr/lib/jvm/java-21-openjdk-arm64/bin/java",
         "/usr/lib/jvm/java-21-openjdk/bin/java",
         "/usr/lib/jvm/java-17-openjdk-arm64/bin/java",
@@ -98,10 +100,10 @@ char *rh_engine_default_classpath(void) {
         "/usr/local/lib/reichide/reichide-engine.jar:"
         "/usr/local/lib/reichide/gson-2.10.jar";
     /* Development layout relative to the current directory (make smoke). */
-    if (g_file_test("engine/build/classes/org/reicharch/ide/engine/EngineMain.class",
+    if (g_file_test("build/engine-classes/org/reicharch/ide/engine/EngineMain.class",
                     G_FILE_TEST_EXISTS)) {
         char *cwd = g_get_current_dir();
-        char *classes = g_build_filename(cwd, "engine", "build", "classes",
+        char *classes = g_build_filename(cwd, "build", "engine-classes",
                                          NULL);
         char *gson = g_build_filename(cwd, "engine", "lib", "gson-2.10.jar",
                                       NULL);
@@ -319,6 +321,55 @@ gboolean rh_engine_start(RhEngine *self, GError **error) {
     return TRUE;
 }
 
+typedef struct {
+    GMainLoop *loop;
+    GSubprocess *process;
+    guint timeout_id;
+    gboolean done;
+    gboolean timed_out;
+} WaitState;
+
+static void wait_until_cb(GObject *source, GAsyncResult *result,
+                          gpointer user_data) {
+    WaitState *state = user_data;
+    g_subprocess_wait_finish(G_SUBPROCESS(source), result, NULL);
+    state->done = TRUE;
+    g_main_loop_quit(state->loop);
+}
+
+static gboolean wait_timeout_cb(gpointer user_data) {
+    WaitState *state = user_data;
+    state->timeout_id = 0;
+    state->timed_out = TRUE;
+    /* Escalate to forced exit; the wait_async callback still fires and is
+     * what allows us to free the stack state safely. */
+    g_subprocess_force_exit(state->process);
+    return G_SOURCE_REMOVE;
+}
+
+/* Block until @process exits, sending SIGTERM first and SIGKILL once
+ * @timeout_ms elapses. Driven by a private main loop so the async wait
+ * callback never outlives this stack frame. */
+static void process_stop_graceful(GSubprocess *process, guint timeout_ms) {
+    WaitState state = {
+        .loop = g_main_loop_new(NULL, FALSE),
+        .process = process,
+        .timeout_id = 0,
+        .done = FALSE,
+        .timed_out = FALSE,
+    };
+    g_subprocess_wait_async(process, NULL, wait_until_cb, &state);
+    if (!state.done) {
+        state.timeout_id = g_timeout_add(timeout_ms, wait_timeout_cb, &state);
+        g_main_loop_run(state.loop);
+        if (state.timeout_id != 0) {
+            g_source_remove(state.timeout_id);
+            state.timeout_id = 0;
+        }
+    }
+    g_main_loop_unref(state.loop);
+}
+
 void rh_engine_stop(RhEngine *self) {
     if (self == NULL) {
         return;
@@ -333,9 +384,15 @@ void rh_engine_stop(RhEngine *self) {
     }
     if (self->process != NULL) {
         if (g_subprocess_get_identifier(self->process) != NULL) {
-            g_subprocess_force_exit(self->process);
+            /* Ask the engine to exit cleanly first so its shutdown hook can
+             * close jdtls and Gradle daemons; escalate to SIGKILL after a
+             * short deadline. The wait runs a private main loop because the
+             * public stop() may itself be called from app teardown. */
+            g_subprocess_send_signal(self->process, SIGTERM);
+            process_stop_graceful(self->process, 2500);
+        } else {
+            g_subprocess_wait(self->process, NULL, NULL);
         }
-        g_subprocess_wait(self->process, NULL, NULL);
         g_clear_object(&self->process);
     }
     self->running = FALSE;

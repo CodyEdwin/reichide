@@ -31,9 +31,9 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 
 | Package | Files | Responsibility |
 | --- | --- | --- |
-| `core` | util, settings, workspace, syntax | pure GLib modules; no GTK; unit-tested |
+| `core` | util, settings, workspace, syntax, textpos | pure GLib modules; no GTK; unit-tested |
 | `engine` | engine.c | spawn Java engine, line framing, pending response table, event dispatch |
-| `ui` | theme, editor, project_tree, settings_dialog, app | GTK4 widgets and controller |
+| `ui` | theme, editor, project_tree, settings_dialog, lsp_bridge, app | GTK4 widgets, controller and LSP glue |
 
 All public C types are opaque structs (`Rh*`) with explicit ownership in
 headers. `ui/app.c` owns the window, tabs (`RhEditorTab`), settings, project
@@ -48,7 +48,8 @@ the scanned `RhNode` tree.
 | `util` | Gson configuration/defensive accessors, Argv tokenizer, LineOutputStream |
 | `gradle` | GradleDiscovery (pure), GradleInstallation, GradleService facade, BackendLoader, GradleBackend |
 | `gradle.tooling` | Tooling API implementation (sync/run/cancel, streaming output) |
-| `lsp` (planned/in progress) | jdtls discovery/process lifecycle, LSP JSON-RPC framing, semantic tokens/diagnostics |
+| `jdk` | JdkDiscovery: full JDK vs JRE classification, Temurin preference, compiler/newest runtime selection |
+| `lsp` | jdtls discovery, Content-Length framing, LspConnection JSON-RPC, LspService lifecycle/document sync/generic request |
 | `agent` (planned) | opencode ACP lifecycle, sessions, permissions, streaming |
 
 ## Data formats
@@ -56,5 +57,7 @@ the scanned `RhNode` tree.
 - Settings: `~/.config/reichide/settings.ini` (GKeyFile groups `general`,
   `editor`, `gradle`, `agent`, `jdtls`, `window`), written atomically.
 - Engine protocol: `docs/PROTOCOL.md` (one compact JSON object per line).
-- jdtls workspace data: `~/.cache/reichide/jdtls`; opencode uses its own
+- jdtls workspace data: `~/.cache/reichide/jdtls/<sha256(workspace)[0:16]>`;
+  jdtls runs on the newest installed runtime (Temurin 25) with project
+  `JAVA_HOME`/runtimes set to the full compiler JDK (Temurin 21). opencode uses its own
   `~/.config/opencode` / `~/.local/share/opencode`.

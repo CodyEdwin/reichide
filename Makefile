@@ -7,7 +7,7 @@
 #   engine/src/   Java engine packages (protocol, gradle, util)
 #   tests/        C unit/integration tests; engine/tests/ Java test suite
 #   packaging/    desktop entry and icon assets
-VERSION := 0.1.0
+VERSION := 0.2.0
 PREFIX ?= /usr/local
 DESTDIR ?=
 
@@ -24,7 +24,8 @@ BIN := $(BUILD)/reichide
 # Locate a JDK and the installed Gradle Tooling API. The engine itself only
 # needs gson at runtime; the Tooling API jars are loaded by BackendLoader from
 # the user's selected Gradle installation (compiled against the local one).
-JAVA_HOME ?= $(shell if [ -x /usr/lib/jvm/java-21-openjdk-arm64/bin/javac ]; then echo /usr/lib/jvm/java-21-openjdk-arm64; elif [ -x /usr/lib/jvm/java-1.21.0-openjdk-arm64/bin/javac ]; then echo /usr/lib/jvm/java-1.21.0-openjdk-arm64; elif [ -n "$$JAVA_HOME" ]; then echo "$$JAVA_HOME"; fi)
+# Always use Eclipse Temurin for JDK tooling: JDK 21 is compatible with Gradle.
+JAVA_HOME ?= $(shell if [ -x /opt/temurin/jdk-21/bin/javac ]; then echo /opt/temurin/jdk-21; elif [ -n "$$JAVA_HOME" ]; then echo "$$JAVA_HOME"; elif [ -x /usr/lib/jvm/java-21-openjdk-arm64/bin/javac ]; then echo /usr/lib/jvm/java-21-openjdk-arm64; elif [ -x /usr/lib/jvm/java-1.21.0-openjdk-arm64/bin/javac ]; then echo /usr/lib/jvm/java-1.21.0-openjdk-arm64; fi)
 JAVAC ?= $(if $(JAVA_HOME),$(JAVA_HOME)/bin/javac,javac)
 JAVA ?= $(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java)
 JAR ?= $(if $(JAVA_HOME),$(JAVA_HOME)/bin/jar,jar)
@@ -35,12 +36,12 @@ ENGINE_CLASSES := $(BUILD)/engine-classes
 ENGINE_JAR := $(BUILD)/reichide-engine.jar
 ENGINE_JAVA_SRCS := $(shell find engine/src/main/java -name '*.java')
 ENGINE_TEST_SRCS := $(shell find engine/tests -name '*.java')
-CORE_SRCS := src/core/util.c src/core/settings.c src/core/workspace.c src/core/syntax.c
+CORE_SRCS := src/core/util.c src/core/settings.c src/core/workspace.c src/core/syntax.c src/core/textpos.c
 APP_SRCS := $(CORE_SRCS) src/engine/engine.c \
             src/ui/theme.c src/ui/editor.c src/ui/project_tree.c \
-            src/ui/settings_dialog.c src/ui/app.c src/main.c
+            src/ui/settings_dialog.c src/ui/lsp_bridge.c src/ui/app.c src/main.c
 APP_OBJS := $(patsubst src/%.c,$(BUILD)/obj/%.o,$(APP_SRCS))
-CORE_TEST_NAMES := util settings workspace syntax
+CORE_TEST_NAMES := util settings workspace syntax textpos
 CORE_TEST_BINS := $(addprefix $(BUILD)/test_,$(CORE_TEST_NAMES))
 TEST_BINS := $(CORE_TEST_BINS) $(BUILD)/test_engine_client
 
