@@ -195,3 +195,6 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   placeholder stops to exit after `);`), with `RhSnippetStop[]`/`exit_pos`
   metadata from `core/snippet` and session cleanup on navigation/click/new
   completion.
+- 0.21.1 — completion typing performance: local filtering while popup open (no
+  per-keystroke LSP RPC), debounced identifier requests (180 ms) / fast dot
+  (30 ms), 200-row cap and reduced GTK visibility/size-request churn.

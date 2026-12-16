@@ -2,6 +2,22 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.21.1 — 2026-12-16
+
+- **Typing/completion responsiveness.** Once the inline completion popup is
+  open, typed identifier characters filter the existing list locally inside
+  `ui/editor` and no longer issue an LSP completion RPC on every keystroke;
+  a fresh request is made only for a new `.` (30 ms delay) or when the popup
+  was closed and an identifier pauses (180 ms delay). This removes the
+  completion/didChange flood that made list updates sluggish while typing.
+- **Reduced GTK churn.** Completion rows are capped at 200 (from 600),
+  row visibility is changed only when it differs, popup size requests are
+  only issued when the width/height actually changes, and cursor mark updates
+  only reposition an already-filtered popup instead of re-running filtering.
+  `core/snippet` result/cursor behavior is unchanged.
+- **Tests and verification.** `make test` passes 59 C + 20 Java tests (79
+  total); smoke clean; version 0.21.1.
+
 ## 0.21.0 — 2026-12-16
 
 - **Snippet tabstop navigation (Tab / Shift+Tab).** Accepting a parameterized

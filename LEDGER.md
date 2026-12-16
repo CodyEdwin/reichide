@@ -364,3 +364,13 @@ Append-only narrative of decisions, incidents and verified results.
   `//done`, saved file contained `System.out.println("hello");` and
   `//done` on the next line. `make test` passes 59 C + 20 Java (79 total);
   smoke clean; version 0.21.0.
+
+- **2026-12-16 — 0.21.1 Faster typing/completion list.**
+  Reduced UI/LSP work while typing: completion requests are no longer sent per
+  identifier key when the popup is already open (local fuzzy filtering handles
+  it; new request only on `.` after 30 ms or when closed + identifier pause
+  180 ms, and timeout re-checks visibility); completion rows capped at 200;
+  editor only calls `gtk_widget_set_visible` when state changes, caches popup
+  width/height so `gtk_widget_set_size_request` is skipped when unchanged, and
+  `mark-set` only repositions the filtered popup instead of re-filtering.
+  `make test` passes 59 C + 20 Java (79 total); smoke clean; version 0.21.1.

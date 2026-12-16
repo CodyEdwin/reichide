@@ -475,3 +475,17 @@ the exit (for `println("");` this is after the semicolon); Escape, text click,
 arrow/home/end navigation, and starting another completion end the session and
 delete its marks. Root destruction frees metadata without touching a destroyed
 buffer. Plain completions explicitly end any stale snippet session.
+
+## ADR-028: Local completion filtering and bounded popup updates (2026-12-16)
+
+**Decision:** Completion RPCs are triggered only when context changes (a `.`
+typed while editing, 30 ms debounce) or after an identifier typing pause while
+the popup is closed (180 ms), never for every identifier character while the
+popup is visible. Once results are in the editor, subsequent identifier keys
+filter locally with `core/fuzzy`; if filtering empties the list the popup
+closes and the next key can request again. The app caps rows at 200, and the
+editor avoids redundant GTK work: `gtk_widget_set_visible` only when a row's
+visibility changes, cached width/height skip repeated size requests, and
+`mark-set` only repositions an already-filtered popup. This removes per-keystroke
+LSP/didChange traffic and layout churn while preserving tabstop/snippet
+behavior.

@@ -72,6 +72,7 @@ struct _RhEditor {
     GtkWidget *completion_scroll;
     GtkWidget *completion_list;
     int completion_popup_height;
+    int completion_popup_width;
     GPtrArray *completion_entries; /* CompletionEntry* */
     GPtrArray *completion_rows;    /* GtkListBoxRow*, aligned with entries */
     int completion_selected;
@@ -839,7 +840,9 @@ static void completion_filter_update(RhEditor *self) {
         }
         gboolean show = folded[0] == '\0' ||
             rh_fuzzy_score(folded, entry->folded_filter) >= 0;
-        gtk_widget_set_visible(row, show);
+        if (gtk_widget_get_visible(row) != show) {
+            gtk_widget_set_visible(row, show);
+        }
         if (show) {
             if (first < 0) {
                 first = (int)i;
@@ -864,8 +867,12 @@ static void completion_filter_update(RhEditor *self) {
     int root_w = gtk_widget_get_width(self->root);
     int width = root_w > 0 ? MIN(460, MAX(240, root_w - 8)) : 460;
     int height = (int)shown_rows * 24 + 4;
-    self->completion_popup_height = height;
-    gtk_widget_set_size_request(self->completion_scroll, width, height);
+    if (width != self->completion_popup_width ||
+        height != self->completion_popup_height) {
+        self->completion_popup_width = width;
+        self->completion_popup_height = height;
+        gtk_widget_set_size_request(self->completion_scroll, width, height);
+    }
     completion_update_position(self);
 }
 
@@ -974,6 +981,8 @@ static void ensure_completion_popup(RhEditor *self) {
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->completion_scroll),
                                    GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_widget_set_size_request(self->completion_scroll, 460, 120);
+    self->completion_popup_width = 460;
+    self->completion_popup_height = 120;
     self->completion_list = gtk_list_box_new();
     gtk_widget_add_css_class(self->completion_list, "rh-completion-list");
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(self->completion_list),
@@ -1263,10 +1272,7 @@ static void on_mark_set(GtkTextBuffer *buffer, GtkTextIter *iter,
     update_bracket_highlight(self);
     schedule_gutter_redraw(self);
     if (self->completion_showing) {
-        completion_filter_update(self);
-        if (self->completion_showing) {
-            completion_update_position(self);
-        }
+        completion_update_position(self);
     }
     notify_cursor(self);
 }

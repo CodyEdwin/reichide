@@ -2658,9 +2658,10 @@ static void schedule_auto_completion(RhApp *self, RhEditor *editor) {
         return;
     }
     app_cancel_completion_timer(self);
+    gunichar prev = 0;
     if (!rh_lsp_bridge_is_ready(self->lsp) ||
         !editor_is_java_source(editor) ||
-        !editor_completion_context(editor, NULL)) {
+        !editor_completion_context(editor, &prev)) {
         rh_editor_hide_completions(editor);
         if (self->completion_pending_editor == editor) {
             self->completion_pending_editor = NULL;
@@ -2669,8 +2670,15 @@ static void schedule_auto_completion(RhApp *self, RhEditor *editor) {
         }
         return;
     }
+    /* Once the popup is open, typed identifier characters are filtered
+     * locally by the editor; only a new '.' needs a fresh server request.
+     * This avoids flooding jdtls with a completion RPC on every keystroke. */
+    if (prev != '.' && rh_editor_completion_visible(editor)) {
+        return;
+    }
+    int delay = prev == '.' ? 30 : 180;
     self->completion_trigger_source = g_timeout_add(
-        80, on_completion_trigger_timeout, self);
+        (guint)delay, on_completion_trigger_timeout, self);
 }
 
 static void on_editor_edit(RhEditor *editor, gpointer user_data) {
@@ -2706,6 +2714,9 @@ static gboolean on_completion_trigger_timeout(gpointer user_data) {
     gunichar prev = 0;
     if (!editor_completion_context(editor, &prev)) {
         rh_editor_hide_completions(editor);
+        return G_SOURCE_REMOVE;
+    }
+    if (prev != '.' && rh_editor_completion_visible(editor)) {
         return G_SOURCE_REMOVE;
     }
     int offset = rh_editor_get_cursor_offset(editor);
@@ -3773,7 +3784,7 @@ static void on_lsp_completion(RhEditor *editor, JsonNode *result,
     app_clear_completion_result(self);
     self->completion_result = copy;
     self->completion_items = items;
-    guint count = MIN(items->len, 600u);
+    guint count = MIN(items->len, 200u);
     RhCompletionEntry *entries = g_new0(RhCompletionEntry, count);
     for (guint i = 0; i < count; i++) {
         JsonObject *item = json_node_get_object(

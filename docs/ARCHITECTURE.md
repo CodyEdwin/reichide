@@ -92,6 +92,9 @@ terminal cwd, agent workspace, file-operation containment) use it.
   didChange response. Accepted snippet templates start an editor tabstop
   session backed by GtkTextMark ranges (`RhSnippetStop[]` + `exit_pos`);
   Tab/Shift+Tab navigate placeholders and finally the exit after `);`.
+  While the popup is open, identifier typing filters rows locally (no
+  per-keystroke LSP request); new server requests occur only on `.` or when
+  closed after a typing pause, and rows are capped at 200.
   Editor smart typing inserts matching bracket/quote pairs, skips closing
   delimiters, pairs backspace and indents `{}` on Enter.
 - Agent: `opencode acp` child owned by `AcpService`; saved sessions are listed
