@@ -161,3 +161,5 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
 - 0.14.0 — core/fileops + project tree right-click New File/Folder, Rename
   (updates open tabs/LSP URIs), Delete confirmation/closes tabs, Refresh
   preserving expanded branches; overlay-parented context popover.
+- 0.15.0 — core/pty + libvterm terminal panel in bottom notebook, scrollback,
+  resize, restart/exit status, focus-aware accelerator suppression.

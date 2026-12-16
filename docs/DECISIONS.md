@@ -276,3 +276,20 @@ workspace root, prompts for names with inline validation, confirms deletion
 with dirty-tab notice, repaths open editors/LSP documents on rename (prefix
 match for folders), closes affected tabs on delete, then rescans with
 `rh_project_tree_set_root_preserve` so expanded branches survive refresh.
+
+## ADR-020: Embedded libvterm terminal over a dedicated PTY layer (2026-12-16)
+
+**Decision:** Process/PTY mechanics live in `core/pty` (forkpty spawn with
+initial winsize, non-blocking master reads, EAGAIN-safe writes, TIOCSWINSZ
+resize, WNOHANG exit polling) and are integration-tested independently of GTK.
+`ui/terminal_panel` lazily spawns the user's shell in the workspace cwd and
+feeds master output to libvterm; a custom GTK4 widget renders the screen or
+scrollback rows via grouped styled runs in a single Cairo/Pango snapshot, with
+cursor overlay, colors/attributes, alt screen and a 1000-line scrollback ring.
+Wheel and key input reset scroll offset; `vterm_keyboard_unichar/key` encode
+keys including Ctrl/Alt and special keys, and output is flushed to the PTY.
+The terminal is a second page in the bottom notebook with a status/restart
+header; focus enter/leave callbacks let the app temporarily clear global
+application accelerators (except Ctrl+grave) so shell chords like Ctrl+P and
+Ctrl+C are not stolen by Quick Open/menus, restoring them when the editor or
+other pages regain focus.

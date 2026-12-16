@@ -23,6 +23,12 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   and Refresh. Creation/rename validate names inline; rename updates open tabs
   and LSP document URIs; delete confirms, closes affected tabs and never
   follows symlinks; refresh rescans atomically while keeping branches open.
+- **Terminal**: bottom-panel Terminal tab (View → Toggle Terminal, Ctrl+`),
+  lazily spawned interactive shell with PTY resize, libvterm color/attribute
+  rendering (256/truecolor, bold/italic/underline/reverse, alt screen),
+  scrollback, full key encoding, exit-status reporting and restart. Global
+  accelerators yield while the terminal has focus so Ctrl+P/F/C reach the
+  shell.
 - **Java language intelligence**: Eclipse JDT LS via the engine LSP client —
   semantic highlighting, diagnostics, hover (F1), go to definition (F12), find
   references (Shift+F12), interactive completion chooser (Ctrl+Space),

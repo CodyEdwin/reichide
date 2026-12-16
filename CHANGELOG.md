@@ -2,6 +2,35 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.15.0 — 2026-12-16
+
+- **Embedded terminal panel** (`ui/terminal_panel`): lazily started interactive
+  shell in the bottom Output/Terminal notebook (bottom panel default height
+  increased so the terminal has useful rows). Rendering uses libvterm in a
+  custom GTK4 widget drawn with Cairo/Pango: 256/truecolor cells, bold,
+  italic, underline, strike, reverse, cursor block/outline, alternate screen,
+  scrollback ring (1000 lines) with wheel scrolling and scroll-into-view on
+  key input. PTY output is watched on the main loop and resized with the
+  widget (TIOCSWINSZ); keyboard mapping covers printable/Unicode text,
+  Ctrl/Alt modifiers, arrows/Home/End/PageUp/PageDown/Insert/Delete,
+  Backspace/Tab/Enter/Escape, F1-F12 and keypad keys. Shell exit reports the
+  exit code in the terminal and status line; Restart button starts a fresh
+  shell in the current workspace cwd. Focus transitions suppress conflicting
+  global accelerators (keeping Ctrl+` to toggle) so Ctrl+P/Ctrl+F/Ctrl+C
+  reach the shell instead of menus/Quick Open.
+- **PTY process layer** (`core/pty`): forkpty spawn with initial window size,
+  non-blocking reads, EAGAIN-safe queued writes, resize and child-exit
+  polling; integration tests cover echo/read/write, exit status 7, initial
+  window size and resize.
+- View menu / command palette **Toggle Terminal**, accelerator **Ctrl+`**;
+  workspace switches update the terminal's stored cwd for future
+  start/restart. Live-verified under Wayland: bash prompt with colors,
+  `echo`, Ctrl+C interrupt of `sleep 30`, Ctrl+P history recall without
+  opening Quick Open (accelerator suppression), `stty size`, `seq 1 40` with
+  wheel scrollback, Restart button, and `exit` showing `[Process exited with
+  code 0]`. `make test` passes 44 C + 20 Java tests; smoke clean; version
+  0.15.0.
+
 ## 0.14.0 — 2026-12-15
 
 - **Project tree file management**: right-clicking any tree row or empty

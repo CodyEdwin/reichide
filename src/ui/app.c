@@ -38,6 +38,7 @@
 #include "reichide/ui/project_tree.h"
 #include "reichide/ui/search_panel.h"
 #include "reichide/ui/settings_dialog.h"
+#include "reichide/ui/terminal_panel.h"
 #include "reichide/ui/theme.h"
 
 #include <json-glib/json-glib.h>
@@ -91,6 +92,9 @@ struct _RhApp {
     GtkWidget *output_panel;
     GtkWidget *output_view;
     GtkTextBuffer *output_buffer;
+    GtkWidget *bottom_notebook;
+    GtkWidget *terminal_page;
+    RhTerminalPanel *terminal_panel;
     GtkWidget *status_workspace;
     GtkWidget *status_cursor;
     GtkWidget *status_lsp;
@@ -151,6 +155,63 @@ static void agent_start(RhApp *self);
 static void agent_clear_pending(RhApp *self);
 static void agent_send_prompt_now(RhApp *self, const char *text,
                                   gboolean attach_file);
+
+static const char *const APP_ACCELS[][2] = {
+    {"app.open-folder", "<Control>o"},
+    {"app.open-file", "<Control><Shift>o"},
+    {"app.quick-open", "<Control>p"},
+    {"app.command-palette", "<Control><Shift>p"},
+    {"app.new-file", "<Control>n"},
+    {"app.save", "<Control>s"},
+    {"app.save-as", "<Control><Shift>s"},
+    {"app.close-tab", "<Control>w"},
+    {"app.undo", "<Control>z"},
+    {"app.redo", "<Control><Shift>z"},
+    {"app.find", "<Control>f"},
+    {"app.replace", "<Control>h"},
+    {"app.goto-line", "<Control>g"},
+    {"app.editor-comment", "<Control>slash"},
+    {"app.editor-duplicate", "<Control>d"},
+    {"app.editor-move-up", "<Alt>Up"},
+    {"app.editor-move-down", "<Alt>Down"},
+    {"app.settings", "<Control>comma"},
+    {"app.gradle-sync", "<Control><Alt>s"},
+    {"app.gradle-rerun", "F9"},
+    {"app.java-hover", "F1"},
+    {"app.java-definition", "F12"},
+    {"app.java-references", "<Shift>F12"},
+    {"app.java-format", "<Alt><Shift>f"},
+    {"app.find-in-files", "<Control><Shift>f"},
+    {"app.terminal", "<Control>grave"},
+    {"app.java-complete", "<Control>space"},
+    {"app.java-rename", "F2"},
+    {"app.java-signature", "<Control><Shift>space"},
+    {"app.java-code-actions", "<Control>period"},
+    {"app.java-organize-imports", "<Shift><Alt>o"},
+    {"app.java-document-symbols", "<Control><Shift>l"},
+    {"app.java-workspace-symbols", "<Control>t"},
+};
+
+static void apply_app_accels(RhApp *self, gboolean terminal_focused) {
+    static const char *const none[] = {NULL};
+    for (size_t i = 0; i < G_N_ELEMENTS(APP_ACCELS); i++) {
+        gboolean keep = !terminal_focused ||
+                        g_strcmp0(APP_ACCELS[i][0], "app.terminal") == 0;
+        if (keep) {
+            const char *list[] = {APP_ACCELS[i][1], NULL};
+            gtk_application_set_accels_for_action(self->gtk_app,
+                                                  APP_ACCELS[i][0], list);
+        } else {
+            gtk_application_set_accels_for_action(self->gtk_app,
+                                                  APP_ACCELS[i][0], none);
+        }
+    }
+}
+
+static void on_terminal_focus_changed(gboolean focused, gpointer user_data) {
+    RhApp *self = user_data;
+    apply_app_accels(self, focused);
+}
 
 /* ---- output console --------------------------------------------------- */
 
@@ -1064,6 +1125,9 @@ static void set_workspace(RhApp *self, const char *path) {
     }
     g_free(self->workspace);
     self->workspace = canonical;
+    if (self->terminal_panel != NULL) {
+        rh_terminal_panel_set_cwd(self->terminal_panel, canonical);
+    }
     rh_project_tree_set_root(self->project_tree, root);
     /* RhProjectTree takes ownership; keep a borrowed pointer only for size
      * checks while the app lives. */
@@ -1142,6 +1206,26 @@ static void action_settings(GSimpleAction *action, GVariant *parameter,
     (void)parameter;
     RhApp *self = user_data;
     show_settings(self);
+}
+
+static void action_terminal(GSimpleAction *action, GVariant *parameter,
+                            gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (self->bottom_notebook == NULL || self->terminal_panel == NULL) {
+        return;
+    }
+    gtk_widget_set_visible(self->output_panel, TRUE);
+    GAction *toggle = g_action_map_lookup_action(
+        G_ACTION_MAP(self->gtk_app), "toggle-output");
+    if (toggle != NULL && G_IS_SIMPLE_ACTION(toggle)) {
+        g_simple_action_set_state(G_SIMPLE_ACTION(toggle),
+                                  g_variant_new_boolean(TRUE));
+    }
+    gtk_notebook_set_current_page(GTK_NOTEBOOK(self->bottom_notebook), 1);
+    rh_terminal_panel_start(self->terminal_panel);
+    rh_terminal_panel_focus(self->terminal_panel);
 }
 
 static void action_gradle_sync(GSimpleAction *action, GVariant *parameter,
@@ -2398,6 +2482,7 @@ static const CommandDef COMMAND_DEFS[] = {
     {"editor-move-up", "Move Lines Up", "Edit"},
     {"editor-move-down", "Move Lines Down", "Edit"},
     {"show-problems", "Show Problems", "View"},
+    {"terminal", "Toggle Terminal", "View"},
     {"settings", "Open Settings…", "View"},
     {"gradle-sync", "Sync Project", "Gradle"},
     {"gradle-run", "Run Task…", "Gradle"},
@@ -3986,6 +4071,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.toggle-sidebar</attribute></item>"
     "        <item><attribute name='label'>Toggle Output Panel</attribute>"
     "          <attribute name='action'>app.toggle-output</attribute></item>"
+    "        <item><attribute name='label'>Toggle Terminal</attribute>"
+    "          <attribute name='action'>app.terminal</attribute></item>"
     "        <item><attribute name='label'>Toggle Agent Panel</attribute>"
     "          <attribute name='action'>app.toggle-agent</attribute></item>"
     "      </section>"
@@ -4505,16 +4592,6 @@ static GtkWidget *build_status_bar(RhApp *self) {
 
 static GtkWidget *build_output_panel(RhApp *self) {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_widget_add_css_class(header, "rh-bar");
-    GtkWidget *title = gtk_label_new("Output");
-    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
-    gtk_widget_set_margin_start(title, 8);
-    gtk_widget_set_margin_top(title, 3);
-    gtk_widget_set_margin_bottom(title, 3);
-    gtk_box_append(GTK_BOX(header), title);
-    gtk_box_append(GTK_BOX(box), header);
-
     self->output_view = gtk_text_view_new();
     gtk_text_view_set_editable(GTK_TEXT_VIEW(self->output_view), FALSE);
     gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(self->output_view), FALSE);
@@ -4530,8 +4607,42 @@ static GtkWidget *build_output_panel(RhApp *self) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), self->output_view);
     gtk_widget_set_vexpand(scroll, TRUE);
     gtk_box_append(GTK_BOX(box), scroll);
-    self->output_panel = box;
     return box;
+}
+
+static void on_bottom_switch_page(GtkNotebook *notebook, GtkWidget *page,
+                                  guint page_num, gpointer user_data) {
+    (void)notebook;
+    (void)page_num;
+    RhApp *self = user_data;
+    if (page == self->terminal_page && self->terminal_panel != NULL) {
+        rh_terminal_panel_start(self->terminal_panel);
+        rh_terminal_panel_focus(self->terminal_panel);
+    } else if (page != self->terminal_page) {
+        apply_app_accels(self, FALSE);
+    }
+}
+
+static GtkWidget *build_bottom_panel(RhApp *self) {
+    GtkWidget *notebook = gtk_notebook_new();
+    gtk_widget_add_css_class(notebook, "rh-bottom-notebook");
+    gtk_notebook_set_show_border(GTK_NOTEBOOK(notebook), FALSE);
+    gtk_notebook_set_scrollable(GTK_NOTEBOOK(notebook), FALSE);
+    self->bottom_notebook = notebook;
+    GtkWidget *output_page = build_output_panel(self);
+    gtk_notebook_append_page(GTK_NOTEBOOK(notebook), output_page,
+                             gtk_label_new("Output"));
+    self->terminal_panel = rh_terminal_panel_new(self->settings);
+    rh_terminal_panel_set_focus_callback(self->terminal_panel,
+                                         on_terminal_focus_changed, self);
+    self->terminal_page = rh_terminal_panel_get_widget(self->terminal_panel);
+    gtk_widget_set_vexpand(self->terminal_page, TRUE);
+    gtk_notebook_append_page(GTK_NOTEBOOK(notebook), self->terminal_page,
+                             gtk_label_new("Terminal"));
+    g_signal_connect(notebook, "switch-page",
+                     G_CALLBACK(on_bottom_switch_page), self);
+    self->output_panel = notebook;
+    return notebook;
 }
 
 static GtkWidget *build_main_content(RhApp *self) {
@@ -4609,10 +4720,10 @@ static GtkWidget *build_main_content(RhApp *self) {
     gtk_paned_set_resize_start_child(GTK_PANED(right_paned), TRUE);
 
     gtk_paned_set_end_child(GTK_PANED(right_paned),
-                            build_output_panel(self));
+                            build_bottom_panel(self));
     gtk_paned_set_resize_end_child(GTK_PANED(right_paned), TRUE);
     gtk_paned_set_shrink_end_child(GTK_PANED(right_paned), FALSE);
-    gtk_paned_set_position(GTK_PANED(right_paned), 470);
+    gtk_paned_set_position(GTK_PANED(right_paned), 330);
 
     /* Center area: editor/output on the left, ACP agent panel on the right. */
     GtkWidget *center_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
@@ -4680,6 +4791,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "toggle-agent", .activate = NULL,
          .state = "true", .change_state = on_toggle_agent_change},
         {.name = "settings", .activate = action_settings},
+        {.name = "terminal", .activate = action_terminal},
         {.name = "gradle-sync", .activate = action_gradle_sync},
         {.name = "gradle-run", .activate = action_gradle_run},
         {.name = "gradle-custom", .activate = action_gradle_custom},
@@ -4704,45 +4816,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
     };
     g_action_map_add_action_entries(G_ACTION_MAP(application), actions,
                                     G_N_ELEMENTS(actions), self);
-    const char *accels[][2] = {
-        {"app.open-folder", "<Control>o"},
-        {"app.open-file", "<Control><Shift>o"},
-        {"app.quick-open", "<Control>p"},
-        {"app.command-palette", "<Control><Shift>p"},
-        {"app.new-file", "<Control>n"},
-        {"app.save", "<Control>s"},
-        {"app.save-as", "<Control><Shift>s"},
-        {"app.close-tab", "<Control>w"},
-        {"app.undo", "<Control>z"},
-        {"app.redo", "<Control><Shift>z"},
-        {"app.find", "<Control>f"},
-        {"app.replace", "<Control>h"},
-        {"app.goto-line", "<Control>g"},
-        {"app.editor-comment", "<Control>slash"},
-        {"app.editor-duplicate", "<Control>d"},
-        {"app.editor-move-up", "<Alt>Up"},
-        {"app.editor-move-down", "<Alt>Down"},
-        {"app.settings", "<Control>comma"},
-        {"app.gradle-sync", "<Control><Alt>s"},
-        {"app.gradle-rerun", "F9"},
-        {"app.java-hover", "F1"},
-        {"app.java-definition", "F12"},
-        {"app.java-references", "<Shift>F12"},
-        {"app.java-format", "<Alt><Shift>f"},
-        {"app.find-in-files", "<Control><Shift>f"},
-        {"app.java-complete", "<Control>space"},
-        {"app.java-rename", "F2"},
-        {"app.java-signature", "<Control><Shift>space"},
-        {"app.java-code-actions", "<Control>period"},
-        {"app.java-organize-imports", "<Shift><Alt>o"},
-        {"app.java-document-symbols", "<Control><Shift>l"},
-        {"app.java-workspace-symbols", "<Control>t"},
-    };
-    for (size_t i = 0; i < G_N_ELEMENTS(accels); i++) {
-        const char *list[] = {accels[i][1], NULL};
-        gtk_application_set_accels_for_action(self->gtk_app, accels[i][0],
-                                              list);
-    }
+    apply_app_accels(self, FALSE);
 }
 
 void rh_app_activate(GApplication *application, gpointer user_data) {
@@ -4885,6 +4959,10 @@ void rh_app_free(RhApp *self) {
     if (self->problems_panel != NULL) {
         rh_problems_panel_free(self->problems_panel);
         self->problems_panel = NULL;
+    }
+    if (self->terminal_panel != NULL) {
+        rh_terminal_panel_free(self->terminal_panel);
+        self->terminal_panel = NULL;
     }
     if (self->agent_panel != NULL) {
         rh_agent_panel_free(self->agent_panel);

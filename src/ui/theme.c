@@ -199,8 +199,8 @@ void rh_theme_apply_css(const RhSettings *settings) {
         ".rh-problem-warning { color: #e0a53a; font-size: 11px; font-weight: 700; }\n"
         ".rh-problem-info { color: #6fa8ff; font-size: 11px; font-weight: 700; }\n"
         ".rh-problem-hint { color: %s; font-size: 11px; font-weight: 700; }\n"
-        ".rh-sidebar-notebook > header tab { padding: 4px 6px;"
-        "  font-size: 11px; min-height: 0; }\n",
+        ".rh-sidebar-notebook > header tab, .rh-bottom-notebook > header tab {"
+        "  padding: 4px 6px; font-size: 11px; min-height: 0; }\n",
         c->editor_bg, c->fg, c->accent, c->fg, c->dim, c->dim, c->panel_bg,
         c->border, c->dim, c->editor_bg, c->fg, c->dim, c->dim);
     char *combined = g_strconcat(css, "\n", agent_css, "\n", dialog_css, NULL);

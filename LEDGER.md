@@ -198,3 +198,16 @@ Append-only narrative of decisions, incidents and verified results.
   (tab title/path updated), deleted Renamed.txt after confirmation (tab
   closed, tree updated, Output notice). `make test` passes 39 C + 20 Java
   tests; smoke clean; version 0.14.0.
+
+- **2026-12-16 — 0.15.0 Embedded terminal.** Added `core/pty.h/.c` +
+  `test_pty` (forkpty spawn, non-blocking read/write, resize, exit polling),
+  `ui/terminal_panel.h/.c` (lazy shell, libvterm screen/scrollback/alt screen,
+  custom Cairo/Pango widget, key encoding incl Ctrl/Alt/function keys, wheel
+  scrollback, resize propagation, status + Restart, focus callbacks), bottom
+  Output/Terminal notebook integration, View menu/command palette Toggle
+  Terminal with Ctrl+grave, and app accelerator suppression while terminal
+  focused. Fixed live issues: double-width cell metric, scroll direction,
+  and Ctrl+P stealing by Quick Open. Live-verified under Wayland: colored
+  bash prompt, echo, Ctrl+C interrupt, Ctrl+P history without Quick Open,
+  `stty size`, `seq 1 40` scrollback, Restart, exit status report.
+  `make test` passes 44 C + 20 Java tests; smoke clean; version 0.15.0.
