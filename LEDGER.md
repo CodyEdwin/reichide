@@ -57,3 +57,14 @@ Append-only narrative of decisions, incidents and verified results.
   jdtls diagnostic to Output as `file:line:col: severity: message` alongside
   the existing per-file problem count. `make test` passes 19 C + 19 Java
   tests; smoke test clean.
+
+- **2026-12-15 — 0.4.2 chat transcript scroll fix.** User reported being
+  unable to scroll the OpenCode chat log. Root cause: `agent_panel` scheduled
+  `transcript_scroll_bottom()` on every streaming chunk (20 ms debounce),
+  overriding wheel/touch scrolling while an agent turn was active. Added
+  auto-scroll state driven by vadjustment value changes (ignoring our own
+  programmatic scrolls): scrolling away disables auto-follow, scrolling back
+  to within 24 px re-enables it; new user message/clear resets auto-follow.
+  Verified with a fake streaming ACP agent emitting 80 lines: wheel up during
+  streaming stayed at rows 1–19 after all 80 arrived; idle wheel up/down scrolls
+  normally. `make test` passes 19 C + 19 Java tests.

@@ -2,6 +2,14 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.4.2 — 2026-12-15
+
+- Fix the ACP agent chat transcript being yanked back to the bottom on every
+  streaming update, which prevented scrolling up through a running chat.
+  Auto-follow now applies only while the user is at the bottom; wheel/touch
+  scrolling away disables it and scrolling back to the bottom re-enables it.
+  New prompts and New Chat reset to auto-follow.
+
 ## 0.4.1 — 2026-12-15
 
 - LSP diagnostics are now printed with file, 1-based line/column, severity and

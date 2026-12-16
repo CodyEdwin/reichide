@@ -53,6 +53,8 @@ struct _RhAgentPanel {
 
     gboolean prompt_running;
     gboolean config_updating;
+    gboolean auto_scroll;
+    gboolean programmatic_scroll;
     guint scroll_source;
 
     GHashTable *message_labels; /* key -> GtkLabel* borrowed */
@@ -153,15 +155,33 @@ static void transcript_scroll_bottom(RhAgentPanel *self) {
     GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(
         GTK_SCROLLED_WINDOW(self->scroll));
     if (adj != NULL) {
+        self->programmatic_scroll = TRUE;
         gtk_adjustment_set_value(adj, gtk_adjustment_get_upper(adj));
+        self->programmatic_scroll = FALSE;
     }
 }
 
 static gboolean scroll_idle_cb(gpointer user_data) {
     RhAgentPanel *self = user_data;
     self->scroll_source = 0;
-    transcript_scroll_bottom(self);
+    if (self->auto_scroll) {
+        transcript_scroll_bottom(self);
+    }
     return G_SOURCE_REMOVE;
+}
+
+/* User wheel/touch scrolling away from the bottom disables auto-follow so
+ * streaming updates cannot yank the transcript back down; scrolling back to
+ * the bottom re-enables it. */
+static void on_scroll_vadj_changed(GtkAdjustment *adj, gpointer user_data) {
+    RhAgentPanel *self = user_data;
+    if (self->programmatic_scroll || adj == NULL) {
+        return;
+    }
+    double upper = gtk_adjustment_get_upper(adj);
+    double page = gtk_adjustment_get_page_size(adj);
+    double value = gtk_adjustment_get_value(adj);
+    self->auto_scroll = (upper - page - value) <= 24.0;
 }
 
 static void schedule_scroll(RhAgentPanel *self) {
@@ -834,8 +854,18 @@ void rh_agent_panel_clear(RhAgentPanel *self) {
     g_hash_table_remove_all(self->message_labels);
     g_hash_table_remove_all(self->tool_cards);
     g_hash_table_remove_all(self->permissions);
+    self->auto_scroll = TRUE;
     if (self->transcript_box != NULL) {
         clear_container(self->transcript_box);
+    }
+    if (self->scroll != NULL) {
+        self->programmatic_scroll = TRUE;
+        GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(
+            GTK_SCROLLED_WINDOW(self->scroll));
+        if (adj != NULL) {
+            gtk_adjustment_set_value(adj, 0.0);
+        }
+        self->programmatic_scroll = FALSE;
     }
     if (self->title_label != NULL) {
         gtk_label_set_text(GTK_LABEL(self->title_label), "Agent");
@@ -881,6 +911,7 @@ void rh_agent_panel_add_user_message(RhAgentPanel *self, const char *text,
                                   FALSE, FALSE));
     }
     gtk_box_append(GTK_BOX(self->transcript_box), bubble);
+    self->auto_scroll = TRUE;
     /* Start a fresh assistant/thought bubble for the next turn. */
     g_hash_table_remove(self->message_labels, "assistant:current");
     g_hash_table_remove(self->message_labels, "thought:current");
@@ -1050,6 +1081,7 @@ RhAgentPanel *rh_agent_panel_new(const RhAgentPanelCallbacks *callbacks,
                                              g_free);
     self->permissions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                               permission_card_free);
+    self->auto_scroll = TRUE;
     self->root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(self->root, "rh-agent");
     g_signal_connect(self->root, "destroy", G_CALLBACK(on_root_destroy), self);
@@ -1113,6 +1145,12 @@ RhAgentPanel *rh_agent_panel_new(const RhAgentPanelCallbacks *callbacks,
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->scroll),
                                   self->transcript_box);
     gtk_box_append(GTK_BOX(self->root), self->scroll);
+    {
+        GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(
+            GTK_SCROLLED_WINDOW(self->scroll));
+        g_signal_connect(vadj, "value-changed",
+                         G_CALLBACK(on_scroll_vadj_changed), self);
+    }
 
     /* Input area. */
     GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
