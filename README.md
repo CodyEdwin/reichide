@@ -7,7 +7,9 @@ OpenCode ACP integration, and zero heavyweight runtimes.
 - **Editing**: in-file Find & Replace (Ctrl+F / Ctrl+H) with regex and
   case toggles, match count and Replace All; Go to Line (Ctrl+G);
   project-wide Search/Replace in the sidebar (Ctrl+Shift+F) with clickable
-  results and confirmation-guarded Replace All.
+  results and confirmation-guarded Replace All; Toggle Comment (Ctrl+/),
+  Duplicate Line/Selection (Ctrl+D), Move Lines Up/Down (Alt+Up/Down), and
+  Tab/Shift+Tab block indent/outdent for selections.
 - **Problems panel**: jdtls diagnostics for open and unopened files, sorted by
   file/line, clickable to jump to the error, plus severity-colored messages.
 - **Editor**: tabs, line numbers, Java syntax highlighting plus jdtls

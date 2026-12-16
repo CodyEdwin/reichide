@@ -112,4 +112,10 @@ int rh_editor_get_line_count(const RhEditor *self);
 /* Newly allocated selected text (empty string when nothing is selected). */
 char *rh_editor_get_selection_text(const RhEditor *self);
 
+/* ---- line editing actions (implemented via core/textedit) ------------ */
+void rh_editor_toggle_comment(RhEditor *self);
+void rh_editor_duplicate(RhEditor *self);
+void rh_editor_move_lines(RhEditor *self, int direction); /* -1 up, +1 down */
+void rh_editor_indent_lines(RhEditor *self, gboolean outdent);
+
 #endif /* REICHIDE_UI_EDITOR_H */

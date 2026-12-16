@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "reichide/core/syntax.h"
+#include "reichide/core/textedit.h"
 #include "reichide/core/textpos.h"
 #include "reichide/core/util.h"
 #include "reichide/ui/theme.h"
@@ -610,8 +611,22 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller,
                                GdkModifierType state, gpointer user_data) {
     (void)controller;
     (void)keycode;
-    (void)state;
     RhEditor *self = user_data;
+    if (keyval == GDK_KEY_ISO_Left_Tab ||
+        ((state & GDK_SHIFT_MASK) != 0 && keyval == GDK_KEY_Tab)) {
+        rh_editor_indent_lines(self, TRUE);
+        return TRUE;
+    }
+    if (keyval == GDK_KEY_Tab) {
+        int start = 0;
+        int end = 0;
+        gboolean multiline = rh_editor_get_selection(self, &start, &end) &&
+                             end > start;
+        if (multiline) {
+            rh_editor_indent_lines(self, FALSE);
+            return TRUE;
+        }
+    }
     if (keyval == GDK_KEY_Tab && self->insert_spaces) {
         char spaces[32];
         int count = self->tab_width;
@@ -1190,4 +1205,91 @@ char *rh_editor_get_selection_text(const RhEditor *self) {
     }
     gtk_text_iter_order(&start, &end);
     return gtk_text_buffer_get_text(self->buffer, &start, &end, FALSE);
+}
+
+/* ---- line editing actions -------------------------------------------- */
+
+static void apply_text_edit(RhEditor *self, RhTextEditResult result) {
+    char *old = rh_editor_get_text(self, NULL);
+    if (strcmp(old, result.text) != 0) {
+        int old_chars = (int)g_utf8_strlen(old, -1);
+        rh_editor_replace_range(self, 0, old_chars, result.text);
+        rh_editor_select_range(self, result.sel_start, result.sel_end);
+    } else {
+        rh_editor_select_range(self, result.sel_start, result.sel_end);
+    }
+    g_free(old);
+    g_free(result.text);
+}
+
+static void current_text_and_selection(RhEditor *self, char **text,
+                                       int *sel_start, int *sel_end) {
+    *text = rh_editor_get_text(self, NULL);
+    if (!rh_editor_get_selection(self, sel_start, sel_end)) {
+        int cursor = rh_editor_get_cursor_offset(self);
+        *sel_start = cursor;
+        *sel_end = cursor;
+    }
+}
+
+void rh_editor_toggle_comment(RhEditor *self) {
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    char *text = NULL;
+    int start = 0;
+    int end = 0;
+    current_text_and_selection(self, &text, &start, &end);
+    const char *prefix = self->java_source ? "//" : "#";
+    RhTextEditResult result = rh_text_toggle_comment(text, start, end, prefix);
+    g_free(text);
+    apply_text_edit(self, result);
+}
+
+void rh_editor_duplicate(RhEditor *self) {
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    char *text = NULL;
+    int start = 0;
+    int end = 0;
+    current_text_and_selection(self, &text, &start, &end);
+    RhTextEditResult result = rh_text_duplicate_lines(text, start, end);
+    g_free(text);
+    apply_text_edit(self, result);
+}
+
+void rh_editor_move_lines(RhEditor *self, int direction) {
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    char *text = NULL;
+    int start = 0;
+    int end = 0;
+    current_text_and_selection(self, &text, &start, &end);
+    RhTextEditResult result = rh_text_move_lines(text, start, end, direction);
+    g_free(text);
+    apply_text_edit(self, result);
+}
+
+void rh_editor_indent_lines(RhEditor *self, gboolean outdent) {
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    char *text = NULL;
+    int start = 0;
+    int end = 0;
+    current_text_and_selection(self, &text, &start, &end);
+    char *indent = NULL;
+    if (self->insert_spaces) {
+        int width = self->tab_width > 0 ? self->tab_width : 1;
+        indent = g_strnfill((gsize)width, ' ');
+    } else {
+        indent = g_strdup("\t");
+    }
+    RhTextEditResult result = rh_text_indent_lines(text, start, end, indent,
+                                                   outdent);
+    g_free(indent);
+    g_free(text);
+    apply_text_edit(self, result);
 }

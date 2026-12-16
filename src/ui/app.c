@@ -1624,6 +1624,52 @@ static void action_show_problems(GSimpleAction *action, GVariant *parameter,
     show_sidebar_page(user_data, SIDEBAR_PAGE_PROBLEMS);
 }
 
+/* ---- Editor line actions --------------------------------------------- */
+
+static void action_editor_comment(GSimpleAction *action, GVariant *parameter,
+                                  gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_editor_toggle_comment(editor);
+    }
+}
+
+static void action_editor_duplicate(GSimpleAction *action, GVariant *parameter,
+                                    gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_editor_duplicate(editor);
+    }
+}
+
+static void action_editor_move_up(GSimpleAction *action, GVariant *parameter,
+                                  gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_editor_move_lines(editor, -1);
+    }
+}
+
+static void action_editor_move_down(GSimpleAction *action, GVariant *parameter,
+                                    gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_editor_move_lines(editor, 1);
+    }
+}
+
 /* ---- Editor find/replace and go-to-line ------------------------------- */
 
 typedef struct {
@@ -3077,6 +3123,16 @@ static const char *const MENU_XML =
     "        <item><attribute name='label'>Find in Files…</attribute>"
     "          <attribute name='action'>app.find-in-files</attribute></item>"
     "      </section>"
+    "      <section>"
+    "        <item><attribute name='label'>Toggle Comment</attribute>"
+    "          <attribute name='action'>app.editor-comment</attribute></item>"
+    "        <item><attribute name='label'>Duplicate Line/Selection</attribute>"
+    "          <attribute name='action'>app.editor-duplicate</attribute></item>"
+    "        <item><attribute name='label'>Move Lines Up</attribute>"
+    "          <attribute name='action'>app.editor-move-up</attribute></item>"
+    "        <item><attribute name='label'>Move Lines Down</attribute>"
+    "          <attribute name='action'>app.editor-move-down</attribute></item>"
+    "      </section>"
     "    </submenu>"
     "    <submenu>"
     "      <attribute name='label'>View</attribute>"
@@ -3386,6 +3442,10 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "goto-line", .activate = action_goto_line},
         {.name = "find-in-files", .activate = action_find_in_files},
         {.name = "show-problems", .activate = action_show_problems},
+        {.name = "editor-comment", .activate = action_editor_comment},
+        {.name = "editor-duplicate", .activate = action_editor_duplicate},
+        {.name = "editor-move-up", .activate = action_editor_move_up},
+        {.name = "editor-move-down", .activate = action_editor_move_down},
         {.name = "toggle-sidebar", .activate = NULL,
          .state = "true", .change_state = on_toggle_sidebar_change},
         {.name = "toggle-output", .activate = NULL,
@@ -3425,6 +3485,10 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {"app.find", "<Control>f"},
         {"app.replace", "<Control>h"},
         {"app.goto-line", "<Control>g"},
+        {"app.editor-comment", "<Control>slash"},
+        {"app.editor-duplicate", "<Control>d"},
+        {"app.editor-move-up", "<Alt>Up"},
+        {"app.editor-move-down", "<Alt>Down"},
         {"app.settings", "<Control>comma"},
         {"app.gradle-sync", "<Control><Alt>s"},
         {"app.java-hover", "F1"},

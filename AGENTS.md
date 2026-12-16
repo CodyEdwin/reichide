@@ -143,3 +143,5 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   in-editor Find & Replace popover and Go to Line; Makefile-driven version.
 - 0.6.0 — sidebar Files/Search/Problems notebook; async project search and
   Replace All with confirmation and editor reload; jdtls problems panel.
+- 0.7.0 — core/textedit line editing + editor actions (toggle comment,
+  duplicate, move lines, selection indent/outdent) with shortcuts and tests.

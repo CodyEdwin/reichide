@@ -153,3 +153,17 @@ completion changed paths reload clean open editors and notify jdtls.
 `lsp_bridge` forwards every `publishDiagnostics` payload (including empty
 arrays and URIs with no open editor) to a `problems_panel` keyed by URI,
 sorted by path/line/column, and cleared on `lsp.exited` or workspace change.
+
+## ADR-012: Pure line-edit operations and whole-buffer editor application (2026-12-15)
+
+**Decision:** Line editing (toggle comment, duplicate lines, move lines,
+indent/outdent) lives in `core/textedit` as pure functions over UTF-8
+codepoint offsets, returning the new text plus remapped selection/cursor
+offsets; comment prefix is chosen by the editor (`//` for Java, `#` otherwise)
+and mixed comment selections only add comments to uncommented lines.
+`ui/editor` applies a changed result as one undoable user action through
+`rh_editor_replace_range` and restores the selection via
+`rh_editor_select_range`, so undo and LSP `didChange` work identically to
+typing. Tab on a multiline selection indents touched lines, Shift+Tab
+outdents (one tab or up to one indent width of spaces), and Tab with no
+selection keeps the existing space-insertion behavior.

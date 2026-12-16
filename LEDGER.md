@@ -93,3 +93,13 @@ Append-only narrative of decisions, incidents and verified results.
   editor + Output summary, Problems listed Error.java errors and row click
   moved cursor to line 5 col 16. Fixed GTask result casting bug found live.
   `make test` passes 24 C + 19 Java tests; smoke clean; version 0.6.0.
+
+- **2026-12-15 — 0.7.0 editor line actions.** Added `core/textedit.h/.c` +
+  `test_textedit` (UTF-8 codepoint comment toggle/duplicate/move/indent,
+  mixed-selection fix caught by tests), editor APIs `rh_editor_toggle_comment`,
+  `rh_editor_duplicate`, `rh_editor_move_lines`, `rh_editor_indent_lines`
+  wired to Edit menu and Ctrl+/ Ctrl+D Alt+Up/Alt+Down; Tab/Shift+Tab now
+  indent/outdent multiline selections. Live-verified on Wayland: comment and
+  uncomment line 9, Ctrl+D duplicate, Alt+Up/Down swap, multiline Tab then
+  Shift+Tab restored disk after Ctrl+S, jdtls diagnostics live-updated.
+  `make test` passes 28 C + 19 Java tests; smoke clean; version 0.7.0.

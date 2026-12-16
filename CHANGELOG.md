@@ -2,6 +2,23 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.7.0 — 2026-12-15
+
+- **Core line-editing primitives** (`core/textedit`): pure UTF-8-codepoint
+  functions for toggle line comment (`//`/`#`, mixed selections only comment
+  uncommented lines, blank/whitespace lines untouched), duplicate lines or
+  blocks preserving columns, move selected lines up/down, and indent/outdent
+  selected lines; exhaustive unit tests (`tests/test_textedit`).
+- **Editor line actions**: Toggle Comment (Ctrl+/), Duplicate Line/Selection
+  (Ctrl+D), Move Lines Up/Down (Alt+Up / Alt+Down), plus Tab indents a
+  multiline selection and Shift+Tab outdents touched lines. All actions edit
+  through undoable editor APIs, keep selection/cursor columns, and are
+  available from the Edit menu; non-Java files use `#` comments.
+- Verified live under Wayland: Ctrl+/ comment/uncomment, Ctrl+D duplicate,
+  Alt+Up/Down reorder, multiline Tab/Shift+Tab indent/outdent saved and
+  diffed on disk, with jdtls diagnostics updating live. `make test` passes
+  28 C + 19 Java tests; smoke clean; version 0.7.0.
+
 ## 0.6.0 — 2026-12-15
 
 - **Sidebar notebook**: Files / Search / Problems pages with compact tabs
