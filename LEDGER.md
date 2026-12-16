@@ -398,3 +398,15 @@ Append-only narrative of decisions, incidents and verified results.
   debuggee: conditional breakpoint hit, locals/evaluate, step over and
   termination. `make test` passes 101 C + 22 Java tests (123 total); smoke
   clean under Wayland env.
+
+- **2026-12-16 — 0.23.0 follow-up integration.** Added `core/keymap` +
+  Keyboard Shortcuts dialog (accelerators now driven by persisted keymap),
+  `core/zip` + JAR/ZIP viewer with filter/text/hex preview, symbol query-kind
+  filtering (`rh_symbol_query_parse`/`rh_symbol_kind_matches`), search file
+  pattern globs for search/replace, selection-range code actions, signature
+  overload cycling (PageUp/PageDown), Ctrl+Click definition, on-type newline
+  formatting, line-ending conversion actions, Markdown preview dialog,
+  clickable output stack traces, toast notifications, jdtls error dialog with
+  Restart/Settings, Java/build/test status labels, Output Clear/Copy toolbar,
+  and Eclipse `.settings/org.eclipse.jdt.core.prefs` generation for plain
+  projects. `make test` passes 105 C + 22 Java tests (127 total); smoke clean.

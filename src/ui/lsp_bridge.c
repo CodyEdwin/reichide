@@ -2303,19 +2303,28 @@ void rh_lsp_bridge_code_actions_filtered(RhLspBridge *self, RhEditor *editor,
         return;
     }
     int offset = rh_editor_get_cursor_offset(editor);
-    int line = 0;
-    int character = 0;
-    rh_editor_lsp_from_offset(editor, offset, &line, &character);
+    int start_offset = offset;
+    int end_offset = offset;
+    int sel_start = 0;
+    int sel_end = 0;
+    if (rh_editor_get_selection(editor, &sel_start, &sel_end) &&
+        sel_end > sel_start) {
+        start_offset = sel_start;
+        end_offset = sel_end;
+    }
+    int sline = 0, schar = 0, eline = 0, echar = 0;
+    rh_editor_lsp_from_offset(editor, start_offset, &sline, &schar);
+    rh_editor_lsp_from_offset(editor, end_offset, &eline, &echar);
     JsonObject *lsp_params = json_object_new();
     JsonObject *td = json_object_new();
     json_object_set_string_member(td, "uri", doc->uri);
     json_object_set_object_member(lsp_params, "textDocument", td);
     JsonObject *start = json_object_new();
-    json_object_set_int_member(start, "line", line);
-    json_object_set_int_member(start, "character", character);
+    json_object_set_int_member(start, "line", sline);
+    json_object_set_int_member(start, "character", schar);
     JsonObject *end = json_object_new();
-    json_object_set_int_member(end, "line", line);
-    json_object_set_int_member(end, "character", character);
+    json_object_set_int_member(end, "line", eline);
+    json_object_set_int_member(end, "character", echar);
     JsonObject *range = json_object_new();
     json_object_set_object_member(range, "start", start);
     json_object_set_object_member(range, "end", end);

@@ -33,6 +33,7 @@ struct _RhSearchPanel {
     GtkWidget *case_btn;
     GtkWidget *regex_btn;
     GtkWidget *hidden_btn;
+    GtkWidget *pattern_entry;
 
     char *workspace;
     RhSearchResult *result;
@@ -44,6 +45,7 @@ typedef struct {
     char *root;
     char *query;
     char *replacement;
+    char *patterns;
     RhSearchOptions opts;
     guint generation;
 } SearchJob;
@@ -198,6 +200,7 @@ static void search_job_free(gpointer data) {
     g_free(job->root);
     g_free(job->query);
     g_free(job->replacement);
+    g_free(job->patterns);
     g_free(job);
 }
 
@@ -239,6 +242,18 @@ static SearchJob *search_job_new(RhSearchPanel *self, const char *query,
         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->hidden_btn));
     job->opts.max_results = 0;
     job->opts.max_file_size = 0;
+    job->opts.file_patterns = NULL;
+    char *patterns = NULL;
+    if (self->pattern_entry != NULL) {
+        const char *raw = gtk_editable_get_text(GTK_EDITABLE(self->pattern_entry));
+        if (raw != NULL && raw[0] != '\0') {
+            patterns = g_strdup(raw);
+            job->opts.file_patterns = patterns;
+        }
+    }
+    /* Store patterns in the job query suffix? SearchJob has no pattern field;
+     * add by extending struct below. */
+    job->patterns = patterns;
     return job;
 }
 
@@ -512,6 +527,7 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     self->case_btn = NULL;
     self->regex_btn = NULL;
     self->hidden_btn = NULL;
+    self->pattern_entry = NULL;
 }
 
 static void search_panel_unref(RhSearchPanel *self) {
@@ -578,6 +594,13 @@ RhSearchPanel *rh_search_panel_new(const RhSearchPanelCallbacks *callbacks,
     gtk_widget_set_margin_start(self->replace, 6);
     gtk_widget_set_margin_end(self->replace, 6);
     gtk_box_append(GTK_BOX(self->root), self->replace);
+
+    self->pattern_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(self->pattern_entry),
+                                   "File patterns (e.g. *.java,*.md)");
+    gtk_widget_set_margin_start(self->pattern_entry, 6);
+    gtk_widget_set_margin_end(self->pattern_entry, 6);
+    gtk_box_append(GTK_BOX(self->root), self->pattern_entry);
 
     GtkWidget *replace_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_set_margin_start(replace_row, 6);

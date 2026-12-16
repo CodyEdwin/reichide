@@ -196,6 +196,13 @@ typedef void (*RhEditorHoverActionFunc)(RhEditor *editor, int action,
 void rh_editor_set_hover_action_callback(RhEditor *self,
                                          RhEditorHoverActionFunc cb,
                                          gpointer user_data);
+/* Ctrl+Click on a word in the editor; receives the character offset under
+ * the pointer. */
+typedef void (*RhEditorCtrlClickFunc)(RhEditor *editor, int char_offset,
+                                      gpointer user_data);
+void rh_editor_set_ctrl_click_callback(RhEditor *self,
+                                       RhEditorCtrlClickFunc cb,
+                                       gpointer user_data);
 
 /* Inlay hints displayed as dim overlay labels at character offsets. */
 typedef struct {

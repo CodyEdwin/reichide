@@ -71,6 +71,7 @@ typedef struct {
     gboolean include_hidden;  /* include dot-files (ignored dirs stay hidden) */
     guint max_results;        /* 0 = 2000 */
     gsize max_file_size;      /* 0 = 2 MiB; larger files are skipped */
+    const char *file_patterns;/* optional comma-separated globs (*.java,*.md) */
 } RhSearchOptions;
 
 RhSearchOptions rh_search_options_default(void);

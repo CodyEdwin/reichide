@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.22.0).
+ReichIDE (as of 0.23.0).
 
 ---
 
@@ -82,7 +82,7 @@ ReichIDE (as of 0.22.0).
 - [x] Automatic signature help on `(` and `,`
 - [x] Manual signature help (`Ctrl+Shift+Space`)
 - [x] Signature hint overlay with active parameter tracking
-- [ ] Overload cycling within signature help UI
+- [x] Overload cycling within signature help UI
 - [x] Full parameter documentation from server (`signatureHelp/resolve`)
 - [x] Trigger on `<` for generic methods and constructors
 - [x] Active parameter tracking from (`activeParameter`/server context)
@@ -95,7 +95,7 @@ ReichIDE (as of 0.22.0).
 - [x] Markdown/plaintext hover rendering with code blocks
 - [x] Hover contents actions: Go to Definition, Open Declaration
 - [x] Javadoc rendering polish (links, `@param`, `@see`, HTML)
-- [ ] Hover range highlighting / modifier-click navigation (`Ctrl+Click`)
+- [~] Hover range highlighting / modifier-click navigation (`Ctrl+Click`)
 - [x] Quick documentation for signature help and completion resolve
 
 ## 6. Navigation
@@ -115,14 +115,14 @@ ReichIDE (as of 0.22.0).
 - [~] Bookmarks/markers and task tags (`TODO`, `FIXME`)
 - [x] Navigation history (back/forward, last edit location)
 - [x] Open Type (`Ctrl+Shift+T`) and Open Resource (`Ctrl+Shift+R`) across workspace
-- [ ] Find in Path replaced by Search panel — add file type filters/scope
+- [x] Find in Path replaced by Search panel — add file type filters/scope
 
 ## 7. Symbols & Indexing
 
 - [x] Document symbols (`textDocument/documentSymbol`) picker
 - [x] Workspace symbols (`workspace/symbol`) picker
 - [~] Workspace symbol resolve (location lazily) and `containerName` grouping
-- [ ] Symbol kind filtering and query syntax (`type:`, `method:`)
+- [x] Symbol kind filtering and query syntax (`type:`, `method:`)
 - [x] Project-wide Java index persistence (jdtls handles its own index cache)
 - [ ] Search for references in JARs / source attachments
 - [x] "Open Implementation" for interfaces and abstract methods
@@ -147,7 +147,7 @@ ReichIDE (as of 0.22.0).
 
 - [x] Code actions on cursor (`Ctrl+.`, `textDocument/codeAction`)
 - [x] Workspace edits applied to open editors and closed files
-- [~] Code actions on diagnostic range and selection range
+- [x] Code actions on diagnostic range and selection range
 - [x] Code action kinds: `quickfix`, `refactor`, `source`, `quickassist`
 - [x] Quick Fix on Problems panel items and diagnostic hover links
 - [ ] `codeAction/resolve` for lazily computed edit/documentation
@@ -215,8 +215,8 @@ ReichIDE (as of 0.22.0).
 - [x] Folding structure-aware vs indentation-based (comments, imports, regions)
 - [ ] Multi-cursor editing and rectangular selection
 - [x] Compare editor (diff two files/versions) and local history
-- [ ] Binary/source attachment viewer for JAR entries
-- [~] Markdown/Javadoc preview for `README.md` and docs
+- [~] Binary/source attachment viewer for JAR entries
+- [x] Markdown/Javadoc preview for `README.md` and docs
 - [~] Editor zoom/font controls, word wrap toggle, whitespace rendering
 - [~] Encoding/EOL controls in status bar (UTF-8, LF/CRLF)
 - [x] Session restore of open tabs and cursor positions
@@ -248,14 +248,14 @@ ReichIDE (as of 0.22.0).
 - [~] Package Explorer grouping (packages, source folders, libraries, projects)
 - [ ] Working sets and project filters
 - [ ] Convert project to Gradle/Maven or add nature (`org.eclipse.jdt.core.javanature`)
-- [ ] `.classpath` / `.project` / `org.eclipse.jdt.core.prefs` compatibility
+- [~] `.classpath` / `.project` / `org.eclipse.jdt.core.prefs` compatibility
 - [ ] Javadoc location configuration
 
 ## 15. Testing (JUnit)
 
 - [x] JUnit 4/5 test discovery and test view (tree of suites/cases)
 - [~] Run test/class/package/project from editor gutter, outline, explorer
-- [~] Redirect JUnit output to console with clickable stack traces
+- [x] Redirect JUnit output to console with clickable stack traces
 - [ ] Test failure diff view (expected vs actual) and re-run failed tests
 - [~] Debug failing test (JDWP) and code lens "Run | Debug" above test methods
 - [ ] jdtls test support requests (`vscode.java.test.*` / `java.test.*` commands)
@@ -332,11 +332,11 @@ ReichIDE (as of 0.22.0).
 
 - [x] Editor navigation actions and shortcuts for every integrated LSP feature
 - [x] Command palette entries for all new refactorings, source actions, tests
-- [ ] Keybinding editor exposing Java/Eclipse-like default keybindings
+- [x] Keybinding editor exposing Java/Eclipse-like default keybindings
 - [x] Configurable completion popup behavior, hover delay, signature hints
-- [~] Status bar items: Java version, JDT status, build status, test status
-- [~] Notification/toast infrastructure for jdtls progress and errors
-- [~] Error dialogs when jdtls is missing/fails with restart/settings shortcuts
+- [x] Status bar items: Java version, JDT status, build status, test status
+- [x] Notification/toast infrastructure for jdtls progress and errors
+- [x] Error dialogs when jdtls is missing/fails with restart/settings shortcuts
 - [~] Output/Log view (Gradle, jdtls, engine, tests) with tabs and clear/copy
 - [x] Debug/Test/Outline views integrated with sidebar notebook
 - [x] Context menus in editor (Go to Definition, References, Rename, Source,

@@ -520,3 +520,14 @@ evaluate (locals/this fields/literals), disconnect. The C UI's Debug bottom
 panel binds those commands to toolbar/stack/variables/evaluate/breakpoint
 controls; Run Java File uses the same launcher without installing breakpoints.
 Debuggee stdout/stderr stream as `debug.output` to the Output console.
+
+## ADR-031: Keymap persistence and read-only ZIP parsing in core (2026-12-16)
+
+**Decision:** Keyboard shortcuts are data, not code: `core/keymap` owns the
+Eclipse-like default action→accelerator table and persists sparse overrides in
+`~/.config/reichide/keybindings.ini`; the app applies accelerators from the
+keymap and the Keyboard Shortcuts dialog edits a clone (Cancel never mutates
+the live keymap). Archive inspection uses `core/zip` (central-directory parser
+with stored and raw-deflate extraction via system zlib, bounded extraction
+sizes; no ZIP64/encryption/writing) feeding the read-only JAR viewer. Both
+modules are pure C, unit-tested, and keep GTK out of binary parsing.

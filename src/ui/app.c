@@ -24,6 +24,8 @@
 #include "reichide/core/cleanup.h"
 #include "reichide/core/diff.h"
 #include "reichide/core/history.h"
+#include "reichide/core/keymap.h"
+#include "reichide/core/fuzzy.h"
 #include "reichide/core/javasource.h"
 #include "reichide/core/markdown.h"
 #include "reichide/core/session.h"
@@ -45,6 +47,8 @@
 #include "reichide/ui/file_chooser.h"
 #include "reichide/ui/find_replace.h"
 #include "reichide/ui/import_project_dialog.h"
+#include "reichide/ui/keybindings_dialog.h"
+#include "reichide/ui/jar_viewer.h"
 #include "reichide/ui/lsp_bridge.h"
 #include "reichide/ui/new_java_dialog.h"
 #include "reichide/ui/new_project_dialog.h"
@@ -114,6 +118,7 @@ struct _RhApp {
     gboolean smoke;
 
     RhSettings *settings;
+    RhKeymap *keymap;
     RhProjectTree *project_tree;
     RhProjectSelector *project_selector;
     RhProjectList *projects;   /* registry for self->workspace */
@@ -143,7 +148,15 @@ struct _RhApp {
     GtkWidget *status_build;
     GtkWidget *status_lsp;
     GtkWidget *status_engine;
+    GtkWidget *status_java;
+    GtkWidget *status_tests;
     char *build_status_text;
+    char *test_status_text;
+    gboolean test_run_active;
+    GtkWidget *toast_revealer;
+    GtkWidget *toast_label;
+    guint toast_timeout;
+    gboolean jdtls_error_shown;
 
     GtkWidget *agent_pane;
     RhAgentPanel *agent_panel;
@@ -331,6 +344,8 @@ static void on_lsp_peek(RhEditor *editor, JsonNode *result,
                         gboolean references, gpointer user_data);
 static void on_editor_hover_action(RhEditor *editor, int action,
                                    int char_offset, gpointer user_data);
+static void on_editor_ctrl_click(RhEditor *editor, int char_offset,
+                                 gpointer user_data);
 static void on_completion_select(RhEditor *editor, int index,
                                  gpointer user_data);
 static void on_problem_quickfix(const char *path, int line, int character,
@@ -422,79 +437,32 @@ static void action_editor_zoom_reset(GSimpleAction *action,
                                      GVariant *parameter, gpointer user_data);
 static void action_java_build_path(GSimpleAction *action, GVariant *parameter,
                                    gpointer user_data);
-
-static const char *const APP_ACCELS[][2] = {
-    {"app.open-workspace", "<Control>o"},
-    {"app.new-project", "<Control><Shift>n"},
-    {"app.import-project", "<Control><Alt>i"},
-    {"app.open-project", "<Control><Alt>o"},
-    {"app.switch-workspace", "<Control><Alt>w"},
-    {"app.open-file", "<Control><Shift>o"},
-    {"app.quick-open", "<Control>p"},
-    {"app.command-palette", "<Control><Shift>p"},
-    {"app.new-file", "<Control>n"},
-    {"app.save", "<Control>s"},
-    {"app.save-as", "<Control><Shift>s"},
-    {"app.close-tab", "<Control>w"},
-    {"app.undo", "<Control>z"},
-    {"app.redo", "<Control><Shift>z"},
-    {"app.find", "<Control>f"},
-    {"app.replace", "<Control>h"},
-    {"app.goto-line", "<Control>g"},
-    {"app.editor-comment", "<Control>slash"},
-    {"app.editor-duplicate", "<Control>d"},
-    {"app.editor-move-up", "<Alt>Up"},
-    {"app.editor-move-down", "<Alt>Down"},
-    {"app.settings", "<Control>comma"},
-    {"app.gradle-sync", "<Control><Alt>s"},
-    {"app.gradle-rerun", "F9"},
-    {"app.java-hover", "F1"},
-    {"app.java-definition", "F12"},
-    {"app.java-references", "<Shift>F12"},
-    {"app.java-format", "<Alt><Shift>f"},
-    {"app.find-in-files", "<Control><Shift>f"},
-    {"app.terminal", "<Control>grave"},
-    {"app.java-complete", "<Control>space"},
-    {"app.java-rename", "F2"},
-    {"app.java-signature", "<Control><Shift>space"},
-    {"app.java-code-actions", "<Control>period"},
-    {"app.java-organize-imports", "<Shift><Alt>o"},
-    {"app.java-document-symbols", "<Control><Shift>l"},
-    {"app.java-workspace-symbols", "<Control>t"},
-    {"app.java-declaration", "F3"},
-    {"app.java-implementation", "<Control>F12"},
-    {"app.java-type-definition", "<Shift>F3"},
-    {"app.java-smart-select", "<Shift><Alt>Right"},
-    {"app.java-matching-bracket", "<Control><Shift>backslash"},
-    {"app.java-peek-definition", "<Alt>F12"},
-    {"app.java-peek-references", "<Shift><Alt>F12"},
-    {"app.java-format-range", "<Control><Alt>f"},
-    {"app.java-fold-toggle", "<Control><Shift>bracketleft"},
-    {"app.nav-back", "<Alt>Left"},
-    {"app.nav-forward", "<Alt>Right"},
-    {"app.last-edit", "<Control>q"},
-    {"app.open-type", "<Control><Shift>t"},
-    {"app.open-resource", "<Control><Shift>r"},
-    {"app.debug-toggle-breakpoint", "F9"},
-    {"app.debug-java", "F5"},
-    {"app.run-java", "F6"},
-    {"app.editor-zoom-in", "<Control>plus"},
-    {"app.editor-zoom-out", "<Control>minus"},
-    {"app.editor-zoom-reset", "<Control>0"},
-};
+static void show_toast(RhApp *self, const char *message);
+static void action_preview_markdown(GSimpleAction *action, GVariant *parameter,
+                                    gpointer user_data);
+static void action_eol_lf(GSimpleAction *action, GVariant *parameter,
+                          gpointer user_data);
+static void action_eol_crlf(GSimpleAction *action, GVariant *parameter,
+                            gpointer user_data);
 
 static void apply_app_accels(RhApp *self, gboolean terminal_focused) {
     static const char *const none[] = {NULL};
-    for (size_t i = 0; i < G_N_ELEMENTS(APP_ACCELS); i++) {
+    if (self == NULL || self->keymap == NULL) {
+        return;
+    }
+    for (guint i = 0; i < rh_keymap_count(self->keymap); i++) {
+        const char *action = NULL;
+        const char *accel = NULL;
+        if (!rh_keymap_get(self->keymap, i, &action, &accel)) {
+            continue;
+        }
         gboolean keep = !terminal_focused ||
-                        g_strcmp0(APP_ACCELS[i][0], "app.terminal") == 0;
-        if (keep) {
-            const char *list[] = {APP_ACCELS[i][1], NULL};
-            gtk_application_set_accels_for_action(self->gtk_app,
-                                                  APP_ACCELS[i][0], list);
+                        g_strcmp0(action, "app.terminal") == 0;
+        if (keep && accel != NULL && accel[0] != '\0') {
+            const char *list[] = {accel, NULL};
+            gtk_application_set_accels_for_action(self->gtk_app, action, list);
         } else {
-            gtk_application_set_accels_for_action(self->gtk_app,
-                                                  APP_ACCELS[i][0], none);
+            gtk_application_set_accels_for_action(self->gtk_app, action, none);
         }
     }
 }
@@ -614,6 +582,16 @@ static void on_engine_event(RhEngine *engine, const char *event,
         g_free(self->build_status_text);
         self->build_status_text = g_strdup(cancelled ? "Build: cancelled"
             : success ? "Build: OK" : "Build: failed");
+        if (self->test_run_active) {
+            self->test_run_active = FALSE;
+            g_free(self->test_status_text);
+            self->test_status_text = g_strdup(cancelled ? "Tests: cancelled"
+                : success ? "Tests: passed" : "Tests: failed");
+            show_toast(self, success ? "Gradle tests passed"
+                                     : "Gradle tests failed");
+        } else if (success) {
+            show_toast(self, "Gradle build succeeded");
+        }
         if (cancelled) {
             append_output(self, "==> Gradle build cancelled");
         } else if (success) {
@@ -1112,6 +1090,17 @@ static void update_status(RhApp *self) {
                            self->build_status_text != NULL
                                ? self->build_status_text : "Build: idle");
     }
+    if (self->status_java != NULL) {
+        char text[48];
+        g_snprintf(text, sizeof(text), "Java %s",
+                   rh_settings_get_java_compliance(self->settings));
+        gtk_label_set_text(GTK_LABEL(self->status_java), text);
+    }
+    if (self->status_tests != NULL) {
+        gtk_label_set_text(GTK_LABEL(self->status_tests),
+                           self->test_status_text != NULL
+                               ? self->test_status_text : "Tests: idle");
+    }
     if (self->status_encoding != NULL) {
         RhEditor *editor = active_editor(self);
         const char *eol = "LF";
@@ -1338,6 +1327,7 @@ static RhEditorTab *add_editor_tab(RhApp *self, RhEditor *editor) {
     rh_editor_set_cursor_callback(editor, on_editor_cursor, tab);
     rh_editor_set_hover_callback(editor, on_editor_hover, tab);
     rh_editor_set_hover_action_callback(editor, on_editor_hover_action, self);
+    rh_editor_set_ctrl_click_callback(editor, on_editor_ctrl_click, self);
     rh_editor_set_completion_select_callback(editor, on_completion_select, self);
     GtkGesture *context_click = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(context_click),
@@ -1369,6 +1359,14 @@ static RhEditorTab *find_tab_by_path(RhApp *self, const char *canonical) {
 
 static void open_file(RhApp *self, const char *path) {
     char *canonical = g_canonicalize_filename(path, NULL);
+    if (g_str_has_suffix(canonical, ".jar") ||
+        g_str_has_suffix(canonical, ".zip") ||
+        g_str_has_suffix(canonical, ".war") ||
+        g_str_has_suffix(canonical, ".ear")) {
+        rh_jar_viewer_present(self->window, canonical);
+        g_free(canonical);
+        return;
+    }
     RhEditorTab *existing = find_tab_by_path(self, canonical);
     if (existing != NULL) {
         int index = gtk_notebook_page_num(GTK_NOTEBOOK(self->notebook),
@@ -3373,9 +3371,10 @@ static void on_editor_edit(RhEditor *editor, gpointer user_data) {
     if (rh_lsp_bridge_is_ready(self->lsp) && editor_is_java_source(editor)) {
         gunichar prev = 0;
         if (editor_char_before_cursor(editor, &prev) &&
-            (prev == ';' || prev == '}')) {
+            (prev == ';' || prev == '}' || prev == '\n')) {
             rh_lsp_bridge_format_on_type(self->lsp, editor,
-                                         prev == ';' ? ";" : "}");
+                                         prev == ';' ? ";"
+                                         : prev == '}' ? "}" : "\n");
         }
     }
 }
@@ -3451,6 +3450,46 @@ static void request_manual_completion(RhApp *self, RhEditor *editor) {
     rh_lsp_bridge_complete_with_context(self->lsp, editor, 1, NULL);
 }
 
+static gboolean on_toast_timeout(gpointer user_data) {
+    RhApp *self = user_data;
+    self->toast_timeout = 0;
+    if (self->toast_revealer != NULL) {
+        gtk_revealer_set_reveal_child(GTK_REVEALER(self->toast_revealer), FALSE);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void show_toast(RhApp *self, const char *message) {
+    if (self == NULL || self->toast_revealer == NULL ||
+        self->toast_label == NULL || message == NULL || message[0] == '\0' ||
+        self->smoke) {
+        return;
+    }
+    gtk_label_set_text(GTK_LABEL(self->toast_label), message);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(self->toast_revealer), TRUE);
+    if (self->toast_timeout != 0) {
+        g_source_remove(self->toast_timeout);
+    }
+    self->toast_timeout = g_timeout_add(3200, on_toast_timeout, self);
+}
+
+static void on_jdtls_alert_response(GObject *source, GAsyncResult *result,
+                                    gpointer user_data) {
+    RhApp *self = user_data;
+    GError *error = NULL;
+    int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source),
+                                                result, &error);
+    g_clear_error(&error);
+    if (choice == 0) {
+        const char *root = project_root(self);
+        if (root != NULL && ensure_engine(self)) {
+            rh_lsp_bridge_restart(self->lsp, root, self->settings);
+        }
+    } else if (choice == 1) {
+        show_settings(self);
+    }
+}
+
 static void on_lsp_status(const char *message, gboolean ready,
                           gpointer user_data) {
     RhApp *self = user_data;
@@ -3458,7 +3497,9 @@ static void on_lsp_status(const char *message, gboolean ready,
         return;
     }
     if (ready) {
+        self->jdtls_error_shown = FALSE;
         gtk_label_set_text(GTK_LABEL(self->status_lsp), "Java: ready");
+        show_toast(self, "Java language server ready");
         return;
     }
     if (message == NULL) {
@@ -3476,6 +3517,25 @@ static void on_lsp_status(const char *message, gboolean ready,
         }
         gtk_label_set_text(GTK_LABEL(self->status_lsp), text->str);
         g_string_free(text, TRUE);
+        show_toast(self, message);
+        if (!self->smoke && !self->jdtls_error_shown &&
+            (strstr(message, "failed") != NULL ||
+             strstr(message, "Failed") != NULL ||
+             strstr(message, "Cannot") != NULL ||
+             strstr(message, "not found") != NULL ||
+             strstr(message, "No executable") != NULL)) {
+            self->jdtls_error_shown = TRUE;
+            GtkAlertDialog *dialog = gtk_alert_dialog_new(
+                "Java language server failed");
+            gtk_alert_dialog_set_detail(dialog, message);
+            const char *buttons[] = {"Restart", "Settings…", "Dismiss", NULL};
+            gtk_alert_dialog_set_buttons(dialog, buttons);
+            gtk_alert_dialog_set_default_button(dialog, 0);
+            gtk_alert_dialog_set_cancel_button(dialog, 2);
+            gtk_alert_dialog_choose(dialog, self->window, NULL,
+                                    on_jdtls_alert_response, self);
+            g_object_unref(dialog);
+        }
     }
 }
 
@@ -5125,6 +5185,101 @@ static void action_java_build_path(GSimpleAction *action, GVariant *parameter,
     gtk_window_present(GTK_WINDOW(window));
 }
 
+static void on_keybindings_saved(const RhKeymap *saved, gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || saved == NULL) {
+        return;
+    }
+    RhKeymap *copy = rh_keymap_clone(saved);
+    rh_keymap_free(self->keymap);
+    self->keymap = copy;
+    apply_app_accels(self, FALSE);
+    show_toast(self, "Keyboard shortcuts saved");
+    append_output(self, "==> Keyboard shortcuts updated");
+}
+
+static void action_keybindings(GSimpleAction *action, GVariant *parameter,
+                               gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    rh_keybindings_dialog_present(self->window, self->keymap,
+                                  on_keybindings_saved, self);
+}
+
+static void action_preview_markdown(GSimpleAction *action, GVariant *parameter,
+                                    gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor == NULL) {
+        return;
+    }
+    char *text = rh_editor_get_text(editor, NULL);
+    char *markup = rh_markdown_to_pango(text != NULL ? text : "");
+    g_free(text);
+    GtkWidget *window = gtk_window_new();
+    const char *title = rh_editor_get_title(editor);
+    char *full_title = g_strdup_printf("Markdown Preview — %s",
+                                       title != NULL ? title : "Document");
+    gtk_window_set_title(GTK_WINDOW(window), full_title);
+    g_free(full_title);
+    gtk_window_set_transient_for(GTK_WINDOW(window), self->window);
+    gtk_window_set_modal(GTK_WINDOW(window), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(window), 760, 600);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_margin_top(box, 10);
+    gtk_widget_set_margin_bottom(box, 10);
+    gtk_widget_set_margin_start(box, 12);
+    gtk_widget_set_margin_end(box, 12);
+    GtkWidget *label = gtk_label_new(NULL);
+    gtk_label_set_markup(GTK_LABEL(label), markup);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_label_set_yalign(GTK_LABEL(label), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 100);
+    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    g_free(markup);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), label);
+    gtk_box_append(GTK_BOX(box), scroll);
+    GtkWidget *close = gtk_button_new_with_label("Close");
+    gtk_widget_set_halign(close, GTK_ALIGN_END);
+    g_signal_connect_swapped(close, "clicked", G_CALLBACK(gtk_window_destroy),
+                             window);
+    gtk_box_append(GTK_BOX(box), close);
+    gtk_window_set_child(GTK_WINDOW(window), box);
+    gtk_window_present(GTK_WINDOW(window));
+}
+
+static void action_convert_eol(RhApp *self, const char *eol) {
+    RhEditor *editor = active_editor(self);
+    if (editor == NULL) {
+        return;
+    }
+    char *text = rh_editor_get_text(editor, NULL);
+    char *next = rh_cleanup_convert_eol(text, eol);
+    replace_editor_text_keep_cursor(editor, next);
+    g_free(text);
+    g_free(next);
+    update_status(self);
+    show_toast(self, g_strcmp0(eol, "\r\n") == 0
+                         ? "Line endings converted to CRLF"
+                         : "Line endings converted to LF");
+}
+
+static void action_eol_lf(GSimpleAction *action, GVariant *parameter,
+                          gpointer user_data) {
+    (void)action; (void)parameter;
+    action_convert_eol(user_data, "\n");
+}
+
+static void action_eol_crlf(GSimpleAction *action, GVariant *parameter,
+                            gpointer user_data) {
+    (void)action; (void)parameter;
+    action_convert_eol(user_data, "\r\n");
+}
+
 /* ---- Sidebar pages and project search/problems glue ------------------- */
 
 enum {
@@ -5309,6 +5464,10 @@ static void on_test_run(const char *path, const char *class_name,
     char *msg = g_strdup_printf("==> Running JUnit test: %s", filter);
     append_output(self, msg);
     g_free(msg);
+    self->test_run_active = TRUE;
+    g_free(self->test_status_text);
+    self->test_status_text = g_strdup("Tests: running");
+    update_status(self);
     start_gradle_task(self, task, "");
     g_free(task);
     g_free(filter);
@@ -5548,6 +5707,10 @@ static const CommandDef COMMAND_DEFS[] = {
     {"editor-zoom-in", "Zoom In", "View"},
     {"editor-zoom-out", "Zoom Out", "View"},
     {"editor-zoom-reset", "Reset Zoom", "View"},
+    {"keybindings", "Keyboard Shortcuts…", "Edit"},
+    {"preview-markdown", "Markdown Preview", "View"},
+    {"editor-eol-lf", "Line Endings: LF", "Edit"},
+    {"editor-eol-crlf", "Line Endings: CRLF", "Edit"},
     {"about", "About ReichIDE", "Help"},
 };
 
@@ -6382,6 +6545,19 @@ static void on_lsp_peek(RhEditor *editor, JsonNode *result,
     g_free(preview);
 }
 
+static void on_editor_ctrl_click(RhEditor *editor, int char_offset,
+                                 gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || editor == NULL || editor != active_editor(self) ||
+        char_offset < 0) {
+        return;
+    }
+    rh_editor_set_cursor_offset(editor, char_offset);
+    if (rh_lsp_bridge_is_ready(self->lsp)) {
+        rh_lsp_bridge_definition(self->lsp, editor);
+    }
+}
+
 static void on_editor_hover_action(RhEditor *editor, int action,
                                    int char_offset, gpointer user_data) {
     RhApp *self = user_data;
@@ -6993,7 +7169,26 @@ static void on_symbols_row_activated(GtkListBox *list, GtkListBoxRow *row,
 static void on_symbols_filter_changed(GtkEditable *editable,
                                       gpointer user_data) {
     SymbolsDialog *dlg = user_data;
-    filter_chooser_rows(dlg->list, gtk_editable_get_text(editable));
+    const char *raw = gtk_editable_get_text(editable);
+    char *kind_filter = NULL;
+    char *query = NULL;
+    rh_symbol_query_parse(raw, &kind_filter, &query);
+    char *folded = g_utf8_casefold(query != NULL ? query : "", -1);
+    for (GtkWidget *row = gtk_widget_get_first_child(dlg->list);
+         row != NULL; row = gtk_widget_get_next_sibling(row)) {
+        int kind = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row),
+                                                     "rh-symbol-kind"));
+        const char *haystack = g_object_get_data(G_OBJECT(row), "rh-search");
+        gboolean kind_ok = kind == 0 ||
+                           rh_symbol_kind_matches(kind, kind_filter);
+        gboolean text_ok = folded[0] == '\0' ||
+                           (haystack != NULL &&
+                            strstr(haystack, folded) != NULL);
+        gtk_widget_set_visible(row, kind_ok && text_ok);
+    }
+    g_free(folded);
+    g_free(kind_filter);
+    g_free(query);
 }
 
 static void on_symbols_filter_activate(GtkSearchEntry *entry,
@@ -7054,8 +7249,13 @@ static void on_lsp_symbols(RhEditor *source, JsonNode *result,
         char *searchable = g_strdup_printf("%s %s %s", entry->name,
                                            symbol_kind_name(entry->kind),
                                            entry->container);
-        chooser_row(GTK_LIST_BOX(dlg->list), entry->name, detail, entry->depth,
-                    searchable, (int)i);
+        GtkWidget *row_widget = chooser_row(
+            GTK_LIST_BOX(dlg->list), entry->name, detail, entry->depth,
+            searchable, (int)i);
+        if (row_widget != NULL) {
+            g_object_set_data(G_OBJECT(row_widget), "rh-symbol-kind",
+                              GINT_TO_POINTER(entry->kind));
+        }
         g_free(searchable);
         g_free(detail);
     }
@@ -8259,6 +8459,16 @@ static const char *const MENU_XML =
     "        <item><attribute name='label'>Move Lines Down</attribute>"
     "          <attribute name='action'>app.editor-move-down</attribute></item>"
     "      </section>"
+    "      <section>"
+    "        <item><attribute name='label'>Line Endings: LF</attribute>"
+    "          <attribute name='action'>app.editor-eol-lf</attribute></item>"
+    "        <item><attribute name='label'>Line Endings: CRLF</attribute>"
+    "          <attribute name='action'>app.editor-eol-crlf</attribute></item>"
+    "      </section>"
+    "      <section>"
+    "        <item><attribute name='label'>Keyboard Shortcuts…</attribute>"
+    "          <attribute name='action'>app.keybindings</attribute></item>"
+    "      </section>"
     "    </submenu>"
     "    <submenu>"
     "      <attribute name='label'>View</attribute>"
@@ -8275,6 +8485,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.terminal</attribute></item>"
     "        <item><attribute name='label'>Toggle Agent Panel</attribute>"
     "          <attribute name='action'>app.toggle-agent</attribute></item>"
+    "        <item><attribute name='label'>Markdown Preview</attribute>"
+    "          <attribute name='action'>app.preview-markdown</attribute></item>"
     "      </section>"
     "      <section>"
     "        <item><attribute name='label'>Problems</attribute>"
@@ -8865,19 +9077,192 @@ static GtkWidget *build_status_bar(RhApp *self) {
     self->status_cursor = gtk_label_new("Ln 1, Col 1");
     self->status_encoding = gtk_label_new("UTF-8 · LF · 12 pt");
     self->status_build = gtk_label_new("Build: idle");
+    self->status_java = gtk_label_new("Java 17");
+    self->status_tests = gtk_label_new("Tests: idle");
     self->status_lsp = gtk_label_new("Java: off");
     self->status_engine = gtk_label_new("Engine: stopped");
     gtk_box_append(GTK_BOX(bar), self->status_workspace);
     gtk_box_append(GTK_BOX(bar), self->status_cursor);
     gtk_box_append(GTK_BOX(bar), self->status_encoding);
     gtk_box_append(GTK_BOX(bar), self->status_build);
+    gtk_box_append(GTK_BOX(bar), self->status_java);
+    gtk_box_append(GTK_BOX(bar), self->status_tests);
     gtk_box_append(GTK_BOX(bar), self->status_lsp);
     gtk_box_append(GTK_BOX(bar), self->status_engine);
     return bar;
 }
 
+static void on_output_clear_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    RhApp *self = user_data;
+    if (self->output_buffer != NULL) {
+        gtk_text_buffer_set_text(self->output_buffer, "", 0);
+    }
+}
+
+static void on_output_copy_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    RhApp *self = user_data;
+    if (self->output_buffer == NULL || self->output_view == NULL) {
+        return;
+    }
+    GtkTextIter start;
+    GtkTextIter end;
+    gtk_text_buffer_get_bounds(self->output_buffer, &start, &end);
+    char *text = gtk_text_buffer_get_text(self->output_buffer, &start, &end,
+                                          FALSE);
+    GdkClipboard *clipboard = gtk_widget_get_clipboard(self->output_view);
+    if (clipboard != NULL && text != NULL) {
+        gdk_clipboard_set_text(clipboard, text);
+        show_toast(self, "Output copied to clipboard");
+    }
+    g_free(text);
+}
+
+static char *tree_find_java_file(const RhNode *node, const char *basename) {
+    if (node == NULL || basename == NULL) {
+        return NULL;
+    }
+    if (rh_node_kind(node) == RH_NODE_DIR) {
+        GPtrArray *children = rh_node_children(node);
+        for (guint i = 0; children != NULL && i < children->len; i++) {
+            char *found = tree_find_java_file(g_ptr_array_index(children, i),
+                                              basename);
+            if (found != NULL) {
+                return found;
+            }
+        }
+        return NULL;
+    }
+    const char *name = rh_node_name(node);
+    if (name != NULL && g_strcmp0(name, basename) == 0) {
+        return g_strdup(rh_node_path(node));
+    }
+    return NULL;
+}
+
+static gboolean resolve_stack_location(RhApp *self, const char *text,
+                                       char **out_path, int *out_line) {
+    GRegex *re = g_regex_new("([A-Za-z0-9_./$-]+\\.java):([0-9]+)", 0, 0,
+                             NULL);
+    GMatchInfo *mi = NULL;
+    gboolean found = FALSE;
+    if (g_regex_match(re, text, 0, &mi)) {
+        char *path = g_match_info_fetch(mi, 1);
+        char *line_s = g_match_info_fetch(mi, 2);
+        int line = atoi(line_s);
+        g_free(line_s);
+        char *candidate = NULL;
+        if (path != NULL && g_path_is_absolute(path) &&
+            g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+            candidate = g_strdup(path);
+        } else if (path != NULL) {
+            const char *root = project_root(self);
+            if (root != NULL) {
+                char *joined = g_build_filename(root, path, NULL);
+                if (g_file_test(joined, G_FILE_TEST_IS_REGULAR)) {
+                    candidate = joined;
+                } else {
+                    g_free(joined);
+                }
+            }
+        }
+        if (candidate == NULL && path != NULL) {
+            const char *root = project_root(self);
+            const char *base = strrchr(path, '/');
+            base = base != NULL ? base + 1 : path;
+            if (root != NULL) {
+                RhScanOptions opts = rh_scan_options_default();
+                opts.show_hidden = FALSE;
+                GError *error = NULL;
+                RhNode *tree = rh_workspace_scan(root, &opts, &error);
+                if (tree != NULL) {
+                    candidate = tree_find_java_file(tree, base);
+                    rh_workspace_free(tree);
+                }
+                g_clear_error(&error);
+            }
+        }
+        if (candidate != NULL && line > 0) {
+            *out_path = candidate;
+            *out_line = line;
+            found = TRUE;
+        }
+        g_free(path);
+    }
+    g_match_info_free(mi);
+    g_regex_unref(re);
+    return found;
+}
+
+static void on_output_clicked(GtkGestureClick *gesture, int n_press,
+                              double x, double y, gpointer user_data) {
+    (void)n_press;
+    RhApp *self = user_data;
+    if (self == NULL || self->output_view == NULL ||
+        self->output_buffer == NULL) {
+        return;
+    }
+    int bx = 0, by = 0;
+    gtk_text_view_window_to_buffer_coords(
+        GTK_TEXT_VIEW(self->output_view), GTK_TEXT_WINDOW_WIDGET,
+        (int)x, (int)y, &bx, &by);
+    GtkTextIter iter;
+    if (!gtk_text_view_get_iter_at_location(GTK_TEXT_VIEW(self->output_view),
+                                            &iter, bx, by)) {
+        return;
+    }
+    GtkTextIter start = iter;
+    GtkTextIter end = iter;
+    gtk_text_iter_set_line_offset(&start, 0);
+    if (!gtk_text_iter_ends_line(&end)) {
+        gtk_text_iter_forward_to_line_end(&end);
+    }
+    char *line = gtk_text_buffer_get_text(self->output_buffer, &start, &end,
+                                          FALSE);
+    char *path = NULL;
+    int line_no = 0;
+    if (line != NULL && resolve_stack_location(self, line, &path, &line_no)) {
+        open_file(self, path);
+        RhEditor *editor = active_editor(self);
+        if (editor != NULL) {
+            int offset = rh_editor_offset_from_lsp(editor, line_no - 1, 0);
+            if (offset >= 0) {
+                rh_editor_set_cursor_offset(editor, offset);
+            }
+            rh_editor_focus(editor);
+        }
+        show_toast(self, "Opened stack trace location");
+        gtk_gesture_set_state(GTK_GESTURE(gesture),
+                              GTK_EVENT_SEQUENCE_CLAIMED);
+    }
+    g_free(path);
+    g_free(line);
+}
+
 static GtkWidget *build_output_panel(RhApp *self) {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_set_margin_top(toolbar, 2);
+    gtk_widget_set_margin_bottom(toolbar, 2);
+    gtk_widget_set_margin_start(toolbar, 4);
+    gtk_widget_set_margin_end(toolbar, 4);
+    GtkWidget *title = gtk_label_new("Output — Gradle / jdtls / engine / tests");
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_widget_set_hexpand(title, TRUE);
+    gtk_widget_add_css_class(title, "dim-label");
+    GtkWidget *copy_btn = gtk_button_new_with_label("Copy");
+    gtk_widget_add_css_class(copy_btn, "rh-find-button");
+    g_signal_connect(copy_btn, "clicked",
+                     G_CALLBACK(on_output_copy_clicked), self);
+    GtkWidget *clear_btn = gtk_button_new_with_label("Clear");
+    gtk_widget_add_css_class(clear_btn, "rh-find-button");
+    g_signal_connect(clear_btn, "clicked",
+                     G_CALLBACK(on_output_clear_clicked), self);
+    gtk_box_append(GTK_BOX(toolbar), title);
+    gtk_box_append(GTK_BOX(toolbar), copy_btn);
+    gtk_box_append(GTK_BOX(toolbar), clear_btn);
+    gtk_box_append(GTK_BOX(box), toolbar);
     self->output_view = gtk_text_view_new();
     gtk_text_view_set_editable(GTK_TEXT_VIEW(self->output_view), FALSE);
     gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(self->output_view), FALSE);
@@ -8887,6 +9272,13 @@ static GtkWidget *build_output_panel(RhApp *self) {
     gtk_widget_add_css_class(self->output_view, "rh-output");
     self->output_buffer = gtk_text_view_get_buffer(
         GTK_TEXT_VIEW(self->output_view));
+    GtkGesture *output_click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(output_click),
+                                  GDK_BUTTON_PRIMARY);
+    g_signal_connect(output_click, "released",
+                     G_CALLBACK(on_output_clicked), self);
+    gtk_widget_add_controller(self->output_view,
+                              GTK_EVENT_CONTROLLER(output_click));
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
                                    GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -9171,6 +9563,10 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "editor-zoom-in", .activate = action_editor_zoom_in},
         {.name = "editor-zoom-out", .activate = action_editor_zoom_out},
         {.name = "editor-zoom-reset", .activate = action_editor_zoom_reset},
+        {.name = "keybindings", .activate = action_keybindings},
+        {.name = "preview-markdown", .activate = action_preview_markdown},
+        {.name = "editor-eol-lf", .activate = action_eol_lf},
+        {.name = "editor-eol-crlf", .activate = action_eol_crlf},
         {.name = "quit", .activate = action_quit},
         {.name = "about", .activate = action_about},
     };
@@ -9203,7 +9599,25 @@ void rh_app_activate(GApplication *application, gpointer user_data) {
     gtk_box_append(GTK_BOX(root), build_menu_bar());
     gtk_box_append(GTK_BOX(root), build_main_content(self));
     gtk_box_append(GTK_BOX(root), build_status_bar(self));
-    gtk_window_set_child(self->window, root);
+    GtkWidget *overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(overlay), root);
+    self->toast_revealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(self->toast_revealer),
+                                     GTK_REVEALER_TRANSITION_TYPE_SLIDE_UP);
+    gtk_widget_set_halign(self->toast_revealer, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(self->toast_revealer, GTK_ALIGN_END);
+    gtk_widget_set_margin_bottom(self->toast_revealer, 46);
+    gtk_widget_add_css_class(self->toast_revealer, "rh-toast");
+    self->toast_label = gtk_label_new("");
+    gtk_widget_set_margin_top(self->toast_label, 6);
+    gtk_widget_set_margin_bottom(self->toast_label, 6);
+    gtk_widget_set_margin_start(self->toast_label, 12);
+    gtk_widget_set_margin_end(self->toast_label, 12);
+    gtk_revealer_set_child(GTK_REVEALER(self->toast_revealer),
+                           self->toast_label);
+    gtk_widget_set_visible(self->toast_revealer, TRUE);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), self->toast_revealer);
+    gtk_window_set_child(self->window, overlay);
 
     update_empty_state(self);
     update_window_title(self);
@@ -9288,6 +9702,13 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
         g_clear_error(&error);
     }
     g_free(settings_path);
+    self->keymap = rh_keymap_new();
+    char *keymap_path = rh_keymap_default_path();
+    GError *keymap_error = NULL;
+    if (!rh_keymap_load(self->keymap, keymap_path, &keymap_error)) {
+        g_clear_error(&keymap_error);
+    }
+    g_free(keymap_path);
     self->tabs = g_ptr_array_new();
     self->run_configs = rh_run_configs_new();
     char *run_configs_path = rh_run_configs_default_path();
@@ -9311,6 +9732,7 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
     self->initial_paths = g_ptr_array_new_with_free_func(g_free);
     self->build_log_display = g_string_new(NULL);
     self->build_status_text = g_strdup("Build: idle");
+    self->test_status_text = g_strdup("Tests: idle");
     self->engine = rh_engine_new(on_engine_event, self);
     RhLspCallbacks lsp_callbacks = {
         .status = on_lsp_status,
@@ -9435,6 +9857,10 @@ void rh_app_free(RhApp *self) {
         self->projects = NULL;
     }
     rh_settings_free(self->settings);
+    if (self->keymap != NULL) {
+        rh_keymap_free(self->keymap);
+        self->keymap = NULL;
+    }
     g_clear_pointer(&self->settings_gradle_error, g_free);
     g_clear_pointer(&self->settings_jdk_error, g_free);
     g_free(self->workspace);
@@ -9445,5 +9871,10 @@ void rh_app_free(RhApp *self) {
     g_ptr_array_unref(self->initial_paths);
     g_string_free(self->build_log_display, TRUE);
     g_free(self->build_status_text);
+    g_free(self->test_status_text);
+    if (self->toast_timeout != 0) {
+        g_source_remove(self->toast_timeout);
+        self->toast_timeout = 0;
+    }
     g_free(self);
 }

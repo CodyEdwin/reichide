@@ -990,3 +990,80 @@ char *rh_java_package_for_path(const char *source_root, const char *path) {
     }
     return g_string_free(pkg, FALSE);
 }
+
+void rh_symbol_query_parse(const char *raw, char **out_kind, char **out_text) {
+    const char *text = raw != NULL ? raw : "";
+    while (*text == ' ' || *text == '\t') {
+        text++;
+    }
+    const char *colon = strchr(text, ':');
+    char *kind = NULL;
+    if (colon != NULL && colon > text && colon - text <= 16) {
+        char *prefix = g_ascii_strdown(text, (gssize)(colon - text));
+        static const char *const kinds[] = {
+            "type", "class", "interface", "enum", "record", "annotation",
+            "method", "field", "package", "all",
+        };
+        for (gsize i = 0; i < G_N_ELEMENTS(kinds); i++) {
+            if (g_strcmp0(prefix, kinds[i]) == 0) {
+                kind = g_ascii_strdown(text, (gssize)(colon - text));
+                text = colon + 1;
+                break;
+            }
+        }
+        g_free(prefix);
+    }
+    if (kind != NULL) {
+        while (*text == ' ' || *text == '\t') {
+            text++;
+        }
+    }
+    if (g_strcmp0(kind, "all") == 0) {
+        g_clear_pointer(&kind, g_free);
+    }
+    if (out_kind != NULL) {
+        *out_kind = kind;
+    } else {
+        g_free(kind);
+    }
+    if (out_text != NULL) {
+        char *trimmed = g_strstrip(g_strdup(text));
+        *out_text = trimmed;
+    }
+}
+
+gboolean rh_symbol_kind_matches(int lsp_kind, const char *kind_filter) {
+    if (kind_filter == NULL || kind_filter[0] == '\0') {
+        return TRUE;
+    }
+    if (g_ascii_strcasecmp(kind_filter, "type") == 0) {
+        return lsp_kind == 5 || lsp_kind == 10 || lsp_kind == 11 ||
+               lsp_kind == 23 || lsp_kind == 26;
+    }
+    if (g_ascii_strcasecmp(kind_filter, "class") == 0) {
+        return lsp_kind == 5;
+    }
+    if (g_ascii_strcasecmp(kind_filter, "interface") == 0) {
+        return lsp_kind == 11;
+    }
+    if (g_ascii_strcasecmp(kind_filter, "enum") == 0) {
+        return lsp_kind == 10;
+    }
+    if (g_ascii_strcasecmp(kind_filter, "record") == 0) {
+        return lsp_kind == 23;
+    }
+    if (g_ascii_strcasecmp(kind_filter, "annotation") == 0) {
+        return lsp_kind == 26;
+    }
+    if (g_ascii_strcasecmp(kind_filter, "method") == 0) {
+        return lsp_kind == 6 || lsp_kind == 9 || lsp_kind == 12;
+    }
+    if (g_ascii_strcasecmp(kind_filter, "field") == 0) {
+        return lsp_kind == 7 || lsp_kind == 8 || lsp_kind == 13 ||
+               lsp_kind == 14 || lsp_kind == 22;
+    }
+    if (g_ascii_strcasecmp(kind_filter, "package") == 0) {
+        return lsp_kind == 2 || lsp_kind == 3 || lsp_kind == 4;
+    }
+    return TRUE;
+}

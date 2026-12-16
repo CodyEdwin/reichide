@@ -168,6 +168,21 @@ static void test_search_run(void) {
     RH_CHECK(rh_search_result_get(res, 5) == NULL);
     rh_search_result_free(res);
 
+    /* File type filters (comma-separated globs on basenames/paths). */
+    opts.file_patterns = "*.java";
+    res = rh_search_run(root, &opts, &error);
+    RH_CHECK(res != NULL);
+    RH_CHECK_INT_EQ(rh_search_result_length(res), 1);
+    RH_CHECK_INT_EQ(rh_search_result_files_matched(res), 1);
+    rh_search_result_free(res);
+    opts.file_patterns = "*.md,*.txt";
+    res = rh_search_run(root, &opts, &error);
+    RH_CHECK(res != NULL);
+    RH_CHECK_INT_EQ(rh_search_result_length(res), 4);
+    RH_CHECK_INT_EQ(rh_search_result_files_matched(res), 2);
+    rh_search_result_free(res);
+    opts.file_patterns = NULL;
+
     /* Case-sensitive. */
     opts.case_sensitive = TRUE;
     res = rh_search_run(root, &opts, &error);
@@ -241,6 +256,17 @@ static void test_search_replace(void) {
 
     RhSearchOptions opts = rh_search_options_default();
     opts.query = "foo";
+    RhReplaceStats filtered = {0};
+    opts.file_patterns = "a.txt";
+    RH_CHECK(rh_search_replace(root, &opts, "baz", &filtered, &error));
+    RH_CHECK_INT_EQ(filtered.files_changed, 1);
+    RH_CHECK_INT_EQ(filtered.replacements, 2);
+    rh_replace_stats_clear(&filtered);
+    opts.file_patterns = NULL;
+    char *reset_a = g_build_filename(root, "a.txt", NULL);
+    g_file_set_contents(reset_a, "foo foo\n", -1, NULL);
+    g_free(reset_a);
+
     RhReplaceStats stats = {0};
     RH_CHECK(rh_search_replace(root, &opts, "baz", &stats, &error));
     RH_CHECK(error == NULL);

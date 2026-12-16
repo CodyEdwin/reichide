@@ -79,4 +79,16 @@ char *rh_java_update_package(const char *text, const char *new_package);
  * containing the package hierarchy). Returns "" when not under source_root. */
 char *rh_java_package_for_path(const char *source_root, const char *path);
 
+/* ---- symbol query filters ------------------------------------------- */
+
+/* Parse a symbol search query with optional kind filter prefixes:
+ * `type:`, `class:`, `interface:`, `enum:`, `record:`, `method:`,
+ * `field:`, `package:` (case-insensitive). If no prefix is present @out_kind
+ * is NULL and @out_text is the trimmed query. Caller frees both outputs. */
+void rh_symbol_query_parse(const char *raw, char **out_kind, char **out_text);
+
+/* TRUE when an LSP SymbolKind integer matches @kind_filter or when
+ * @kind_filter is NULL/empty. */
+gboolean rh_symbol_kind_matches(int lsp_kind, const char *kind_filter);
+
 #endif /* REICHIDE_CORE_JAVASOURCE_H */

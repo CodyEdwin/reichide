@@ -327,6 +327,23 @@ static gboolean create_dirs_and_files(const char *target, const char *name,
             ok = write_text(path, classpath_xml, error);
             g_free(path);
         }
+        if (ok) {
+            char *settings_dir = g_build_filename(target, ".settings", NULL);
+            ok = ensure_dir(settings_dir, error);
+            if (ok) {
+                char *prefs_path = g_build_filename(
+                    settings_dir, "org.eclipse.jdt.core.prefs", NULL);
+                const char *prefs =
+                    "eclipse.preferences.version=1\n"
+                    "org.eclipse.jdt.core.compiler.codegen.targetPlatform=17\n"
+                    "org.eclipse.jdt.core.compiler.compliance=17\n"
+                    "org.eclipse.jdt.core.compiler.source=17\n"
+                    "org.eclipse.core.resources.encoding=UTF-8\n";
+                ok = write_text(prefs_path, prefs, error);
+                g_free(prefs_path);
+            }
+            g_free(settings_dir);
+        }
         g_free(project_xml);
         g_free(escaped);
     }

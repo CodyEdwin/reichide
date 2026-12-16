@@ -2,6 +2,41 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.23.0 — 2026-12-16
+
+- **Second Eclipse/JDT integration wave.**
+  - **Signature & completion UX**: signature-help popup now cycles overloads
+    with PageUp/PageDown, stores the full formatted signature list, and keeps
+    the marked active signature visible; completion/word fallbacks continue to
+    coexist with local filtering.
+  - **Navigation & search**: Ctrl+Click on a word jumps to its definition;
+    selection ranges are used for code actions; symbol pickers accept kind
+    query prefixes (`type:`, `class:`, `interface:`, `enum:`, `record:`,
+    `method:`, `field:`, `package:`) via pure `core/javasource` helpers with
+    tests; Search panel gained comma-separated file pattern globs (`*.java,
+    *.md`) applied to both search and replace (core/search + tests).
+  - **Editor**: on-type formatting now also requests on newline (`;`, `}`, `\n`);
+    Line Endings LF/CRLF conversion actions; Markdown preview dialog renders
+    markdown/Javadoc via `core/markdown`; smart Javadoc/comment Enter
+    continuation; output console supports clickable `File.java:line` stack
+    trace jumps.
+  - **JAR/archive viewer**: pure `core/zip` reader (stored + deflate via zlib,
+    central directory parser, size caps, tests) and a modal JAR/ZIP viewer with
+    entry filter, text preview and hex dump for binary entries; opening
+    `.jar`/`.zip`/`.war`/`.ear` from the tree opens the viewer. Java project
+    wizard also generates `.settings/org.eclipse.jdt.core.prefs`.
+  - **Keybindings editor**: `core/keymap` (defaults, clone, load/save atomic
+    `~/.config/reichide/keybindings.ini`, tests) and Keyboard Shortcuts dialog
+    (edit/reset/save, invalid accelerator safe) wired into app accelerators,
+    menu and command palette.
+  - **UX infrastructure**: toast revealer notifications (server ready, build
+    and test results, conversions, copy), jdtls failure alert dialog with
+    Restart/Settings shortcuts, status bar now shows Java compliance version,
+    build status and test status; Output panel Clear/Copy toolbar; run
+    selection-aware code actions.
+- **Tests and verification.** `make test` passes 105 C + 22 Java tests (127
+  total); smoke clean under Wayland env.
+
 ## 0.22.0 — 2026-12-16
 
 - **Eclipse JDT/jdtls feature integration wave.** Reworked the editor, LSP

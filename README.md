@@ -81,7 +81,11 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   JUnit discovery + run via Gradle, Java Build Path dialog, folding/inlay
   hints/code lenses, and a JDI JDWP debugger (breakpoints with conditions,
   step/resume/suspend, stack, locals, evaluate, threads) with a Debug bottom
-  panel plus Run/Debug Java File (`main` detection).
+  panel plus Run/Debug Java File (`main` detection), Ctrl+Click navigation,
+  signature overload cycling, symbol kind queries (`type:`, `method:`),
+  Search file-pattern filters, JAR/ZIP archive viewer, Markdown preview,
+  Line Endings LF/CRLF conversion, Keyboard Shortcuts dialog, clickable
+  console stack traces, toast notifications and jdtls failure recovery dialog.
 - **Engine**: newline-delimited JSON-RPC over stdio; Gradle installation
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader

@@ -157,9 +157,40 @@ static void test_junit_discovery(void) {
     rh_java_tests_free(tests);
 }
 
+static void test_symbol_query(void) {
+    char *kind = NULL;
+    char *text = NULL;
+    rh_symbol_query_parse("type:App", &kind, &text);
+    RH_CHECK_STR_EQ(kind, "type");
+    RH_CHECK_STR_EQ(text, "App");
+    g_free(kind);
+    g_free(text);
+    rh_symbol_query_parse("  method:  run ", &kind, &text);
+    RH_CHECK_STR_EQ(kind, "method");
+    RH_CHECK_STR_EQ(text, "run");
+    g_free(kind);
+    g_free(text);
+    rh_symbol_query_parse("Foo:Bar", &kind, &text);
+    RH_CHECK(kind == NULL);
+    RH_CHECK_STR_EQ(text, "Foo:Bar");
+    g_free(text);
+    rh_symbol_query_parse("all:thing", &kind, &text);
+    RH_CHECK(kind == NULL);
+    RH_CHECK_STR_EQ(text, "thing");
+    g_free(text);
+    RH_CHECK(rh_symbol_kind_matches(5, "type"));
+    RH_CHECK(rh_symbol_kind_matches(5, "class"));
+    RH_CHECK(!rh_symbol_kind_matches(6, "class"));
+    RH_CHECK(rh_symbol_kind_matches(9, "method"));
+    RH_CHECK(rh_symbol_kind_matches(8, "field"));
+    RH_CHECK(rh_symbol_kind_matches(4, "package"));
+    RH_CHECK(rh_symbol_kind_matches(5, NULL));
+}
+
 RH_TEST_MAIN("javasource", {
     RH_RUN(test_outline);
     RH_RUN(test_package_and_config);
     RH_RUN(test_update_package);
     RH_RUN(test_junit_discovery);
+    RH_RUN(test_symbol_query);
 })

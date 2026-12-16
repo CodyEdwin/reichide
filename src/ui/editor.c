@@ -82,6 +82,7 @@ struct _RhEditor {
     GtkWidget *popup;
     GtkWidget *signature_popup;
     GtkWidget *signature_label;
+    char *signature_text;
     gboolean programmatic;
 
     /* active snippet template tabstops */
@@ -113,6 +114,8 @@ struct _RhEditor {
     gpointer hover_user_data;
     RhEditorHoverActionFunc hover_action_cb;
     gpointer hover_action_data;
+    RhEditorCtrlClickFunc ctrl_click_cb;
+    gpointer ctrl_click_data;
     int hover_anchor_offset;
 
     /* visual LSP overlays and gutter state */
@@ -149,6 +152,7 @@ static void reset_folds_on_edit(RhEditor *self);
 static void apply_fold_tags(RhEditor *self);
 static void clear_fold_tags(RhEditor *self);
 static int fold_range_index_at_line(RhEditor *self, int line0);
+static gboolean signature_cycle(RhEditor *self, int delta);
 
 static const char *const SEMANTIC_TYPES[] = {
     "namespace", "type", "class", "enum", "interface", "struct",
@@ -1559,11 +1563,16 @@ static void on_text_leave(GtkEventControllerMotion *controller,
 
 static void on_text_clicked(GtkGestureClick *gesture, int n_press,
                             double x, double y, gpointer user_data) {
-    (void)gesture;
     (void)n_press;
-    (void)x;
-    (void)y;
     RhEditor *self = user_data;
+    GdkEvent *event = gtk_event_controller_get_current_event(
+        GTK_EVENT_CONTROLLER(gesture));
+    GdkModifierType state = event != NULL ? gdk_event_get_modifier_state(event)
+                                          : 0;
+    int clicked_offset = -1;
+    if ((state & GDK_CONTROL_MASK) != 0 && self->ctrl_click_cb != NULL) {
+        clicked_offset = word_offset_at_pointer(self, x, y);
+    }
     cancel_hover_timer(self);
     self->hover_target_offset = -1;
     rh_editor_hide_popup(self);
@@ -1571,6 +1580,11 @@ static void on_text_clicked(GtkGestureClick *gesture, int n_press,
     rh_editor_end_snippet(self);
     if (self->completion_showing) {
         rh_editor_hide_completions(self);
+    }
+    if (clicked_offset >= 0 && self->ctrl_click_cb != NULL) {
+        self->ctrl_click_cb(self, clicked_offset, self->ctrl_click_data);
+        gtk_gesture_set_state(GTK_GESTURE(gesture),
+                              GTK_EVENT_SEQUENCE_CLAIMED);
     }
 }
 
@@ -1984,6 +1998,11 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller,
             rh_editor_hide_signature(self);
             return TRUE;
         }
+        if (keyval == GDK_KEY_Page_Down || keyval == GDK_KEY_Page_Up) {
+            if (signature_cycle(self, keyval == GDK_KEY_Page_Down ? 1 : -1)) {
+                return TRUE;
+            }
+        }
         if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter ||
             keyval == GDK_KEY_parenright || keyval == GDK_KEY_semicolon) {
             rh_editor_hide_signature(self);
@@ -2159,6 +2178,7 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     self->popup = NULL;
     self->signature_popup = NULL;
     self->signature_label = NULL;
+    g_clear_pointer(&self->signature_text, g_free);
     self->breadcrumb = NULL;
     self->completion_detail = NULL;
     if (self->inlay_hints != NULL) {
@@ -2825,6 +2845,16 @@ void rh_editor_hide_popup(RhEditor *self) {
     }
 }
 
+void rh_editor_set_ctrl_click_callback(RhEditor *self,
+                                       RhEditorCtrlClickFunc cb,
+                                       gpointer user_data) {
+    if (self == NULL) {
+        return;
+    }
+    self->ctrl_click_cb = cb;
+    self->ctrl_click_data = user_data;
+}
+
 void rh_editor_set_hover_action_callback(RhEditor *self,
                                          RhEditorHoverActionFunc cb,
                                          gpointer user_data) {
@@ -2836,9 +2866,85 @@ void rh_editor_set_hover_action_callback(RhEditor *self,
 }
 
 void rh_editor_hide_signature(RhEditor *self) {
-    if (self != NULL && self->signature_popup != NULL) {
+    if (self == NULL) {
+        return;
+    }
+    if (self->signature_popup != NULL) {
         gtk_widget_set_visible(self->signature_popup, FALSE);
     }
+    g_clear_pointer(&self->signature_text, g_free);
+}
+
+static gboolean signature_cycle(RhEditor *self, int delta) {
+    if (self == NULL || self->signature_text == NULL ||
+        self->signature_label == NULL || delta == 0) {
+        return FALSE;
+    }
+    char **lines = g_strsplit(self->signature_text, "\n", -1);
+    guint n = g_strv_length(lines);
+    int active = -1;
+    int first = -1;
+    int count = 0;
+    for (guint i = 0; i < n; i++) {
+        gboolean is_sig = FALSE;
+        if (strncmp(lines[i], "\xE2\x96\xB8 ", 4) == 0) {
+            is_sig = TRUE;
+            active = (int)i;
+        } else if (strncmp(lines[i], "  ", 2) == 0 && lines[i][2] != '\0' &&
+                   lines[i][2] != ' ') {
+            is_sig = TRUE;
+        }
+        if (is_sig) {
+            if (first < 0) {
+                first = (int)i;
+            }
+            count++;
+        }
+    }
+    if (count <= 1 || first < 0) {
+        g_strfreev(lines);
+        return FALSE;
+    }
+    if (active < 0) {
+        active = first;
+    }
+    int target_pos = 0;
+    for (guint i = 0; i < n; i++) {
+        gboolean is_sig = (strncmp(lines[i], "\xE2\x96\xB8 ", 4) == 0) ||
+            (strncmp(lines[i], "  ", 2) == 0 && lines[i][2] != '\0' &&
+             lines[i][2] != ' ');
+        if (!is_sig) {
+            continue;
+        }
+        if ((int)i == active) {
+            break;
+        }
+        target_pos++;
+    }
+    target_pos = (target_pos + delta + count) % count;
+    int pos = 0;
+    for (guint i = 0; i < n; i++) {
+        gboolean is_sig = (strncmp(lines[i], "\xE2\x96\xB8 ", 4) == 0) ||
+            (strncmp(lines[i], "  ", 2) == 0 && lines[i][2] != '\0' &&
+             lines[i][2] != ' ');
+        if (!is_sig) {
+            continue;
+        }
+        char *body = (strncmp(lines[i], "\xE2\x96\xB8 ", 4) == 0)
+            ? g_strdup(lines[i] + 4) : g_strdup(lines[i] + 2);
+        char *replacement = g_strdup_printf("%s%s",
+            pos == target_pos ? "\xE2\x96\xB8 " : "  ", body);
+        g_free(lines[i]);
+        lines[i] = replacement;
+        g_free(body);
+        pos++;
+    }
+    char *next = g_strjoinv("\n", lines);
+    g_strfreev(lines);
+    g_free(self->signature_text);
+    self->signature_text = next;
+    gtk_label_set_text(GTK_LABEL(self->signature_label), next);
+    return TRUE;
 }
 
 void rh_editor_show_signature_at(RhEditor *self, int char_offset,
@@ -2870,6 +2976,8 @@ void rh_editor_show_signature_at(RhEditor *self, int char_offset,
         gtk_overlay_add_overlay(GTK_OVERLAY(self->root), self->signature_popup);
         gtk_widget_set_visible(self->signature_popup, FALSE);
     }
+    g_free(self->signature_text);
+    self->signature_text = g_strdup(text);
     gtk_label_set_text(GTK_LABEL(self->signature_label), text);
     int root_w = gtk_widget_get_width(self->root);
     int root_h = gtk_widget_get_height(self->root);

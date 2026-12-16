@@ -54,6 +54,7 @@ RhSearchOptions rh_search_options_default(void) {
     opts.include_hidden = FALSE;
     opts.max_results = 0; /* effective default applied by callers */
     opts.max_file_size = 0;
+    opts.file_patterns = NULL;
     return opts;
 }
 
@@ -390,9 +391,40 @@ static char *make_line_preview(const char *content, gsize line_start,
     return valid;
 }
 
+static gboolean path_matches_file_patterns(const char *path,
+                                            const char *patterns) {
+    if (patterns == NULL || patterns[0] == '\0') {
+        return TRUE;
+    }
+    if (path == NULL) {
+        return FALSE;
+    }
+    const char *basename = strrchr(path, '/');
+    basename = basename != NULL ? basename + 1 : path;
+    char **parts = g_strsplit_set(patterns, ",;", -1);
+    gboolean matched = FALSE;
+    for (guint i = 0; parts[i] != NULL && !matched; i++) {
+        char *glob = g_strstrip(parts[i]);
+        if (glob[0] == '\0') {
+            continue;
+        }
+        if (strchr(glob, '/') != NULL) {
+            GPatternSpec *spec = g_pattern_spec_new(glob);
+            if (g_pattern_spec_match_string(spec, path)) {
+                matched = TRUE;
+            }
+            g_pattern_spec_free(spec);
+        } else if (g_pattern_match_simple(glob, basename)) {
+            matched = TRUE;
+        }
+    }
+    g_strfreev(parts);
+    return matched;
+}
+
 static void search_file_into(RhSearchResult *result, RhTextPattern *pattern,
                              const RhNode *node, guint max_results,
-                             gsize max_file_size) {
+                             gsize max_file_size, const char *file_patterns) {
     if (result->truncated) {
         return;
     }
@@ -451,7 +483,7 @@ static void search_file_into(RhSearchResult *result, RhTextPattern *pattern,
 
 static void search_node(RhSearchResult *result, RhTextPattern *pattern,
                         const RhNode *node, guint max_results,
-                        gsize max_file_size) {
+                        gsize max_file_size, const char *file_patterns) {
     if (node == NULL || result->truncated) {
         return;
     }
@@ -462,12 +494,16 @@ static void search_node(RhSearchResult *result, RhTextPattern *pattern,
         }
         for (guint i = 0; i < children->len && !result->truncated; i++) {
             search_node(result, pattern, g_ptr_array_index(children, i),
-                        max_results, max_file_size);
+                        max_results, max_file_size, file_patterns);
         }
         return;
     }
     if (rh_node_kind(node) == RH_NODE_FILE) {
-        search_file_into(result, pattern, node, max_results, max_file_size);
+        if (!path_matches_file_patterns(rh_node_path(node), file_patterns)) {
+            return;
+        }
+        search_file_into(result, pattern, node, max_results, max_file_size,
+                         file_patterns);
     }
 }
 
@@ -498,7 +534,8 @@ RhSearchResult *rh_search_run(const char *root,
                                              : DEFAULT_MAX_RESULTS;
     gsize max_file_size = opts.max_file_size > 0 ? opts.max_file_size
                                                  : DEFAULT_MAX_FILE_SIZE;
-    search_node(result, pattern, tree, max_results, max_file_size);
+    search_node(result, pattern, tree, max_results, max_file_size,
+                opts.file_patterns);
     rh_text_pattern_free(pattern);
     rh_workspace_free(tree);
     return result;
@@ -594,7 +631,8 @@ static gboolean replace_file(RhNode *node, RhTextPattern *pattern,
 
 static gboolean replace_node(RhNode *node, RhTextPattern *pattern,
                              const char *replacement, guint max_file_size,
-                             RhReplaceStats *stats, GError **error) {
+                             RhReplaceStats *stats, const char *file_patterns,
+                             GError **error) {
     if (node == NULL) {
         return TRUE;
     }
@@ -605,13 +643,17 @@ static gboolean replace_node(RhNode *node, RhTextPattern *pattern,
         }
         for (guint i = 0; i < children->len; i++) {
             if (!replace_node(g_ptr_array_index(children, i), pattern,
-                              replacement, max_file_size, stats, error)) {
+                              replacement, max_file_size, stats, file_patterns,
+                              error)) {
                 return FALSE;
             }
         }
         return TRUE;
     }
     if (rh_node_kind(node) == RH_NODE_FILE) {
+        if (!path_matches_file_patterns(rh_node_path(node), file_patterns)) {
+            return TRUE;
+        }
         return replace_file(node, pattern, replacement, max_file_size, stats,
                             error);
     }
@@ -646,7 +688,8 @@ gboolean rh_search_replace(const char *root, const RhSearchOptions *options,
                                                  : DEFAULT_MAX_FILE_SIZE;
     gboolean ok = replace_node(tree, pattern,
                                replacement != NULL ? replacement : "",
-                               max_file_size, stats, error);
+                               max_file_size, stats, opts.file_patterns,
+                               error);
     rh_text_pattern_free(pattern);
     rh_workspace_free(tree);
     if (out_stats == NULL) {
