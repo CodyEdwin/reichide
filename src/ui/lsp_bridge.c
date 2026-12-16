@@ -1243,6 +1243,22 @@ static void apply_diagnostics(RhLspBridge *self, JsonObject *obj) {
             rh_editor_add_lsp_diagnostic(doc->editor, start, end, severity,
                                          message);
         }
+        if (message[0] != '\0') {
+            const char *severity_name = "hint";
+            if (severity == 1) {
+                severity_name = "error";
+            } else if (severity == 2) {
+                severity_name = "warning";
+            } else if (severity == 3) {
+                severity_name = "info";
+            }
+            GString *detail = g_string_new("[jdtls] ");
+            g_string_append(detail, rh_editor_get_title(doc->editor));
+            g_string_append_printf(detail, ":%d:%d: %s: %s", sl + 1, sc + 1,
+                                   severity_name, message);
+            log_emit(self, detail->str);
+            g_string_free(detail, TRUE);
+        }
     }
     if (count > 0) {
         GString *line = g_string_new("[jdtls] ");

@@ -2,6 +2,12 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.4.1 — 2026-12-15
+
+- LSP diagnostics are now printed with file, 1-based line/column, severity and
+  message in the Output console (in addition to squiggles), so problems remain
+  readable without hovering.
+
 ## 0.4.0 — 2026-12-15
 
 - **Java editor power**: interactive code-completion chooser with filtering,

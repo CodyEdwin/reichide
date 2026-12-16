@@ -52,3 +52,8 @@ Append-only narrative of decisions, incidents and verified results.
   removed in buffer), completion insertion, document/workspace symbol
   search/navigation and code-action listing against real jdtls. `make test`
   passes 19 C + 19 Java tests.
+
+- **2026-12-15 — 0.4.1 diagnostics detail.** `lsp_bridge` now logs each
+  jdtls diagnostic to Output as `file:line:col: severity: message` alongside
+  the existing per-file problem count. `make test` passes 19 C + 19 Java
+  tests; smoke test clean.
