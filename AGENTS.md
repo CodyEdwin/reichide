@@ -158,3 +158,6 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   engine test passing --info to real Gradle.
 - 0.13.0 — core/run_configs + atomic run-configs.ini, Run Configurations
   manager dialog, saved config fuzzy picker and menu/command actions.
+- 0.14.0 — core/fileops + project tree right-click New File/Folder, Rename
+  (updates open tabs/LSP URIs), Delete confirmation/closes tabs, Refresh
+  preserving expanded branches; overlay-parented context popover.

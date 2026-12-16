@@ -21,6 +21,7 @@
 #include "reichide/ui/app.h"
 
 #include "reichide/core/argv.h"
+#include "reichide/core/fileops.h"
 #include "reichide/core/run_configs.h"
 #include "reichide/core/settings.h"
 #include "reichide/core/util.h"
@@ -4112,6 +4113,370 @@ static void on_project_open(const char *path, gpointer user_data) {
     open_file(user_data, path);
 }
 
+/* ---- workspace tree file management ---------------------------------- */
+
+static void reload_project_tree(RhApp *self) {
+    if (self == NULL || self->workspace == NULL ||
+        self->project_tree == NULL) {
+        return;
+    }
+    RhScanOptions opts = rh_scan_options_default();
+    opts.show_hidden = rh_settings_get_show_hidden_files(self->settings);
+    GError *error = NULL;
+    RhNode *root = rh_workspace_scan(self->workspace, &opts, &error);
+    if (root == NULL) {
+        GString *msg = g_string_new("==> Cannot refresh workspace: ");
+        g_string_append(msg, error != NULL ? error->message : "unknown error");
+        append_output(self, msg->str);
+        g_string_free(msg, TRUE);
+        g_clear_error(&error);
+        return;
+    }
+    rh_project_tree_set_root_preserve(self->project_tree, root);
+}
+
+static gboolean path_matches_or_inside(const char *path, const char *target) {
+    if (path == NULL || target == NULL) {
+        return FALSE;
+    }
+    size_t len = strlen(target);
+    if (strncmp(path, target, len) != 0) {
+        return FALSE;
+    }
+    return path[len] == '\0' || path[len] == '/';
+}
+
+static void update_tabs_after_rename(RhApp *self, const char *old_path,
+                                     const char *new_path) {
+    size_t old_len = strlen(old_path);
+    for (guint i = 0; i < self->tabs->len; i++) {
+        RhEditorTab *tab = g_ptr_array_index(self->tabs, i);
+        const char *path = rh_editor_get_path(tab->editor);
+        if (path == NULL || path[0] == '\0' ||
+            !path_matches_or_inside(path, old_path)) {
+            continue;
+        }
+        char *updated = path[old_len] == '\0'
+            ? g_strdup(new_path)
+            : g_strdup_printf("%s%s", new_path, path + old_len);
+        rh_lsp_bridge_close_document(self->lsp, tab->editor);
+        rh_editor_set_path(tab->editor, updated);
+        refresh_tab_label(self, tab);
+        if (g_str_has_suffix(updated, ".java")) {
+            rh_lsp_bridge_open_document(self->lsp, tab->editor);
+        }
+        g_free(updated);
+    }
+}
+
+static void close_tabs_under_path(RhApp *self, const char *target) {
+    for (gint i = (gint)self->tabs->len - 1; i >= 0; i--) {
+        RhEditorTab *tab = g_ptr_array_index(self->tabs, (guint)i);
+        const char *path = rh_editor_get_path(tab->editor);
+        if (path != NULL && path_matches_or_inside(path, target)) {
+            destroy_tab(self, tab, TRUE);
+        }
+    }
+}
+
+typedef enum {
+    TREE_PROMPT_NEW_FILE,
+    TREE_PROMPT_NEW_FOLDER,
+    TREE_PROMPT_RENAME,
+} TreePromptKind;
+
+typedef struct {
+    RhApp *app;
+    TreePromptKind kind;
+    char *directory;
+    char *source_path;
+    GtkWindow *window;
+    GtkEntry *entry;
+    GtkLabel *error_label;
+} TreePrompt;
+
+static void tree_prompt_free(gpointer data) {
+    TreePrompt *prompt = data;
+    if (prompt == NULL) {
+        return;
+    }
+    g_free(prompt->directory);
+    g_free(prompt->source_path);
+    g_free(prompt);
+}
+
+static void set_tree_prompt_error(TreePrompt *prompt, const char *message) {
+    gtk_label_set_text(prompt->error_label,
+                       message != NULL ? message : "Operation failed");
+}
+
+static void on_tree_prompt_submit(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    TreePrompt *prompt = user_data;
+    RhApp *self = prompt->app;
+    char *name = rh_strdup_trim(
+        gtk_editable_get_text(GTK_EDITABLE(prompt->entry)));
+    GError *error = NULL;
+    if (name == NULL ||
+        !rh_fileops_validate_name(name, &error)) {
+        set_tree_prompt_error(prompt, error != NULL ? error->message
+                                                     : "Invalid name");
+        g_clear_error(&error);
+        g_free(name);
+        gtk_widget_grab_focus(GTK_WIDGET(prompt->entry));
+        return;
+    }
+    char *parent_dir = NULL;
+    if (prompt->kind == TREE_PROMPT_RENAME) {
+        parent_dir = rh_path_dirname(prompt->source_path);
+    } else {
+        parent_dir = g_strdup(prompt->directory);
+    }
+    char *target = g_build_filename(parent_dir, name, NULL);
+    g_free(name);
+    gboolean ok = FALSE;
+    if (prompt->kind == TREE_PROMPT_NEW_FILE) {
+        ok = rh_fileops_create_file(target, &error);
+    } else if (prompt->kind == TREE_PROMPT_NEW_FOLDER) {
+        ok = rh_fileops_create_dir(target, &error);
+    } else {
+        if (g_strcmp0(prompt->source_path, target) == 0) {
+            ok = TRUE;
+        } else {
+            ok = rh_fileops_rename(prompt->source_path, target, &error);
+        }
+    }
+    if (!ok) {
+        set_tree_prompt_error(prompt, error != NULL ? error->message
+                                                     : "Operation failed");
+        g_clear_error(&error);
+        g_free(parent_dir);
+        g_free(target);
+        return;
+    }
+    TreePromptKind kind = prompt->kind;
+    char *source_copy = g_strdup(prompt->source_path);
+    gtk_window_destroy(prompt->window);
+    if (kind == TREE_PROMPT_NEW_FILE) {
+        reload_project_tree(self);
+        rh_project_tree_expand(self->project_tree, parent_dir);
+        open_file(self, target);
+    } else if (kind == TREE_PROMPT_NEW_FOLDER) {
+        reload_project_tree(self);
+        rh_project_tree_expand(self->project_tree, parent_dir);
+    } else {
+        reload_project_tree(self);
+        update_tabs_after_rename(self, source_copy, target);
+        rh_project_tree_expand(self->project_tree, parent_dir);
+    }
+    g_free(source_copy);
+    g_free(parent_dir);
+    g_free(target);
+}
+
+static void show_tree_name_prompt(RhApp *self, TreePromptKind kind,
+                                  const char *directory,
+                                  const char *source_path) {
+    if (self->workspace == NULL) {
+        append_output(self, "==> Open a folder before editing files");
+        return;
+    }
+    const char *base = kind == TREE_PROMPT_RENAME ? source_path : directory;
+    if (base == NULL || !rh_fileops_path_within(self->workspace, base)) {
+        append_output(self, "==> Refusing to modify a path outside the workspace");
+        return;
+    }
+    if (kind == TREE_PROMPT_RENAME &&
+        g_strcmp0(base, self->workspace) == 0) {
+        append_output(self, "==> Refusing to rename the workspace root");
+        return;
+    }
+    TreePrompt *prompt = g_new0(TreePrompt, 1);
+    prompt->app = self;
+    prompt->kind = kind;
+    if (kind == TREE_PROMPT_RENAME) {
+        prompt->source_path = g_strdup(source_path);
+    } else {
+        prompt->directory = g_strdup(directory);
+    }
+    const char *title = kind == TREE_PROMPT_NEW_FILE ? "New File"
+                        : kind == TREE_PROMPT_NEW_FOLDER ? "New Folder"
+                                                        : "Rename";
+    const char *button_label = kind == TREE_PROMPT_RENAME ? "Rename" : "Create";
+    prompt->window = GTK_WINDOW(gtk_window_new());
+    gtk_window_set_title(prompt->window, title);
+    gtk_window_set_transient_for(prompt->window, self->window);
+    gtk_window_set_modal(prompt->window, TRUE);
+    gtk_window_set_default_size(prompt->window, 440, 150);
+    g_object_set_data_full(G_OBJECT(prompt->window), "rh-tree-prompt", prompt,
+                           tree_prompt_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_top(box, 14);
+    gtk_widget_set_margin_bottom(box, 14);
+    gtk_widget_set_margin_start(box, 14);
+    gtk_widget_set_margin_end(box, 14);
+    GtkWidget *label = gtk_label_new(kind == TREE_PROMPT_RENAME
+                                         ? "New name" : "Name");
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_box_append(GTK_BOX(box), label);
+    prompt->entry = GTK_ENTRY(gtk_entry_new());
+    gtk_widget_set_hexpand(GTK_WIDGET(prompt->entry), TRUE);
+    if (kind == TREE_PROMPT_RENAME) {
+        gtk_editable_set_text(GTK_EDITABLE(prompt->entry),
+                              rh_path_basename(source_path));
+    } else if (kind == TREE_PROMPT_NEW_FILE) {
+        gtk_entry_set_placeholder_text(prompt->entry, "e.g. Main.java");
+    } else {
+        gtk_entry_set_placeholder_text(prompt->entry, "e.g. components");
+    }
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(prompt->entry));
+    prompt->error_label = GTK_LABEL(gtk_label_new(""));
+    gtk_label_set_xalign(prompt->error_label, 0.0f);
+    gtk_label_set_wrap(prompt->error_label, TRUE);
+    gtk_widget_add_css_class(GTK_WIDGET(prompt->error_label),
+                             "rh-dialog-error");
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(prompt->error_label));
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy),
+                             prompt->window);
+    GtkWidget *confirm = gtk_button_new_with_label(button_label);
+    gtk_widget_add_css_class(confirm, "suggested-action");
+    g_signal_connect(confirm, "clicked", G_CALLBACK(on_tree_prompt_submit),
+                     prompt);
+    g_signal_connect(prompt->entry, "activate",
+                     G_CALLBACK(on_tree_prompt_submit), prompt);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), confirm);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(prompt->window, box);
+    gtk_window_present(prompt->window);
+    gtk_widget_grab_focus(GTK_WIDGET(prompt->entry));
+}
+
+static void on_tree_new_file(const char *dir_path, gboolean is_dir,
+                             gpointer user_data) {
+    (void)is_dir;
+    show_tree_name_prompt(user_data, TREE_PROMPT_NEW_FILE, dir_path, NULL);
+}
+
+static void on_tree_new_folder(const char *dir_path, gboolean is_dir,
+                               gpointer user_data) {
+    (void)is_dir;
+    show_tree_name_prompt(user_data, TREE_PROMPT_NEW_FOLDER, dir_path, NULL);
+}
+
+static void on_tree_rename(const char *path, gboolean is_dir,
+                           gpointer user_data) {
+    (void)is_dir;
+    show_tree_name_prompt(user_data, TREE_PROMPT_RENAME, NULL, path);
+}
+
+typedef struct {
+    RhApp *app;
+    char *path;
+    gboolean is_dir;
+} TreeDeleteContext;
+
+static void on_tree_delete_confirm(GObject *source, GAsyncResult *result,
+                                   gpointer user_data) {
+    TreeDeleteContext *ctx = user_data;
+    RhApp *self = ctx->app;
+    GError *error = NULL;
+    int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source),
+                                                result, &error);
+    g_clear_error(&error);
+    if (choice != 1) {
+        g_free(ctx->path);
+        g_free(ctx);
+        return;
+    }
+    char *path = g_strdup(ctx->path);
+    gboolean is_dir = ctx->is_dir;
+    g_free(ctx->path);
+    g_free(ctx);
+    GError *delete_error = NULL;
+    if (!rh_fileops_delete(path, &delete_error)) {
+        GString *msg = g_string_new("==> Cannot delete ");
+        g_string_append(msg, path);
+        g_string_append(msg, ": ");
+        g_string_append(msg, delete_error != NULL ? delete_error->message
+                                                  : "unknown error");
+        append_output(self, msg->str);
+        g_string_free(msg, TRUE);
+        g_clear_error(&delete_error);
+        g_free(path);
+        return;
+    }
+    close_tabs_under_path(self, path);
+    reload_project_tree(self);
+    char *message = g_strdup_printf("==> Deleted %s %s",
+                                    is_dir ? "folder" : "file",
+                                    rh_path_basename(path));
+    append_output(self, message);
+    g_free(message);
+    g_free(path);
+}
+
+static void on_tree_delete(const char *path, gboolean is_dir,
+                           gpointer user_data) {
+    RhApp *self = user_data;
+    if (self->workspace == NULL || path == NULL ||
+        !rh_fileops_path_within(self->workspace, path)) {
+        append_output(self, "==> Refusing to delete a path outside the workspace");
+        return;
+    }
+    if (g_strcmp0(path, self->workspace) == 0) {
+        append_output(self, "==> Refusing to delete the workspace root");
+        return;
+    }
+    int dirty = 0;
+    for (guint i = 0; i < self->tabs->len; i++) {
+        RhEditorTab *tab = g_ptr_array_index(self->tabs, i);
+        const char *tab_path = rh_editor_get_path(tab->editor);
+        if (tab_path != NULL && path_matches_or_inside(tab_path, path) &&
+            rh_editor_is_dirty(tab->editor)) {
+            dirty++;
+        }
+    }
+    char *message = g_strdup_printf("Delete %s %s?",
+                                    is_dir ? "folder" : "file",
+                                    rh_path_basename(path));
+    GString *detail = g_string_new(is_dir
+        ? "The folder and all of its contents will be permanently deleted."
+        : "The file will be permanently deleted.");
+    if (dirty > 0) {
+        g_string_append_printf(detail,
+                               " %d open tab%s with unsaved changes will be closed.",
+                               dirty, dirty == 1 ? "" : "s");
+    }
+    g_string_append(detail, " This cannot be undone.");
+    GtkAlertDialog *dialog = gtk_alert_dialog_new("%s", message);
+    gtk_alert_dialog_set_detail(dialog, detail->str);
+    const char *buttons[] = {"Cancel", "Delete", NULL};
+    gtk_alert_dialog_set_buttons(dialog, buttons);
+    gtk_alert_dialog_set_default_button(dialog, 0);
+    gtk_alert_dialog_set_cancel_button(dialog, 0);
+    TreeDeleteContext *ctx = g_new0(TreeDeleteContext, 1);
+    ctx->app = self;
+    ctx->path = g_strdup(path);
+    ctx->is_dir = is_dir;
+    gtk_alert_dialog_choose(dialog, self->window, NULL,
+                            on_tree_delete_confirm, ctx);
+    g_object_unref(dialog);
+    g_free(message);
+    g_string_free(detail, TRUE);
+}
+
+static void on_tree_refresh(const char *root_path, gboolean is_dir,
+                            gpointer user_data) {
+    (void)root_path;
+    (void)is_dir;
+    reload_project_tree(user_data);
+}
+
 static gboolean on_smoke_timeout(gpointer user_data) {
     RhApp *self = user_data;
     if (self->window != NULL) {
@@ -4173,7 +4538,15 @@ static GtkWidget *build_main_content(RhApp *self) {
     self->main_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
 
     /* Sidebar: Files / Search / Problems pages in one notebook. */
-    self->project_tree = rh_project_tree_new(on_project_open, self);
+    RhProjectTreeCallbacks tree_callbacks = {
+        .on_open = on_project_open,
+        .on_new_file = on_tree_new_file,
+        .on_new_folder = on_tree_new_folder,
+        .on_rename = on_tree_rename,
+        .on_delete = on_tree_delete,
+        .on_refresh = on_tree_refresh,
+    };
+    self->project_tree = rh_project_tree_new(&tree_callbacks, self);
     GtkWidget *sidebar_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_size_request(sidebar_box, 270, -1);
     self->sidebar_notebook = gtk_notebook_new();

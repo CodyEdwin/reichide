@@ -184,3 +184,17 @@ Append-only narrative of decisions, incidents and verified results.
   (`hello`, `--info --offline`), saved to run-configs.ini, ran from picker
   with verbose `--info` output and successful finish. `make test` passes
   38 C + 20 Java tests; smoke clean; version 0.13.0.
+
+- **2026-12-15 — 0.14.0 Project tree file management.** Added
+  `core/fileops.h/.c` + `test_fileops` (name validation, lexical containment,
+  create file/dir, no-overwrite rename, symlink-safe recursive delete),
+  project_tree callbacks/right-click overlay context menu (New File/Folder,
+  Rename, Delete, Refresh) and preserve-root/expand APIs, app name prompt and
+  delete confirmation dialogs, open-tab/LSP path repathing on rename,
+  tab-close and Output notice on delete, safe tree refresh. Fixed live GTK
+  popover/ListBox parenting refresh loop by wrapping list in GtkOverlay.
+  Live-verified under Wayland: created Notes.txt (auto-opened), created
+  src/components and expanded parent, renamed open Notes.txt to Renamed.txt
+  (tab title/path updated), deleted Renamed.txt after confirmation (tab
+  closed, tree updated, Output notice). `make test` passes 39 C + 20 Java
+  tests; smoke clean; version 0.14.0.

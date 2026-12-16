@@ -260,3 +260,19 @@ directly when empty) plus **Manage Run Configurations…**. Running a saved
 configuration feeds its tasks/args through the same `start_gradle_task` path
 as one-off runs, so tokenization, validation, `--info`-style arguments and
 last_task/last_args persistence stay identical.
+
+## ADR-019: Workspace-contained tree mutations and symlink-safe delete (2026-12-15)
+
+**Decision:** Tree file operations live in pure `core/fileops` (O_EXCL file
+creation, single-directory mkdir, no-overwrite rename, recursive delete via
+lstat that unlinks symlinks instead of following them, name validation and
+lexical workspace containment), keeping filesystem policy unit-testable and
+mapping errno to G_IO_ERROR. `ui/project_tree` exposes a right-click popover
+with New File/New Folder/Rename/Delete/Refresh and routes every action through
+callbacks; the popover is parented to a GtkOverlay wrapping the scrolled list
+so the GtkListBox never contains non-row children. `ui/app.c` guards every
+target with `rh_fileops_path_within(workspace, path)` and refuses to mutate the
+workspace root, prompts for names with inline validation, confirms deletion
+with dirty-tab notice, repaths open editors/LSP documents on rename (prefix
+match for folders), closes affected tabs on delete, then rescans with
+`rh_project_tree_set_root_preserve` so expanded branches survive refresh.

@@ -19,6 +19,10 @@ OpenCode ACP integration, and zero heavyweight runtimes.
 - **Editor**: tabs, line numbers, Java syntax highlighting plus jdtls
   semantic tokens, diagnostic squiggles, current-line and bracket highlight,
   auto-indent, undo/redo, atomic save, dirty tracking, workspace tree.
+- **Project files**: right-click the tree for New File/Folder, Rename, Delete
+  and Refresh. Creation/rename validate names inline; rename updates open tabs
+  and LSP document URIs; delete confirms, closes affected tabs and never
+  follows symlinks; refresh rescans atomically while keeping branches open.
 - **Java language intelligence**: Eclipse JDT LS via the engine LSP client —
   semantic highlighting, diagnostics, hover (F1), go to definition (F12), find
   references (Shift+F12), interactive completion chooser (Ctrl+Space),

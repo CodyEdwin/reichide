@@ -5,7 +5,7 @@
 ```
 reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
   ui/ editor/tree/settings/theme                    protocol/ dispatcher
-  core/ util/settings/workspace/syntax/textedit/fuzzy/argv/run_configs
+  core/ util/settings/workspace/syntax/textedit/fuzzy/argv/run_configs/fileops
                                                     gradle/ (isolated Tooling loader)
   engine/ client (GIOChannel watch, no threads)     lsp/ (jdtls)  agent/ (opencode ACP)
                                                                  │
@@ -32,9 +32,9 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 
 | Package | Files | Responsibility |
 | --- | --- | --- |
-| `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy, argv, run_configs | pure GLib modules; no GTK; unit-tested |
+| `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy, argv, run_configs, fileops | pure GLib modules; no GTK; unit-tested |
 | `engine` | engine.c | spawn Java engine, line framing, pending response table, event dispatch |
-| `ui` | theme, editor, project_tree, settings_dialog, run_configs_dialog, find_replace, search_panel, problems_panel, quick_pick, quick_open, lsp_bridge, agent_panel, app | GTK4 widgets, controller, find/search/problems/quick-pick/run-configs/LSP/ACP glue |
+| `ui` | theme, editor, project_tree, settings_dialog, run_configs_dialog, find_replace, search_panel, problems_panel, quick_pick, quick_open, lsp_bridge, agent_panel, app | GTK4 widgets, controller, tree actions, find/search/problems/quick-pick/run-configs/LSP/ACP glue |
 
 All public C types are opaque structs (`Rh*`) with explicit ownership in
 headers. `ui/app.c` owns the window, tabs (`RhEditorTab`), settings, project

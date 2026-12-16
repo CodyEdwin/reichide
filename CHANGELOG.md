@@ -2,6 +2,32 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.14.0 — 2026-12-15
+
+- **Project tree file management**: right-clicking any tree row or empty
+  workspace area opens a context menu with New File…, New Folder…, Rename…,
+  Delete… and Refresh. New/rename use a modal name prompt with inline
+  validation errors and trimmed names; new files open immediately, parent
+  folders expand, and Refresh rescans while preserving expanded branches.
+  Rename updates every open tab path under the file/folder (prefix-aware),
+  refreshes tab titles and moves Java LSP documents to the new URI. Delete
+  shows a confirmation alert (noting unsaved dirty tabs inside), removes the
+  file/symlink/tree without following symlinks, closes affected tabs, and
+  prints an Output summary. Symlink targets are never traversed.
+- **Core file operations** (`core/fileops`): pure validated create-file
+  (O_EXCL), create-dir, no-overwrite rename, recursive delete that does not
+  follow symlinks, single-name validation (rejecting empty, `.`/`..`, path
+  separators, control chars, invalid UTF-8), and lexical workspace containment
+  helper; covered by new `tests/test_fileops` (4 tests).
+- Context popover is parented to an overlay wrapper around the scrolled list
+  (fixing a live GTK warning/refresh loop found during verification when a
+  popover was parented directly to the GtkListBox). Live-verified under
+  Wayland: created `Notes.txt` (opened automatically), created
+  `src/components`, renamed open `Notes.txt` to `Renamed.txt` with tab title
+  updated, and deleted it via confirmation alert (tab closed, tree refreshed,
+  Output “Deleted file Renamed.txt”). `make test` passes 42 C + 20 Java tests;
+  smoke clean; version 0.14.0.
+
 ## 0.13.0 — 2026-12-15
 
 - **Saved Gradle run configurations**: new pure `core/run_configs` module owns

@@ -13,14 +13,136 @@
 #include <string.h>
 
 struct _RhProjectTree {
+    GtkWidget *overlay;
     GtkWidget *scrolled;
     GtkWidget *list;
     RhNode *root;
     GHashTable *expanded; /* path -> GINT_TO_POINTER(1) */
-    RhProjectOpenFunc on_open;
+    RhProjectTreeCallbacks callbacks;
     gpointer user_data;
     gboolean rebuilding;
+
+    GtkWidget *popover;
+    GtkWidget *rename_button;
+    GtkWidget *delete_button;
+    char *context_path;
+    gboolean context_is_dir;
 };
+
+/* ---- context menu ----------------------------------------------------- */
+
+static void popdown_context(RhProjectTree *self) {
+    if (self->popover != NULL) {
+        gtk_popover_popdown(GTK_POPOVER(self->popover));
+    }
+}
+
+static void invoke_context_action(RhProjectTree *self,
+                                  RhProjectTreeActionFunc callback,
+                                  gboolean directory_action) {
+    if (self == NULL || callback == NULL || self->context_path == NULL) {
+        popdown_context(self);
+        return;
+    }
+    char *path = NULL;
+    if (directory_action) {
+        path = self->context_is_dir
+                   ? g_strdup(self->context_path)
+                   : rh_path_dirname(self->context_path);
+    } else {
+        path = g_strdup(self->context_path);
+    }
+    gboolean is_dir = directory_action ? TRUE : self->context_is_dir;
+    popdown_context(self);
+    callback(path, is_dir, self->user_data);
+    g_free(path);
+}
+
+static void on_new_file_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    RhProjectTree *self = user_data;
+    invoke_context_action(self, self->callbacks.on_new_file, TRUE);
+}
+
+static void on_new_folder_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    RhProjectTree *self = user_data;
+    invoke_context_action(self, self->callbacks.on_new_folder, TRUE);
+}
+
+static void on_rename_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    RhProjectTree *self = user_data;
+    invoke_context_action(self, self->callbacks.on_rename, FALSE);
+}
+
+static void on_delete_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    RhProjectTree *self = user_data;
+    invoke_context_action(self, self->callbacks.on_delete, FALSE);
+}
+
+static void on_refresh_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    RhProjectTree *self = user_data;
+    const char *root_path = self->root != NULL ? rh_node_path(self->root)
+                                               : NULL;
+    popdown_context(self);
+    if (self->callbacks.on_refresh != NULL) {
+        self->callbacks.on_refresh(root_path, TRUE, self->user_data);
+    }
+}
+
+static GtkWidget *make_context_button(const char *label,
+                                      GCallback callback,
+                                      gpointer user_data) {
+    GtkWidget *button = gtk_button_new_with_label(label);
+    gtk_widget_add_css_class(button, "flat");
+    gtk_widget_add_css_class(button, "rh-context-item");
+    gtk_label_set_xalign(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button))),
+                         0.0f);
+    g_signal_connect(button, "clicked", callback, user_data);
+    return button;
+}
+
+static void on_right_click(GtkGestureClick *gesture, int n_press,
+                           double x, double y, gpointer user_data) {
+    RhProjectTree *self = user_data;
+    if (n_press != 1) {
+        return;
+    }
+    gtk_gesture_set_state(GTK_GESTURE(gesture),
+                          GTK_EVENT_SEQUENCE_CLAIMED);
+    GtkListBoxRow *row = gtk_list_box_get_row_at_y(GTK_LIST_BOX(self->list),
+                                                   (gint)y);
+    const char *path = NULL;
+    gboolean is_dir = FALSE;
+    if (row != NULL) {
+        path = g_object_get_data(G_OBJECT(row), "rh-path");
+        is_dir = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "rh-dir")) != 0;
+    } else if (self->root != NULL) {
+        path = rh_node_path(self->root);
+        is_dir = TRUE;
+    }
+    if (path == NULL) {
+        return;
+    }
+    g_free(self->context_path);
+    self->context_path = g_strdup(path);
+    self->context_is_dir = is_dir;
+    gtk_widget_set_sensitive(self->rename_button, row != NULL);
+    gtk_widget_set_sensitive(self->delete_button, row != NULL);
+    GdkRectangle rect = {(int)x, (int)y, 1, 1};
+    graphene_point_t point = GRAPHENE_POINT_INIT((float)x, (float)y);
+    graphene_point_t translated;
+    if (gtk_widget_compute_point(self->list, self->overlay, &point,
+                                 &translated)) {
+        rect.x = (int)translated.x;
+        rect.y = (int)translated.y;
+    }
+    gtk_popover_set_pointing_to(GTK_POPOVER(self->popover), &rect);
+    gtk_popover_popup(GTK_POPOVER(self->popover));
+}
 
 /* ---- row construction ------------------------------------------------- */
 
@@ -44,8 +166,8 @@ static void on_row_activated(GtkListBox *list, GtkListBoxRow *row,
             g_hash_table_add(self->expanded, g_strdup(path));
         }
         rh_project_tree_refresh(self);
-    } else if (self->on_open != NULL) {
-        self->on_open(path, self->user_data);
+    } else if (self->callbacks.on_open != NULL) {
+        self->callbacks.on_open(path, self->user_data);
     }
 }
 
@@ -103,10 +225,12 @@ static void add_rows(RhProjectTree *self, const RhNode *dir, int depth) {
 
 /* ---- public API ------------------------------------------------------- */
 
-RhProjectTree *rh_project_tree_new(RhProjectOpenFunc on_open,
+RhProjectTree *rh_project_tree_new(const RhProjectTreeCallbacks *callbacks,
                                    gpointer user_data) {
     RhProjectTree *self = g_new0(RhProjectTree, 1);
-    self->on_open = on_open;
+    if (callbacks != NULL) {
+        self->callbacks = *callbacks;
+    }
     self->user_data = user_data;
     self->expanded = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                            NULL);
@@ -125,6 +249,40 @@ RhProjectTree *rh_project_tree_new(RhProjectOpenFunc on_open,
                                   self->list);
     gtk_widget_set_vexpand(self->scrolled, TRUE);
     gtk_widget_set_hexpand(self->scrolled, TRUE);
+    self->overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(self->overlay), self->scrolled);
+    gtk_widget_set_vexpand(self->overlay, TRUE);
+    gtk_widget_set_hexpand(self->overlay, TRUE);
+
+    self->popover = gtk_popover_new();
+    gtk_widget_add_css_class(self->popover, "rh-context-popover");
+    GtkWidget *menu = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_top(menu, 6);
+    gtk_widget_set_margin_bottom(menu, 6);
+    gtk_widget_set_margin_start(menu, 6);
+    gtk_widget_set_margin_end(menu, 6);
+    gtk_box_append(GTK_BOX(menu), make_context_button(
+        "New File\xE2\x80\xA6", G_CALLBACK(on_new_file_clicked), self));
+    gtk_box_append(GTK_BOX(menu), make_context_button(
+        "New Folder\xE2\x80\xA6", G_CALLBACK(on_new_folder_clicked), self));
+    self->rename_button = make_context_button(
+        "Rename\xE2\x80\xA6", G_CALLBACK(on_rename_clicked), self);
+    gtk_box_append(GTK_BOX(menu), self->rename_button);
+    self->delete_button = make_context_button(
+        "Delete\xE2\x80\xA6", G_CALLBACK(on_delete_clicked), self);
+    gtk_box_append(GTK_BOX(menu), self->delete_button);
+    gtk_box_append(GTK_BOX(menu), make_context_button(
+        "Refresh", G_CALLBACK(on_refresh_clicked), self));
+    gtk_popover_set_child(GTK_POPOVER(self->popover), menu);
+    gtk_widget_set_parent(self->popover, self->overlay);
+
+    GtkGesture *right_click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(right_click),
+                                  GDK_BUTTON_SECONDARY);
+    gtk_event_controller_set_propagation_phase(
+        GTK_EVENT_CONTROLLER(right_click), GTK_PHASE_CAPTURE);
+    g_signal_connect(right_click, "pressed", G_CALLBACK(on_right_click), self);
+    gtk_widget_add_controller(self->list, GTK_EVENT_CONTROLLER(right_click));
     return self;
 }
 
@@ -136,11 +294,12 @@ void rh_project_tree_free(RhProjectTree *self) {
         rh_workspace_free(self->root);
     }
     g_hash_table_unref(self->expanded);
+    g_free(self->context_path);
     g_free(self);
 }
 
 GtkWidget *rh_project_tree_get_widget(RhProjectTree *self) {
-    return self->scrolled;
+    return self->overlay;
 }
 
 void rh_project_tree_set_root(RhProjectTree *self, RhNode *root) {
@@ -158,11 +317,38 @@ void rh_project_tree_set_root(RhProjectTree *self, RhNode *root) {
     rh_project_tree_refresh(self);
 }
 
+void rh_project_tree_set_root_preserve(RhProjectTree *self, RhNode *root) {
+    if (self->root == root) {
+        rh_project_tree_refresh(self);
+        return;
+    }
+    if (self->root != NULL) {
+        rh_workspace_free(self->root);
+    }
+    self->root = root;
+    if (root != NULL &&
+        !g_hash_table_contains(self->expanded, rh_node_path(root))) {
+        g_hash_table_add(self->expanded, g_strdup(rh_node_path(root)));
+    }
+    rh_project_tree_refresh(self);
+}
+
+void rh_project_tree_expand(RhProjectTree *self, const char *path) {
+    if (self == NULL || path == NULL || path[0] == '\0') {
+        return;
+    }
+    if (!g_hash_table_contains(self->expanded, path)) {
+        g_hash_table_add(self->expanded, g_strdup(path));
+    }
+    rh_project_tree_refresh(self);
+}
+
 void rh_project_tree_clear(RhProjectTree *self) {
     rh_project_tree_set_root(self, NULL);
 }
 
 void rh_project_tree_refresh(RhProjectTree *self) {
+    popdown_context(self);
     self->rebuilding = TRUE;
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(self->list)) != NULL) {
