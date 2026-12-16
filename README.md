@@ -4,6 +4,16 @@ Native desktop Java IDE for ReichArch and Linux desktops: C/GTK 4 UI, a
 headless Java engine for Gradle Tooling API / compiler / language-server /
 OpenCode ACP integration, and zero heavyweight runtimes.
 
+- **Workspaces & projects**: Eclipse-style workspace chooser on startup
+  (Open/Reopen Workspace, New Project, Open Project), `.reichide/projects.ini`
+  project registry, sidebar active-project selector, New Project wizard
+  (Gradle Java Application/Library or plain Eclipse-style Java project with
+  sample source), Import Project wizard (copy an existing project into the
+  workspace), Open Project (linked external folder) and Open/Switch Workspace.
+  Project tree, Quick Open, Search/Replace, Problems, Gradle sync/run, jdtls
+  root, terminal cwd and agent workspace follow the active project; new/opened
+  Gradle projects auto-sync. All file/folder pickers use a built-in portal-free
+  chooser (no xdg-desktop-portal dependency).
 - **Editing**: in-file Find & Replace (Ctrl+F / Ctrl+H) with regex and
   case toggles, match count and Replace All; Go to Line (Ctrl+G);
   project-wide Search/Replace in the sidebar (Ctrl+Shift+F) with clickable

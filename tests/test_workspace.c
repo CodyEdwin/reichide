@@ -114,6 +114,7 @@ static void test_errors(void) {
 
     RH_CHECK(rh_workspace_is_ignored_dir("build"));
     RH_CHECK(rh_workspace_is_ignored_dir(".git"));
+    RH_CHECK(rh_workspace_is_ignored_dir(".reichide"));
     RH_CHECK(!rh_workspace_is_ignored_dir("src"));
     RH_CHECK(!rh_workspace_is_ignored_dir(NULL));
 

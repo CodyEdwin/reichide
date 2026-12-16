@@ -22,6 +22,8 @@
 
 #include "reichide/core/argv.h"
 #include "reichide/core/fileops.h"
+#include "reichide/core/project.h"
+#include "reichide/core/projects.h"
 #include "reichide/core/run_configs.h"
 #include "reichide/core/settings.h"
 #include "reichide/core/util.h"
@@ -29,9 +31,13 @@
 #include "reichide/engine/engine.h"
 #include "reichide/ui/agent_panel.h"
 #include "reichide/ui/editor.h"
+#include "reichide/ui/file_chooser.h"
 #include "reichide/ui/find_replace.h"
+#include "reichide/ui/import_project_dialog.h"
 #include "reichide/ui/lsp_bridge.h"
+#include "reichide/ui/new_project_dialog.h"
 #include "reichide/ui/problems_panel.h"
+#include "reichide/ui/project_selector.h"
 #include "reichide/ui/quick_open.h"
 #include "reichide/ui/quick_pick.h"
 #include "reichide/ui/run_configs_dialog.h"
@@ -40,6 +46,7 @@
 #include "reichide/ui/settings_dialog.h"
 #include "reichide/ui/terminal_panel.h"
 #include "reichide/ui/theme.h"
+#include "reichide/ui/workspace_launcher.h"
 
 #include <json-glib/json-glib.h>
 #include <string.h>
@@ -79,7 +86,10 @@ struct _RhApp {
 
     RhSettings *settings;
     RhProjectTree *project_tree;
-    char *workspace;
+    RhProjectSelector *project_selector;
+    RhProjectList *projects;   /* registry for self->workspace */
+    char *workspace;           /* canonical workspace root */
+    char *active_project;      /* canonical active project or NULL */
 
     GtkWidget *main_paned;
     GtkWidget *sidebar;
@@ -123,7 +133,7 @@ struct _RhApp {
 
     GPtrArray *tabs; /* RhEditorTab* */
     GPtrArray *gradle_tasks; /* RhGradleTask* discovered by last sync */
-    char *sync_workspace;    /* workspace of in-flight sync request */
+    guint sync_inflight;     /* in-flight Gradle sync requests */
     gboolean open_task_picker_after_sync;
     RhEngine *engine;
     RhLspBridge *lsp;
@@ -133,11 +143,30 @@ struct _RhApp {
     GPtrArray *initial_paths; /* char* CLI paths opened on activate */
 };
 
+/* Directory that is the current project context: the active registered
+ * project when present, otherwise the workspace root (a folder opened without
+ * project metadata still works as a simple single-folder project). */
+static const char *project_root(const RhApp *self) {
+    if (self == NULL) {
+        return NULL;
+    }
+    if (self->active_project != NULL && self->active_project[0] != '\0') {
+        return self->active_project;
+    }
+    return self->workspace;
+}
+
 static void update_window_title(RhApp *self);
 static void update_status(RhApp *self);
 static void open_file(RhApp *self, const char *path);
-static void set_workspace(RhApp *self, const char *path);
+static void open_workspace_project(RhApp *self, const char *path,
+                                   const char *prefer_project,
+                                   gboolean auto_sync);
+static void set_active_project(RhApp *self, const char *path,
+                               gboolean auto_sync);
 static void show_settings(RhApp *self);
+static void reload_project_tree(RhApp *self);
+static void show_workspace_launcher(RhApp *self);
 static gboolean start_gradle_sync(RhApp *self);
 static void start_gradle_task(RhApp *self, const char *task_text,
                               const char *args_text);
@@ -157,7 +186,11 @@ static void agent_send_prompt_now(RhApp *self, const char *text,
                                   gboolean attach_file);
 
 static const char *const APP_ACCELS[][2] = {
-    {"app.open-folder", "<Control>o"},
+    {"app.open-workspace", "<Control>o"},
+    {"app.new-project", "<Control><Shift>n"},
+    {"app.import-project", "<Control><Alt>i"},
+    {"app.open-project", "<Control><Alt>o"},
+    {"app.switch-workspace", "<Control><Alt>w"},
     {"app.open-file", "<Control><Shift>o"},
     {"app.quick-open", "<Control>p"},
     {"app.command-palette", "<Control><Shift>p"},
@@ -354,8 +387,9 @@ static gboolean ensure_engine(RhApp *self) {
 
 static JsonObject *build_gradle_params(RhApp *self) {
     JsonObject *params = json_object_new();
+    const char *root = project_root(self);
     json_object_set_string_member(params, "workspace",
-                                  self->workspace != NULL ? self->workspace : "");
+                                  root != NULL ? root : "");
     json_object_set_string_member(
         params, "gradle_home", rh_settings_get_gradle_home(self->settings));
     json_object_set_string_member(
@@ -430,21 +464,29 @@ static void collect_gradle_tasks(GPtrArray *tasks, JsonNode *project_node) {
     }
 }
 
-static void reset_sync_request(RhApp *self) {
-    self->syncing = FALSE;
-    g_clear_pointer(&self->sync_workspace, g_free);
-    self->open_task_picker_after_sync = FALSE;
+typedef struct {
+    RhApp *app;
+    char *project;
+    gboolean show_picker;
+} SyncContext;
+
+static void sync_request_finished(RhApp *self) {
+    if (self->sync_inflight > 0) {
+        self->sync_inflight--;
+    }
+    self->syncing = self->sync_inflight > 0;
 }
 
 static void on_sync_response(RhEngine *engine, gboolean ok, JsonNode *result,
                              const char *error_message, gpointer user_data) {
     (void)engine;
-    RhApp *self = user_data;
-    self->syncing = FALSE;
-    gboolean stale = g_strcmp0(self->sync_workspace, self->workspace) != 0;
-    g_clear_pointer(&self->sync_workspace, g_free);
-    gboolean show_picker = self->open_task_picker_after_sync;
-    self->open_task_picker_after_sync = FALSE;
+    SyncContext *ctx = user_data;
+    RhApp *self = ctx->app;
+    gboolean stale = g_strcmp0(ctx->project, project_root(self)) != 0;
+    gboolean show_picker = ctx->show_picker;
+    g_free(ctx->project);
+    g_free(ctx);
+    sync_request_finished(self);
     if (!ok) {
         on_engine_response_error(self, "Gradle sync", error_message);
         return;
@@ -500,8 +542,10 @@ static void on_run_response(RhEngine *engine, gboolean ok, JsonNode *result,
 }
 
 static gboolean start_gradle_sync(RhApp *self) {
-    if (self->workspace == NULL) {
-        append_output(self, "==> Open a folder before syncing Gradle");
+    const char *root = project_root(self);
+    if (root == NULL) {
+        self->open_task_picker_after_sync = FALSE;
+        append_output(self, "==> Open a project or folder before syncing Gradle");
         return FALSE;
     }
     if (!ensure_engine(self)) {
@@ -513,16 +557,23 @@ static gboolean start_gradle_sync(RhApp *self) {
     json_node_init_object(node, params);
     json_object_unref(params);
     GError *error = NULL;
-    g_free(self->sync_workspace);
-    self->sync_workspace = g_strdup(self->workspace);
+    SyncContext *ctx = g_new0(SyncContext, 1);
+    ctx->app = self;
+    ctx->project = g_strdup(root);
+    ctx->show_picker = self->open_task_picker_after_sync;
+    self->open_task_picker_after_sync = FALSE;
+    self->sync_inflight++;
     self->syncing = TRUE;
     gboolean ok = rh_engine_call(self->engine, "gradle.sync", node,
-                                 on_sync_response, self, &error) != 0;
+                                 on_sync_response, ctx, &error) != 0;
     json_node_free(node);
     if (!ok) {
-        reset_sync_request(self);
+        sync_request_finished(self);
+        g_free(ctx->project);
+        g_free(ctx);
         on_engine_response_error(self, "Gradle sync",
-                                 error != NULL ? error->message : "engine call failed");
+                                 error != NULL ? error->message
+                                               : "engine call failed");
     } else {
         append_output(self, "==> Syncing Gradle project\xE2\x80\xA6");
     }
@@ -539,8 +590,8 @@ static void json_array_add_string(JsonArray *array, const char *value) {
 
 static void start_gradle_task(RhApp *self, const char *task_text,
                               const char *args_text) {
-    if (self->workspace == NULL) {
-        append_output(self, "==> Open a folder before running Gradle");
+    if (project_root(self) == NULL) {
+        append_output(self, "==> Open a project or folder before running Gradle");
         return;
     }
     char *clean_tasks = rh_strdup_trim(task_text != NULL ? task_text : "");
@@ -696,14 +747,14 @@ static void update_empty_state(RhApp *self) {
     gboolean has_tabs = self->tabs->len > 0;
     gtk_stack_set_visible_child_name(
         GTK_STACK(self->editor_stack), has_tabs ? "editor" : "empty");
-    if (!has_tabs && self->workspace != NULL) {
+    if (!has_tabs && project_root(self) != NULL) {
         gtk_label_set_text(
             GTK_LABEL(self->empty_label),
             "Select a file in the project tree or press Ctrl+Shift+O to open a file.");
     } else if (!has_tabs) {
         gtk_label_set_text(
             GTK_LABEL(self->empty_label),
-            "Welcome to ReichIDE\nOpen a folder (Ctrl+O) to get started.");
+            "Welcome to ReichIDE\nOpen a workspace or project (Ctrl+O) to get started.");
     }
 }
 
@@ -719,13 +770,16 @@ static void update_window_title(RhApp *self) {
             : g_strdup_printf("%s — %s", title, RH_APP_NAME);
         gtk_window_set_title(self->window, full);
         g_free(full);
-    } else if (self->workspace != NULL) {
-        char *full = g_strdup_printf("%s — %s", rh_path_basename(self->workspace),
-                                     RH_APP_NAME);
-        gtk_window_set_title(self->window, full);
-        g_free(full);
     } else {
-        gtk_window_set_title(self->window, RH_APP_NAME);
+        const char *root = project_root(self);
+        if (root != NULL) {
+            char *full = g_strdup_printf("%s — %s", rh_path_basename(root),
+                                         RH_APP_NAME);
+            gtk_window_set_title(self->window, full);
+            g_free(full);
+        } else {
+            gtk_window_set_title(self->window, RH_APP_NAME);
+        }
     }
 }
 
@@ -733,8 +787,9 @@ static void update_status(RhApp *self) {
     if (self->status_workspace == NULL) {
         return;
     }
-    const char *ws = self->workspace != NULL ? self->workspace : "No folder";
-    gtk_label_set_text(GTK_LABEL(self->status_workspace), ws);
+    const char *root = project_root(self);
+    gtk_label_set_text(GTK_LABEL(self->status_workspace),
+                       root != NULL ? root : "No folder");
     if (self->status_engine != NULL) {
         const char *text = engine_state_text(self);
         if (self->syncing) {
@@ -912,21 +967,11 @@ static void open_file(RhApp *self, const char *path) {
     g_free(canonical);
 }
 
-static void on_open_file_chosen(GObject *source, GAsyncResult *result,
-                                gpointer user_data) {
+static void on_open_file_chosen(const char *path, gpointer user_data) {
     RhApp *self = user_data;
-    GError *error = NULL;
-    GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result,
-                                              &error);
-    if (file != NULL) {
-        char *path = g_file_get_path(file);
-        if (path != NULL) {
-            open_file(self, path);
-            g_free(path);
-        }
-        g_object_unref(file);
+    if (path != NULL) {
+        open_file(self, path);
     }
-    g_clear_error(&error);
 }
 
 static void action_open_file(GSimpleAction *action, GVariant *parameter,
@@ -934,11 +979,17 @@ static void action_open_file(GSimpleAction *action, GVariant *parameter,
     (void)action;
     (void)parameter;
     RhApp *self = user_data;
-    GtkFileDialog *dialog = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dialog, "Open File");
-    gtk_file_dialog_open(dialog, self->window, NULL, on_open_file_chosen,
-                         self);
-    g_object_unref(dialog);
+    const char *root = project_root(self);
+    RhFileChooserOptions opts = {
+        .title = "Open File",
+        .accept_label = "Open",
+        .mode = RH_FILE_CHOOSER_OPEN_FILE,
+        .initial_folder = root != NULL &&
+                                  g_file_test(root, G_FILE_TEST_IS_DIR)
+                              ? root
+                              : NULL,
+    };
+    rh_file_chooser_present(self->window, &opts, on_open_file_chosen, self);
 }
 
 static void action_new_file(GSimpleAction *action, GVariant *parameter,
@@ -955,24 +1006,11 @@ typedef struct {
     RhEditorTab *tab;
 } SaveAsContext;
 
-static void on_save_dialog_chosen(GObject *source, GAsyncResult *result,
-                                  gpointer user_data) {
+static void on_save_dialog_chosen(const char *path, gpointer user_data) {
     SaveAsContext *ctx = user_data;
     RhApp *self = ctx->app;
     RhEditorTab *tab = ctx->tab;
     g_free(ctx);
-    GError *error = NULL;
-    GFile *file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), result,
-                                              &error);
-    if (file == NULL) {
-        if (tab != NULL) {
-            tab->close_after_save = FALSE;
-        }
-        g_clear_error(&error);
-        return;
-    }
-    char *path = g_file_get_path(file);
-    g_object_unref(file);
     if (path == NULL) {
         if (tab != NULL) {
             tab->close_after_save = FALSE;
@@ -980,7 +1018,6 @@ static void on_save_dialog_chosen(GObject *source, GAsyncResult *result,
         return;
     }
     if (tab == NULL || tab_for_editor(self, tab->editor) == NULL) {
-        g_free(path);
         return;
     }
     /* Save As changes the document URI; detach the old LSP document so the
@@ -1009,7 +1046,6 @@ static void on_save_dialog_chosen(GObject *source, GAsyncResult *result,
             destroy_tab(self, tab, TRUE);
         }
     }
-    g_free(path);
 }
 
 static void save_editor_as(RhApp *self, RhEditor *editor) {
@@ -1021,15 +1057,32 @@ static void save_editor_as(RhApp *self, RhEditor *editor) {
     if (page >= 0) {
         gtk_notebook_set_current_page(GTK_NOTEBOOK(self->notebook), page);
     }
-    GtkFileDialog *dialog = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dialog, "Save File As");
-    gtk_file_dialog_set_initial_name(dialog, "Untitled.java");
+    const char *current = rh_editor_get_path(editor);
+    const char *initial_name = current != NULL && current[0] != '\0'
+                                   ? rh_path_basename(current)
+                                   : "Untitled.java";
+    char *initial_folder = NULL;
+    if (current != NULL && current[0] != '\0') {
+        initial_folder = rh_path_dirname(current);
+    } else {
+        const char *root = project_root(self);
+        initial_folder = root != NULL &&
+                                 g_file_test(root, G_FILE_TEST_IS_DIR)
+                             ? g_strdup(root)
+                             : rh_default_projects_dir();
+    }
+    RhFileChooserOptions opts = {
+        .title = "Save File As",
+        .accept_label = "Save",
+        .mode = RH_FILE_CHOOSER_SAVE_FILE,
+        .initial_folder = initial_folder,
+        .initial_name = initial_name,
+    };
     SaveAsContext *ctx = g_new0(SaveAsContext, 1);
     ctx->app = self;
     ctx->tab = tab;
-    gtk_file_dialog_save(dialog, self->window, NULL, on_save_dialog_chosen,
-                         ctx);
-    g_object_unref(dialog);
+    rh_file_chooser_present(self->window, &opts, on_save_dialog_chosen, ctx);
+    g_free(initial_folder);
 }
 
 static void save_editor(RhApp *self, RhEditor *editor) {
@@ -1058,45 +1111,239 @@ static void save_editor(RhApp *self, RhEditor *editor) {
     }
 }
 
-static void on_open_folder_chosen(GObject *source, GAsyncResult *result,
-                                  gpointer user_data) {
-    RhApp *self = user_data;
-    GError *error = NULL;
-    GFile *file = gtk_file_dialog_select_folder_finish(
-        GTK_FILE_DIALOG(source), result, &error);
-    if (file != NULL) {
-        char *path = g_file_get_path(file);
-        if (path != NULL) {
-            set_workspace(self, path);
-            g_free(path);
-        }
-        g_object_unref(file);
+/* ---- workspace / project model --------------------------------------- */
+
+static void save_workspace_projects(RhApp *self) {
+    if (self == NULL || self->workspace == NULL || self->projects == NULL) {
+        return;
     }
-    g_clear_error(&error);
-}
-
-static void action_open_folder(GSimpleAction *action, GVariant *parameter,
-                               gpointer user_data) {
-    (void)action;
-    (void)parameter;
-    RhApp *self = user_data;
-    GtkFileDialog *dialog = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dialog, "Open Folder");
-    gtk_file_dialog_select_folder(dialog, self->window, NULL,
-                                  on_open_folder_chosen, self);
-    g_object_unref(dialog);
-}
-
-static void set_workspace(RhApp *self, const char *path) {
-    char *canonical = g_canonicalize_filename(path, NULL);
-    RhScanOptions opts = rh_scan_options_default();
-    opts.show_hidden = rh_settings_get_show_hidden_files(self->settings);
     GError *error = NULL;
-    RhNode *root = rh_workspace_scan(canonical, &opts, &error);
+    if (!rh_projects_save(self->projects, self->workspace, &error)) {
+        GString *msg = g_string_new("==> Cannot save workspace projects: ");
+        g_string_append(msg, error != NULL ? error->message : "unknown error");
+        append_output(self, msg->str);
+        g_string_free(msg, TRUE);
+        g_clear_error(&error);
+    }
+}
+
+static void sync_project_selector(RhApp *self, gboolean rebuild) {
+    if (self == NULL || self->project_selector == NULL) {
+        return;
+    }
+    if (rebuild) {
+        rh_project_selector_set_projects(self->project_selector,
+                                         self->projects);
+    }
+    rh_project_selector_set_active(self->project_selector,
+                                   self->active_project);
+}
+
+/* Refresh the active project's context (tree, search/problems roots, terminal
+ * cwd, LSP) after a project or workspace switch. */
+static void apply_active_project_context(RhApp *self, gboolean changed,
+                                         gboolean auto_sync) {
+    const char *root = project_root(self);
     if (root == NULL) {
-        GString *msg = g_string_new("Cannot open folder ");
+        return;
+    }
+    if (changed) {
+        if (self->agent_panel != NULL) {
+            agent_stop(self);
+            rh_agent_panel_clear(self->agent_panel);
+        }
+        if (self->gradle_tasks != NULL) {
+            g_ptr_array_set_size(self->gradle_tasks, 0);
+        }
+        self->open_task_picker_after_sync = FALSE;
+        if (self->problems_panel != NULL) {
+            rh_problems_panel_clear(self->problems_panel);
+        }
+    }
+    if (self->search_panel != NULL) {
+        rh_search_panel_set_workspace(self->search_panel, root);
+    }
+    if (self->problems_panel != NULL) {
+        rh_problems_panel_set_root(self->problems_panel, root);
+    }
+    if (self->terminal_panel != NULL) {
+        rh_terminal_panel_set_cwd(self->terminal_panel, root);
+    }
+    reload_project_tree(self);
+    update_window_title(self);
+    update_status(self);
+    update_empty_state(self);
+    if (changed && self->lsp != NULL && !self->smoke && ensure_engine(self)) {
+        rh_lsp_bridge_restart(self->lsp, root, self->settings);
+    }
+    if (changed && auto_sync && !self->smoke &&
+        rh_project_is_gradle(root)) {
+        start_gradle_sync(self);
+    }
+}
+
+static void set_active_project(RhApp *self, const char *path,
+                               gboolean auto_sync) {
+    if (self == NULL || self->workspace == NULL || self->projects == NULL) {
+        return;
+    }
+    if (!rh_projects_set_active(self->projects, self->workspace, path)) {
+        if (path != NULL) {
+            char *msg = g_strdup_printf(
+                "==> Unknown project in workspace: %s", path);
+            append_output(self, msg);
+            g_free(msg);
+        }
+        return;
+    }
+    const char *active = rh_projects_get_active(self->projects);
+    gboolean changed = g_strcmp0(self->active_project, active) != 0;
+    if (changed) {
+        g_free(self->active_project);
+        self->active_project = active != NULL ? g_strdup(active) : NULL;
+    }
+    save_workspace_projects(self);
+    sync_project_selector(self, FALSE);
+    if (changed) {
+        apply_active_project_context(self, TRUE, auto_sync);
+    }
+}
+
+static void open_workspace_project(RhApp *self, const char *path,
+                                   const char *prefer_project,
+                                   gboolean auto_sync) {
+    if (self == NULL || path == NULL || path[0] == '\0') {
+        append_output(self, "==> Choose a workspace folder");
+        return;
+    }
+    char *canonical = g_canonicalize_filename(path, NULL);
+    if (!g_file_test(canonical, G_FILE_TEST_IS_DIR)) {
+        GString *msg = g_string_new("==> Cannot open workspace ");
         g_string_append(msg, canonical);
-        g_string_append(msg, ": ");
+        g_string_append(msg, ": not a directory");
+        append_output(self, msg->str);
+        g_string_free(msg, TRUE);
+        g_free(canonical);
+        return;
+    }
+    RhProjectList *projects = rh_projects_new();
+    GError *error = NULL;
+    if (!rh_projects_load(projects, canonical, &error)) {
+        GString *msg = g_string_new("==> Cannot load workspace projects: ");
+        g_string_append(msg, error != NULL ? error->message : "unknown error");
+        append_output(self, msg->str);
+        g_string_free(msg, TRUE);
+        g_clear_error(&error);
+        rh_projects_free(projects);
+        g_free(canonical);
+        return;
+    }
+    rh_projects_discover(projects, canonical);
+    char *chosen = NULL;
+    if (prefer_project != NULL && prefer_project[0] != '\0') {
+        char *pref = g_path_is_absolute(prefer_project)
+                         ? g_strdup(prefer_project)
+                         : g_build_filename(canonical, prefer_project, NULL);
+        if (rh_projects_set_active(projects, canonical, pref)) {
+            const char *active = rh_projects_get_active(projects);
+            if (active != NULL) {
+                chosen = g_strdup(active);
+            }
+        }
+        g_free(pref);
+    }
+    if (chosen == NULL) {
+        const char *active = rh_projects_get_active(projects);
+        if (active != NULL) {
+            chosen = g_strdup(active);
+        } else if (rh_projects_count(projects) > 0 &&
+                   rh_projects_set_active(projects, canonical,
+                                          rh_projects_get_first(projects))) {
+            const char *first = rh_projects_get_active(projects);
+            if (first != NULL) {
+                chosen = g_strdup(first);
+            }
+        }
+    }
+    gboolean workspace_changed = self->workspace == NULL ||
+                                 g_strcmp0(self->workspace, canonical) != 0;
+    gboolean active_changed = self->active_project == NULL
+                                  ? chosen != NULL
+                                  : g_strcmp0(self->active_project, chosen) != 0;
+    g_free(self->workspace);
+    self->workspace = canonical; /* take ownership */
+    if (self->projects != NULL) {
+        rh_projects_free(self->projects);
+    }
+    self->projects = projects;
+    g_free(self->active_project);
+    self->active_project = chosen;
+    chosen = NULL; /* ownership transferred to self->active_project */
+    sync_project_selector(self, TRUE);
+    save_workspace_projects(self);
+    if (workspace_changed) {
+        rh_settings_set_last_workspace(self->settings, self->workspace);
+        char *settings_path = rh_settings_default_path();
+        GError *save_error = NULL;
+        if (!rh_settings_save(self->settings, settings_path, &save_error)) {
+            g_clear_error(&save_error);
+        }
+        g_free(settings_path);
+    }
+    if (workspace_changed || active_changed) {
+        const char *root = project_root(self);
+        if (root != NULL && self->agent_panel != NULL) {
+            agent_stop(self);
+            rh_agent_panel_clear(self->agent_panel);
+        }
+        if (self->gradle_tasks != NULL) {
+            g_ptr_array_set_size(self->gradle_tasks, 0);
+        }
+        self->open_task_picker_after_sync = FALSE;
+    }
+    apply_active_project_context(self, workspace_changed || active_changed,
+                                 auto_sync);
+    if (workspace_changed || active_changed) {
+        char *base = g_strdup(rh_path_basename(self->workspace));
+        char *msg = g_strdup_printf("==> Workspace opened: %s%s%s", base,
+                                    self->active_project != NULL ? " \xE2\x80\x94 active project " : "",
+                                    self->active_project != NULL
+                                        ? rh_path_basename(self->active_project)
+                                        : "");
+        append_output(self, msg);
+        g_free(msg);
+        g_free(base);
+    }
+    g_free(chosen);
+}
+
+static void open_project_folder(RhApp *self, const char *path,
+                                gboolean auto_sync) {
+    if (self == NULL || path == NULL || path[0] == '\0') {
+        return;
+    }
+    char *canonical = g_canonicalize_filename(path, NULL);
+    if (!g_file_test(canonical, G_FILE_TEST_IS_DIR)) {
+        GString *msg = g_string_new("==> Cannot open project ");
+        g_string_append(msg, canonical);
+        g_string_append(msg, ": not a directory");
+        append_output(self, msg->str);
+        g_string_free(msg, TRUE);
+        g_free(canonical);
+        return;
+    }
+    if (self->workspace == NULL) {
+        open_workspace_project(self, canonical, canonical, auto_sync);
+        g_free(canonical);
+        return;
+    }
+    if (self->projects == NULL) {
+        self->projects = rh_projects_new();
+    }
+    GError *error = NULL;
+    if (!rh_projects_add(self->projects, self->workspace, canonical,
+                         &error)) {
+        GString *msg = g_string_new("==> Cannot open project: ");
         g_string_append(msg, error != NULL ? error->message : "unknown error");
         append_output(self, msg->str);
         g_string_free(msg, TRUE);
@@ -1104,46 +1351,266 @@ static void set_workspace(RhApp *self, const char *path) {
         g_free(canonical);
         return;
     }
-    gboolean workspace_changed = self->workspace == NULL ||
-                                 g_strcmp0(self->workspace, canonical) != 0;
-    if (workspace_changed && self->agent_panel != NULL) {
-        agent_stop(self);
-        rh_agent_panel_clear(self->agent_panel);
+    save_workspace_projects(self);
+    sync_project_selector(self, TRUE);
+    set_active_project(self, canonical, auto_sync);
+    char *msg = g_strdup_printf("==> Opened project %s",
+                                rh_path_basename(canonical));
+    append_output(self, msg);
+    g_free(msg);
+    g_free(canonical);
+}
+
+static char *find_first_java_file(const RhNode *node) {
+    if (node == NULL) {
+        return NULL;
     }
-    if (workspace_changed) {
-        if (self->search_panel != NULL) {
-            rh_search_panel_set_workspace(self->search_panel, canonical);
+    if (rh_node_kind(node) == RH_NODE_DIR) {
+        GPtrArray *children = rh_node_children(node);
+        if (children == NULL) {
+            return NULL;
         }
-        if (self->problems_panel != NULL) {
-            rh_problems_panel_set_root(self->problems_panel, canonical);
-            rh_problems_panel_clear(self->problems_panel);
+        for (guint i = 0; i < children->len; i++) {
+            char *found = find_first_java_file(g_ptr_array_index(children, i));
+            if (found != NULL) {
+                return found;
+            }
         }
-        if (self->gradle_tasks != NULL) {
-            g_ptr_array_set_size(self->gradle_tasks, 0);
+        return NULL;
+    }
+    if (rh_node_kind(node) == RH_NODE_FILE &&
+        g_str_has_suffix(rh_node_name(node), ".java")) {
+        return g_strdup(rh_node_path(node));
+    }
+    return NULL;
+}
+
+static void on_new_project_created(const char *project_dir,
+                                   const char *location,
+                                   gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || project_dir == NULL || location == NULL) {
+        return;
+    }
+    char *loc = g_canonicalize_filename(location, NULL);
+    gboolean keep_workspace = self->workspace != NULL &&
+                              rh_fileops_path_within(self->workspace, loc);
+    if (!keep_workspace) {
+        open_workspace_project(self, loc, NULL, FALSE);
+    }
+    if (self->projects != NULL && self->workspace != NULL &&
+        rh_fileops_path_within(self->workspace, project_dir)) {
+        GError *error = NULL;
+        if (!rh_projects_add(self->projects, self->workspace, project_dir,
+                             &error)) {
+            GString *msg = g_string_new("==> Cannot register project: ");
+            g_string_append(msg, error != NULL ? error->message
+                                               : "unknown error");
+            append_output(self, msg->str);
+            g_string_free(msg, TRUE);
+            g_clear_error(&error);
+        } else {
+            save_workspace_projects(self);
+            sync_project_selector(self, TRUE);
+            set_active_project(self, project_dir, FALSE);
         }
-        self->open_task_picker_after_sync = FALSE;
     }
-    g_free(self->workspace);
-    self->workspace = canonical;
-    if (self->terminal_panel != NULL) {
-        rh_terminal_panel_set_cwd(self->terminal_panel, canonical);
+    RhScanOptions scan_opts = rh_scan_options_default();
+    GError *scan_error = NULL;
+    RhNode *root = rh_workspace_scan(project_dir, &scan_opts, &scan_error);
+    if (root != NULL) {
+        char *sample = find_first_java_file(root);
+        rh_workspace_free(root);
+        if (sample != NULL) {
+            open_file(self, sample);
+            g_free(sample);
+        }
     }
-    rh_project_tree_set_root(self->project_tree, root);
-    /* RhProjectTree takes ownership; keep a borrowed pointer only for size
-     * checks while the app lives. */
-    rh_settings_set_last_workspace(self->settings, canonical);
-    char *settings_path = rh_settings_default_path();
-    GError *save_error = NULL;
-    if (!rh_settings_save(self->settings, settings_path, &save_error)) {
-        g_clear_error(&save_error);
+    g_clear_error(&scan_error);
+    char *msg = g_strdup_printf("==> Created project %s",
+                                rh_path_basename(project_dir));
+    append_output(self, msg);
+    g_free(msg);
+    const char *root_path = project_root(self);
+    if (!self->smoke && root_path != NULL &&
+        rh_project_is_gradle(root_path)) {
+        start_gradle_sync(self);
     }
-    g_free(settings_path);
-    update_window_title(self);
-    update_status(self);
-    update_empty_state(self);
-    if (self->lsp != NULL && ensure_engine(self)) {
-        rh_lsp_bridge_start(self->lsp, canonical, self->settings);
+    g_free(loc);
+}
+
+static void on_import_project_imported(const char *project_dir,
+                                       gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || project_dir == NULL ||
+        self->workspace == NULL) {
+        return;
     }
+    if (self->projects == NULL) {
+        self->projects = rh_projects_new();
+    }
+    GError *error = NULL;
+    if (!rh_projects_add(self->projects, self->workspace, project_dir,
+                         &error)) {
+        GString *msg = g_string_new("==> Cannot register imported project: ");
+        g_string_append(msg, error != NULL ? error->message : "unknown error");
+        append_output(self, msg->str);
+        g_string_free(msg, TRUE);
+        g_clear_error(&error);
+        return;
+    }
+    save_workspace_projects(self);
+    sync_project_selector(self, TRUE);
+    set_active_project(self, project_dir, FALSE);
+    char *msg = g_strdup_printf("==> Imported project %s",
+                                rh_path_basename(project_dir));
+    append_output(self, msg);
+    g_free(msg);
+    const char *root = project_root(self);
+    if (!self->smoke && root != NULL && rh_project_is_gradle(root)) {
+        start_gradle_sync(self);
+    }
+}
+
+static void on_open_workspace_chosen(const char *path, gpointer user_data) {
+    RhApp *self = user_data;
+    if (path != NULL) {
+        open_workspace_project(self, path, NULL, TRUE);
+    }
+}
+
+static void action_open_folder(GSimpleAction *action, GVariant *parameter,
+                               gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    const char *initial = self->workspace != NULL &&
+                                  g_file_test(self->workspace,
+                                              G_FILE_TEST_IS_DIR)
+                              ? self->workspace
+                              : NULL;
+    RhFileChooserOptions opts = {
+        .title = "Open Workspace",
+        .accept_label = "Open Workspace",
+        .mode = RH_FILE_CHOOSER_FOLDER,
+        .initial_folder = initial,
+    };
+    rh_file_chooser_present(self->window, &opts, on_open_workspace_chosen,
+                            self);
+}
+
+static void on_open_project_chosen(const char *path, gpointer user_data) {
+    RhApp *self = user_data;
+    if (path != NULL) {
+        open_project_folder(self, path, TRUE);
+    }
+}
+
+static void action_open_project(GSimpleAction *action, GVariant *parameter,
+                                gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    const char *initial = self->workspace != NULL &&
+                                  g_file_test(self->workspace,
+                                              G_FILE_TEST_IS_DIR)
+                              ? self->workspace
+                              : NULL;
+    RhFileChooserOptions opts = {
+        .title = "Open Project",
+        .accept_label = "Open Project",
+        .mode = RH_FILE_CHOOSER_FOLDER,
+        .initial_folder = initial,
+    };
+    rh_file_chooser_present(self->window, &opts, on_open_project_chosen,
+                            self);
+}
+
+static void action_new_project(GSimpleAction *action, GVariant *parameter,
+                               gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    const char *default_location = self->workspace;
+    rh_new_project_dialog_present(self->window, default_location,
+                                  on_new_project_created, self);
+}
+
+static void action_import_project(GSimpleAction *action,
+                                  GVariant *parameter, gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (self->workspace == NULL) {
+        append_output(self,
+                      "==> Open or create a workspace before importing a project");
+        show_workspace_launcher(self);
+        return;
+    }
+    rh_import_project_dialog_present(self->window, self->workspace,
+                                     on_import_project_imported, self);
+}
+
+static void on_launcher_open_workspace(const char *folder, gpointer user_data) {
+    open_workspace_project(user_data, folder, NULL, TRUE);
+}
+
+static void on_launcher_new_project(const char *initial_location,
+                                    gpointer user_data) {
+    RhApp *self = user_data;
+    rh_new_project_dialog_present(self->window, initial_location,
+                                  on_new_project_created, self);
+}
+
+static void on_launcher_open_project(const char *folder, gpointer user_data) {
+    open_project_folder(user_data, folder, TRUE);
+}
+
+static gboolean on_show_launcher_timeout(gpointer user_data) {
+    RhApp *self = user_data;
+    if (self->window != NULL) {
+        show_workspace_launcher(self);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void show_workspace_launcher(RhApp *self) {
+    if (self == NULL || self->window == NULL) {
+        return;
+    }
+    char *recent = NULL;
+    const char *candidate = self->workspace != NULL
+                                ? self->workspace
+                                : rh_settings_get_last_workspace(self->settings);
+    if (candidate != NULL && candidate[0] != '\0' &&
+        g_file_test(candidate, G_FILE_TEST_IS_DIR)) {
+        recent = g_strdup(candidate);
+    }
+    RhWorkspaceLauncherCallbacks callbacks = {
+        .open_workspace = on_launcher_open_workspace,
+        .new_project = on_launcher_new_project,
+        .open_project = on_launcher_open_project,
+    };
+    rh_workspace_launcher_present(self->window, recent, &callbacks, self);
+    g_free(recent);
+}
+
+static void action_switch_workspace(GSimpleAction *action,
+                                    GVariant *parameter, gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    show_workspace_launcher(user_data);
+}
+
+static void on_project_selected(const char *path, gpointer user_data) {
+    RhApp *self = user_data;
+    if (path == NULL) {
+        return;
+    }
+    if (g_strcmp0(path, self->active_project) == 0) {
+        return;
+    }
+    set_active_project(self, path, FALSE);
 }
 
 /* ---- actions ---------------------------------------------------------- */
@@ -1438,8 +1905,8 @@ static void action_gradle_run(GSimpleAction *action, GVariant *parameter,
     (void)action;
     (void)parameter;
     RhApp *self = user_data;
-    if (self->workspace == NULL) {
-        append_output(self, "==> Open a folder before running Gradle");
+    if (project_root(self) == NULL) {
+        append_output(self, "==> Open a project or folder before running Gradle");
         return;
     }
     if (self->gradle_tasks == NULL || self->gradle_tasks->len == 0) {
@@ -1462,8 +1929,8 @@ static void action_gradle_rerun(GSimpleAction *action, GVariant *parameter,
     (void)action;
     (void)parameter;
     RhApp *self = user_data;
-    if (self->workspace == NULL) {
-        append_output(self, "==> Open a folder before running Gradle");
+    if (project_root(self) == NULL) {
+        append_output(self, "==> Open a project or folder before running Gradle");
         return;
     }
     const char *last = rh_settings_get_gradle_last_task(self->settings);
@@ -1482,8 +1949,8 @@ static void action_gradle_custom(GSimpleAction *action, GVariant *parameter,
     (void)action;
     (void)parameter;
     RhApp *self = user_data;
-    if (self->workspace == NULL) {
-        append_output(self, "==> Open a folder before running Gradle");
+    if (project_root(self) == NULL) {
+        append_output(self, "==> Open a project or folder before running Gradle");
         return;
     }
     show_gradle_custom_task_dialog(self);
@@ -1562,8 +2029,8 @@ static void action_gradle_configs(GSimpleAction *action, GVariant *parameter,
     (void)action;
     (void)parameter;
     RhApp *self = user_data;
-    if (self->workspace == NULL) {
-        append_output(self, "==> Open a folder before running Gradle");
+    if (project_root(self) == NULL) {
+        append_output(self, "==> Open a project or folder before running Gradle");
         return;
     }
     if (rh_run_configs_count(self->run_configs) == 0) {
@@ -1669,13 +2136,15 @@ static void on_settings_applied(const RhSettings *applied,
         RhEditorTab *tab = g_ptr_array_index(self->tabs, i);
         rh_editor_apply_settings(tab->editor, self->settings);
     }
-    if (hidden_changed && self->workspace != NULL) {
-        set_workspace(self, self->workspace);
+    if (hidden_changed && project_root(self) != NULL) {
+        reload_project_tree(self);
     }
-    if (self->workspace != NULL && self->lsp != NULL && ensure_engine(self)) {
-        rh_lsp_bridge_restart(self->lsp, self->workspace, self->settings);
+    const char *settings_root = project_root(self);
+    if (settings_root != NULL && self->lsp != NULL && !self->smoke &&
+        ensure_engine(self)) {
+        rh_lsp_bridge_restart(self->lsp, settings_root, self->settings);
     }
-    if (agent_was_active && self->workspace != NULL &&
+    if (agent_was_active && settings_root != NULL &&
         self->agent_panel != NULL) {
         agent_stop(self);
         rh_agent_panel_clear(self->agent_panel);
@@ -2280,8 +2749,9 @@ static void action_java_restart(GSimpleAction *action, GVariant *parameter,
                                 gpointer user_data) {
     (void)action; (void)parameter;
     RhApp *self = user_data;
-    if (self->workspace != NULL && ensure_engine(self)) {
-        rh_lsp_bridge_restart(self->lsp, self->workspace, self->settings);
+    const char *root = project_root(self);
+    if (root != NULL && ensure_engine(self)) {
+        rh_lsp_bridge_restart(self->lsp, root, self->settings);
     }
 }
 
@@ -2424,8 +2894,8 @@ static void action_find_in_files(GSimpleAction *action, GVariant *parameter,
     (void)action;
     (void)parameter;
     RhApp *self = user_data;
-    if (self->workspace == NULL) {
-        append_output(self, "==> Open a folder before searching files");
+    if (project_root(self) == NULL) {
+        append_output(self, "==> Open a project or folder before searching files");
     }
     show_sidebar_page(self, SIDEBAR_PAGE_SEARCH);
     if (self->search_panel != NULL) {
@@ -2454,7 +2924,7 @@ static void action_quick_open(GSimpleAction *action, GVariant *parameter,
     (void)action;
     (void)parameter;
     RhApp *self = user_data;
-    rh_quick_open_present(self->window, self->workspace,
+    rh_quick_open_present(self->window, project_root(self),
                           on_quick_open_activate, self);
 }
 
@@ -2465,7 +2935,12 @@ typedef struct {
 } CommandDef;
 
 static const CommandDef COMMAND_DEFS[] = {
-    {"open-folder", "Open Folder…", "File"},
+    {"new-project", "New Project…", "File"},
+    {"import-project", "Import Project…", "File"},
+    {"open-project", "Open Project…", "File"},
+    {"open-workspace", "Open Workspace…", "File"},
+    {"switch-workspace", "Switch Workspace…", "File"},
+    {"open-folder", "Open Workspace…", "File"},
     {"open-file", "Open File…", "File"},
     {"new-file", "New File", "File"},
     {"save", "Save", "File"},
@@ -3456,8 +3931,8 @@ static void action_java_workspace_symbols(GSimpleAction *action,
     (void)action;
     (void)parameter;
     RhApp *self = user_data;
-    if (self->workspace == NULL) {
-        append_output(self, "==> Open a folder before searching symbols");
+    if (project_root(self) == NULL) {
+        append_output(self, "==> Open a project or folder before searching symbols");
         return;
     }
     GtkWidget *dialog = gtk_window_new();
@@ -3593,9 +4068,11 @@ static void agent_start(RhApp *self) {
         self->agent_panel == NULL) {
         return;
     }
-    if (self->workspace == NULL) {
+    const char *agent_root = project_root(self);
+    if (agent_root == NULL) {
         rh_agent_panel_add_note(self->agent_panel,
-                                "Open a folder before using the agent", TRUE);
+                                "Open a project or folder before using the agent",
+                                TRUE);
         rh_agent_panel_set_prompt_running(self->agent_panel, FALSE);
         agent_clear_pending(self);
         return;
@@ -3603,7 +4080,7 @@ static void agent_start(RhApp *self) {
     self->agent_starting = TRUE;
     rh_agent_panel_set_status(self->agent_panel, "starting…", FALSE);
     JsonObject *params = json_object_new();
-    json_object_set_string_member(params, "workspace", self->workspace);
+    json_object_set_string_member(params, "workspace", agent_root);
     const char *binary = rh_settings_get_opencode_binary(self->settings);
     if (binary != NULL && binary[0] != '\0') {
         json_object_set_string_member(params, "opencode_binary", binary);
@@ -3936,9 +4413,10 @@ static void on_agent_panel_send(const char *text, gboolean attach_file,
     if (self->agent_starting) {
         return; /* send is disabled while starting; ignore stray clicks */
     }
-    if (self->workspace == NULL) {
+    if (project_root(self) == NULL) {
         rh_agent_panel_add_note(self->agent_panel,
-                                "Open a folder before using the agent", TRUE);
+                                "Open a project or folder before using the agent",
+                                TRUE);
         rh_agent_panel_set_prompt_running(self->agent_panel, FALSE);
         return;
     }
@@ -4009,8 +4487,20 @@ static const char *const MENU_XML =
     "    <submenu>"
     "      <attribute name='label'>File</attribute>"
     "      <section>"
-    "        <item><attribute name='label'>Open Folder…</attribute>"
-    "          <attribute name='action'>app.open-folder</attribute></item>"
+    "        <item><attribute name='label'>New Project…</attribute>"
+    "          <attribute name='action'>app.new-project</attribute></item>"
+    "        <item><attribute name='label'>Import Project…</attribute>"
+    "          <attribute name='action'>app.import-project</attribute></item>"
+    "        <item><attribute name='label'>Open Project…</attribute>"
+    "          <attribute name='action'>app.open-project</attribute></item>"
+    "      </section>"
+    "      <section>"
+    "        <item><attribute name='label'>Open Workspace…</attribute>"
+    "          <attribute name='action'>app.open-workspace</attribute></item>"
+    "        <item><attribute name='label'>Switch Workspace…</attribute>"
+    "          <attribute name='action'>app.switch-workspace</attribute></item>"
+    "      </section>"
+    "      <section>"
     "        <item><attribute name='label'>Open File…</attribute>"
     "          <attribute name='action'>app.open-file</attribute></item>"
     "        <item><attribute name='label'>Quick Open…</attribute>"
@@ -4203,16 +4693,17 @@ static void on_project_open(const char *path, gpointer user_data) {
 /* ---- workspace tree file management ---------------------------------- */
 
 static void reload_project_tree(RhApp *self) {
-    if (self == NULL || self->workspace == NULL ||
+    const char *tree_root = project_root(self);
+    if (self == NULL || tree_root == NULL ||
         self->project_tree == NULL) {
         return;
     }
     RhScanOptions opts = rh_scan_options_default();
     opts.show_hidden = rh_settings_get_show_hidden_files(self->settings);
     GError *error = NULL;
-    RhNode *root = rh_workspace_scan(self->workspace, &opts, &error);
+    RhNode *root = rh_workspace_scan(tree_root, &opts, &error);
     if (root == NULL) {
-        GString *msg = g_string_new("==> Cannot refresh workspace: ");
+        GString *msg = g_string_new("==> Cannot refresh project tree: ");
         g_string_append(msg, error != NULL ? error->message : "unknown error");
         append_output(self, msg->str);
         g_string_free(msg, TRUE);
@@ -4364,18 +4855,19 @@ static void on_tree_prompt_submit(GtkWidget *widget, gpointer user_data) {
 static void show_tree_name_prompt(RhApp *self, TreePromptKind kind,
                                   const char *directory,
                                   const char *source_path) {
-    if (self->workspace == NULL) {
-        append_output(self, "==> Open a folder before editing files");
+    const char *root = project_root(self);
+    if (root == NULL) {
+        append_output(self, "==> Open a project or folder before editing files");
         return;
     }
     const char *base = kind == TREE_PROMPT_RENAME ? source_path : directory;
-    if (base == NULL || !rh_fileops_path_within(self->workspace, base)) {
-        append_output(self, "==> Refusing to modify a path outside the workspace");
+    if (base == NULL || !rh_fileops_path_within(root, base)) {
+        append_output(self, "==> Refusing to modify a path outside the project");
         return;
     }
     if (kind == TREE_PROMPT_RENAME &&
-        g_strcmp0(base, self->workspace) == 0) {
-        append_output(self, "==> Refusing to rename the workspace root");
+        g_strcmp0(base, root) == 0) {
+        append_output(self, "==> Refusing to rename the project root");
         return;
     }
     TreePrompt *prompt = g_new0(TreePrompt, 1);
@@ -4510,13 +5002,14 @@ static void on_tree_delete_confirm(GObject *source, GAsyncResult *result,
 static void on_tree_delete(const char *path, gboolean is_dir,
                            gpointer user_data) {
     RhApp *self = user_data;
-    if (self->workspace == NULL || path == NULL ||
-        !rh_fileops_path_within(self->workspace, path)) {
-        append_output(self, "==> Refusing to delete a path outside the workspace");
+    const char *root = project_root(self);
+    if (root == NULL || path == NULL ||
+        !rh_fileops_path_within(root, path)) {
+        append_output(self, "==> Refusing to delete a path outside the project");
         return;
     }
-    if (g_strcmp0(path, self->workspace) == 0) {
-        append_output(self, "==> Refusing to delete the workspace root");
+    if (g_strcmp0(path, root) == 0) {
+        append_output(self, "==> Refusing to delete the project root");
         return;
     }
     int dirty = 0;
@@ -4660,6 +5153,9 @@ static GtkWidget *build_main_content(RhApp *self) {
     self->project_tree = rh_project_tree_new(&tree_callbacks, self);
     GtkWidget *sidebar_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_size_request(sidebar_box, 270, -1);
+    self->project_selector = rh_project_selector_new(on_project_selected, self);
+    gtk_box_append(GTK_BOX(sidebar_box),
+                   rh_project_selector_get_widget(self->project_selector));
     self->sidebar_notebook = gtk_notebook_new();
     gtk_widget_add_css_class(self->sidebar_notebook, "rh-sidebar-notebook");
     gtk_notebook_set_scrollable(GTK_NOTEBOOK(self->sidebar_notebook), FALSE);
@@ -4765,7 +5261,12 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
     RhApp *self = user_data;
     (void)application;
     const GActionEntry actions[] = {
+        {.name = "open-workspace", .activate = action_open_folder},
         {.name = "open-folder", .activate = action_open_folder},
+        {.name = "open-project", .activate = action_open_project},
+        {.name = "new-project", .activate = action_new_project},
+        {.name = "import-project", .activate = action_import_project},
+        {.name = "switch-workspace", .activate = action_switch_workspace},
         {.name = "open-file", .activate = action_open_file},
         {.name = "quick-open", .activate = action_quick_open},
         {.name = "new-file", .activate = action_new_file},
@@ -4853,30 +5354,32 @@ void rh_app_activate(GApplication *application, gpointer user_data) {
         gtk_window_maximize(self->window);
     }
 
-    /* Explicit CLI paths win over session restore so a single launch does
-     * not start jdtls for the previous workspace and immediately restart it
-     * for the new one. */
-    /* Smoke mode only constructs/tears down the UI: never auto-start the
-     * language server or Gradle just to exit 900 ms later. */
+    /* Explicit CLI paths win over session restore/workspace chooser so a
+     * single launch does not start jdtls for the previous workspace and
+     * immediately restart it for the new one. Smoke mode only constructs/
+     * tears down the UI: never auto-start the language server or Gradle just
+     * to exit 900 ms later. */
+    gboolean had_cli = self->initial_paths->len > 0;
+    gboolean show_launcher = !self->smoke && !had_cli &&
+                             rh_settings_get_show_startup_launcher(
+                                 self->settings);
     const char *last = rh_settings_get_last_workspace(self->settings);
-    if (!self->smoke && self->initial_paths->len == 0 &&
+    if (!self->smoke && !had_cli && !show_launcher &&
         rh_settings_get_restore_session(self->settings) && last != NULL &&
         last[0] != '\0' && g_file_test(last, G_FILE_TEST_IS_DIR)) {
-        set_workspace(self, last);
+        open_workspace_project(self, last, NULL, FALSE);
     }
     for (guint i = 0; i < self->initial_paths->len; i++) {
         const char *path = g_ptr_array_index(self->initial_paths, i);
         if (g_file_test(path, G_FILE_TEST_IS_DIR)) {
-            set_workspace(self, path);
+            open_workspace_project(self, path, NULL, TRUE);
         } else if (g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
             if (self->workspace == NULL) {
-                char *dir = rh_path_dirname(path);
                 char *abs = g_canonicalize_filename(path, NULL);
                 char *abs_dir = rh_path_dirname(abs);
-                set_workspace(self, abs_dir);
+                open_workspace_project(self, abs_dir, NULL, FALSE);
                 g_free(abs);
                 g_free(abs_dir);
-                g_free(dir);
             }
             open_file(self, path);
         } else {
@@ -4888,6 +5391,10 @@ void rh_app_activate(GApplication *application, gpointer user_data) {
     gtk_window_present(self->window);
     if (self->smoke) {
         g_timeout_add(900, on_smoke_timeout, self);
+    } else if (show_launcher) {
+        /* Let the main window map first so the transient chooser is raised
+         * above it even on compositors that center every new toplevel. */
+        g_timeout_add(150, on_show_launcher_timeout, self);
     }
 }
 
@@ -4930,6 +5437,7 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
         g_clear_error(&run_configs_error);
     }
     g_free(run_configs_path);
+    self->projects = rh_projects_new();
     self->gradle_tasks = g_ptr_array_new_with_free_func(gradle_task_free);
     self->initial_paths = g_ptr_array_new_with_free_func(g_free);
     self->build_log_display = g_string_new(NULL);
@@ -4985,17 +5493,26 @@ void rh_app_free(RhApp *self) {
         g_free(tab);
     }
     g_ptr_array_unref(self->tabs);
+    if (self->project_selector != NULL) {
+        rh_project_selector_free(self->project_selector);
+        self->project_selector = NULL;
+    }
     if (self->project_tree != NULL) {
         rh_project_tree_free(self->project_tree);
+        self->project_tree = NULL;
+    }
+    if (self->projects != NULL) {
+        rh_projects_free(self->projects);
+        self->projects = NULL;
     }
     rh_settings_free(self->settings);
     g_clear_pointer(&self->settings_gradle_error, g_free);
     g_clear_pointer(&self->settings_jdk_error, g_free);
     g_free(self->workspace);
+    g_free(self->active_project);
     if (self->gradle_tasks != NULL) {
         g_ptr_array_unref(self->gradle_tasks);
     }
-    g_free(self->sync_workspace);
     g_ptr_array_unref(self->initial_paths);
     g_string_free(self->build_log_display, TRUE);
     g_free(self);

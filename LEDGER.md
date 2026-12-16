@@ -211,3 +211,30 @@ Append-only narrative of decisions, incidents and verified results.
   bash prompt, echo, Ctrl+C interrupt, Ctrl+P history without Quick Open,
   `stty size`, `seq 1 40` scrollback, Restart, exit status report.
   `make test` passes 44 C + 20 Java tests; smoke clean; version 0.15.0.
+
+- **2026-12-16 — 0.16.0 Workspaces, projects and portal-free chooser.** Added
+  `core/projects` (workspace registry `.reichide/projects.ini`, atomic
+  load/save, relative/absolute paths, active project, discovery of Gradle/
+  Eclipse/Maven child projects and root-as-project) with `test_projects`;
+  `rh_project_import` symlink-safe recursive copy helper with
+  `test_project` import tests (binary/executable/symlink copy, overwrite/
+  self-nesting/invalid source errors). Added `ui/file_chooser` (modal
+  folder/open/save chooser with navigation, path entry, Home/Projects/Root,
+  hidden toggle, overwrite Replace confirmation) and replaced every
+  `GtkFileDialog` in app/settings. Added `ui/workspace_launcher`,
+  `ui/new_project_dialog`, `ui/import_project_dialog`, `ui/project_selector`;
+  `general.show_startup_launcher` setting (default true, Settings General
+  checkbox) + tests. Wired app: startup workspace chooser/restore, sidebar
+  project selector, active project context for tree/LSP/Gradle/terminal/
+  search/problems/Quick Open/agent, auto-sync new/open/import Gradle projects,
+  open sample file after New Project, registry path containment; Gradle sync
+  requests now carry per-request project contexts/stale guards. Live-verified
+  under Wayland with isolated config: launcher; New Project DemoApp created
+  with sample Main.java auto-opened, Gradle 9.7.1 sync 36 tasks, jdtls ready;
+  custom Open File and Save As (incl. Replace prompt); Import Project copied
+  and auto-synced 30 tasks; Open Project linked external folder and synced;
+  project selector switched active project/tree/status; Open Workspace opened
+  a root Gradle project (registry `.reichide` hidden); Settings General showed
+  startup checkbox and Gradle Browse opened the custom chooser; startup with
+  `show_startup_launcher=false` restored the last workspace and active project.
+  Final QA: project-selector switching no longer rebuilds the dropdown model during selection (fixes a g_object_notify critical); root-project registry stores '.' relative; Settings Apply persisted show_startup_launcher=true. `make test` passes 53 C + 20 Java tests (73 total); `make smoke` clean; version 0.16.0.

@@ -62,6 +62,19 @@ char *rh_cache_dir(void) {
     return rh_xdg_dir("XDG_CACHE_HOME", ".cache", "reichide");
 }
 
+char *rh_default_projects_dir(void) {
+    const char *home = g_getenv("HOME");
+    if (home == NULL || home[0] == '\0') {
+        home = g_get_home_dir();
+    }
+    char *projects = g_build_filename(home, "projects", NULL);
+    if (g_file_test(projects, G_FILE_TEST_IS_DIR)) {
+        return projects;
+    }
+    g_free(projects);
+    return g_strdup(home);
+}
+
 char *rh_path_join(const char *base, const char *name) {
     if (base == NULL || base[0] == '\0') {
         return g_strdup(name != NULL ? name : "");

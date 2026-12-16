@@ -66,7 +66,7 @@ gboolean rh_workspace_is_ignored_dir(const char *name) {
         return FALSE;
     }
     static const char *const ignored[] = {
-        ".git",  ".hg",  ".svn", "build", "out",
+        ".git",  ".hg",  ".svn", ".reichide", "build", "out",
         "target", "node_modules", "__pycache__",
     };
     for (size_t i = 0; i < G_N_ELEMENTS(ignored); i++) {

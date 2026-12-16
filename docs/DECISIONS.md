@@ -293,3 +293,34 @@ header; focus enter/leave callbacks let the app temporarily clear global
 application accelerators (except Ctrl+grave) so shell chords like Ctrl+P and
 Ctrl+C are not stolen by Quick Open/menus, restoring them when the editor or
 other pages regain focus.
+
+
+## ADR-021: Eclipse-style workspace registry + portal-free chooser (2026-12-16)
+
+**Decision:** Separate the workspace root from the active project. A workspace
+is a folder with a `.reichide/projects.ini` registry (`core/projects`) holding
+paths (relative inside the workspace, absolute for linked external projects),
+an active project and deterministic discovery of direct child Gradle/Eclipse/
+Maven project roots; if the workspace folder itself is a project it is
+registered as the root project. `core/project.c` validates/scaffolds Gradle
+Application, Gradle Library and plain Eclipse Java projects; `rh_project_import`
+copies an external project tree into the workspace (no-overwrite, symlink
+preserving, cleanup on failure). `ui/app.c` resolves every project-scoped
+operation through `project_root()` (active project, else workspace), so Gradle
+sync/run, jdtls root, tree containment, Quick Open, search/problems, terminal
+cwd and the agent sandbox all follow the selected project while the registry
+stays in the workspace. Startup shows `ui/workspace_launcher` when
+`general.show_startup_launcher` (default true) is enabled; otherwise
+`restore_session` reopens the last workspace. New/Open/Import Project wizards
+and Open/Switch Workspace use the same launcher/registry callbacks; new,
+opened and imported Gradle projects auto-sync and newly created sample files
+open in the editor.
+
+All file/folder pickers use the new `ui/file_chooser` instead of
+`GtkFileDialog`: GTK4's file dialog relies on xdg-desktop-portal's
+`org.freedesktop.portal.FileChooser`, which is absent in the ReichArch/minimal
+desktop and made the File menu actions silently fail. The custom modal chooser
+offers folder/open/save modes, directory list + path entry, Home/Projects/Root
+shortcuts, hidden-file toggle, filename entry for files/saves and two-step
+Replace confirmation for existing save targets. Settings General exposes the
+startup chooser toggle; Settings path Browse buttons reuse the chooser.

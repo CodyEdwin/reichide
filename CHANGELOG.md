@@ -2,6 +2,53 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.16.0 — 2026-12-16
+
+- **Eclipse-style workspace/project model.** A workspace is a folder whose
+  projects are registered in `<workspace>/.reichide/projects.ini` (`core/projects`:
+  atomic load/save, relative paths for workspace-contained projects and
+  absolute paths for linked external projects, active project, deterministic
+  Gradle/Eclipse/Maven project discovery, duplicate/stale entry handling).
+  `core/project_import` copies an existing project folder recursively into the
+  workspace (preserving symlinks as links, executable bits and binary files,
+  rejecting existing destinations and self-nesting, cleaning partial copies on
+  failure).
+- **Startup workspace chooser and switching.** New `ui/workspace_launcher`
+  (Open Workspace…, New Project…, Open Project…, reopen recent workspace) is
+  shown on startup when the new `general.show_startup_launcher` setting is on
+  (default true, configurable in Settings → General). With it off,
+  `restore_session` reopens the last workspace as before. File → Open
+  Workspace… / Switch Workspace… / Open Project… / New Project… / Import
+  Project… are also available from the menu, command palette and accelerators
+  (`Ctrl+O`, `Ctrl+Shift+N`, `Ctrl+Alt+O`, `Ctrl+Alt+I`, `Ctrl+Alt+W`).
+- **Project wizards.** `ui/new_project_dialog` validates/creates Gradle Java
+  Application, Gradle Java Library and plain Eclipse-style Java projects with
+  auto-suggested package, optional sample source, location picker and inline
+  errors. `ui/import_project_dialog` copies an existing folder into the active
+  workspace with auto-suggested project name. Sidebar project selector switches
+  the active project; the project tree, Quick Open, Search/Replace, Problems,
+  terminal cwd, Gradle sync/run, jdtls root and agent workspace all target the
+  active project. New/opened/imported Gradle projects auto-sync; newly created
+  sample Java files open automatically. Project metadata is hidden from the
+  file tree/search.
+- **Portal-free file chooser everywhere.** New `ui/file_chooser` replaces every
+  `GtkFileDialog` use in `app.c` and `settings_dialog.c` (Open/Open File/Save
+  As/Open Workspace/Open Project/folder Browsers) with a modal GTK4 chooser
+  supporting directory navigation, path entry, Home/Projects/Root shortcuts,
+  hidden-file toggle, filename entry and two-step Replace confirmation for
+  overwrites. Works without xdg-desktop-portal.
+- **Tests:** new `tests/test_projects` (discovery/order, active selection,
+  atomic persistence, external paths, root-as-project, `.reichide` metadata),
+  `test_project` import coverage (nested/binary/executable/symlink copy,
+  overwrite/self-nesting/invalid-source errors), `test_settings`
+  `show_startup_launcher` roundtrip, and `test_util` default project parent.
+  Live-verified under Wayland: startup chooser, New Project wizard (created
+  DemoApp, opened Main.java, auto-synced Gradle 36 tasks), jdtls ready, Open
+  Project linked external folder and Gradle sync, project selector switching,
+  Import Project copy + auto-sync, Open Workspace (single project root),
+  custom Open/Save As chooser including Replace confirmation, and Settings
+  folder Browse without portal.
+
 ## 0.15.0 — 2026-12-16
 
 - **Embedded terminal panel** (`ui/terminal_panel`): lazily started interactive

@@ -50,6 +50,9 @@ gboolean rh_settings_get_restore_session(const RhSettings *self);
 void rh_settings_set_restore_session(RhSettings *self, gboolean value);
 gboolean rh_settings_get_show_hidden_files(const RhSettings *self);
 void rh_settings_set_show_hidden_files(RhSettings *self, gboolean value);
+/* Show the Workspace chooser when starting without explicit CLI paths. */
+gboolean rh_settings_get_show_startup_launcher(const RhSettings *self);
+void rh_settings_set_show_startup_launcher(RhSettings *self, gboolean value);
 
 /* ---- editor ----------------------------------------------------------- */
 int rh_settings_get_tab_width(const RhSettings *self);

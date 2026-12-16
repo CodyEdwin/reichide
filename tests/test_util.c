@@ -59,6 +59,30 @@ static void test_paths(void) {
     RH_CHECK_STR_EQ(rh_path_basename(NULL), "");
 }
 
+static void test_default_projects_dir(void) {
+    char *old_home = g_strdup(g_getenv("HOME"));
+    char *tmp = g_dir_make_tmp("rh-util-home-XXXXXX", NULL);
+    RH_CHECK(tmp != NULL);
+    g_setenv("HOME", tmp, TRUE);
+    char *dir = rh_default_projects_dir();
+    RH_CHECK_STR_EQ(dir, tmp);
+    g_free(dir);
+    char *projects = g_build_filename(tmp, "projects", NULL);
+    RH_CHECK(g_mkdir(projects, 0755) == 0);
+    dir = rh_default_projects_dir();
+    RH_CHECK_STR_EQ(dir, projects);
+    g_free(dir);
+    if (old_home != NULL) {
+        g_setenv("HOME", old_home, TRUE);
+    } else {
+        g_unsetenv("HOME");
+    }
+    g_free(old_home);
+    g_free(projects);
+    rh_test_remove_tree(tmp);
+    g_free(tmp);
+}
+
 static void test_xdg_dirs(void) {
     char *old_config = g_strdup(g_getenv("XDG_CONFIG_HOME"));
     char *old_home = g_strdup(g_getenv("HOME"));
@@ -133,6 +157,7 @@ static void test_file_io(void) {
 RH_TEST_MAIN("util", {
     RH_RUN(test_trim);
     RH_RUN(test_paths);
+    RH_RUN(test_default_projects_dir);
     RH_RUN(test_xdg_dirs);
     RH_RUN(test_file_io);
 })

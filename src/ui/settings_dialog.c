@@ -3,12 +3,13 @@
  *
  * Each page is built by a small helper; widgets write into the draft
  * RhSettings only on Apply so the setters' validation/clamping is the single
- * validation path. Path entries have folder chooser buttons using GTK4's
- * asynchronous GtkFileDialog.
+ * validation path. Path entries have folder chooser buttons using the
+ * portal-free ui/file_chooser.
  */
 #include "reichide/ui/settings_dialog.h"
 
 #include "reichide/core/util.h"
+#include "reichide/ui/file_chooser.h"
 #include "reichide/ui/theme.h"
 
 #include <string.h>
@@ -48,6 +49,7 @@ struct _RhSettingsDialog {
     GtkSpinButton *font_size;
     GtkCheckButton *restore_session;
     GtkCheckButton *show_hidden;
+    GtkCheckButton *show_startup_launcher;
 
     GtkSpinButton *tab_width;
     GtkCheckButton *insert_spaces;
@@ -134,34 +136,35 @@ static GtkWidget *make_spin(int min, int max, int value) {
     return spin;
 }
 
-/* GtkFileDialog folder chooser callback. */
-static void on_folder_chosen(GObject *source, GAsyncResult *result,
-                             gpointer user_data) {
+/* Portal-free folder chooser callback; the entry ref keeps the widget alive
+ * even if the settings window is torn down while the chooser is open. */
+static void on_folder_chosen(const char *path, gpointer user_data) {
     GtkEntry *entry = user_data;
-    GError *error = NULL;
-    GFile *file = gtk_file_dialog_select_folder_finish(
-        GTK_FILE_DIALOG(source), result, &error);
-    if (file != NULL) {
-        char *path = g_file_get_path(file);
-        if (path != NULL) {
-            gtk_editable_set_text(GTK_EDITABLE(entry), path);
-            g_free(path);
-        }
-        g_object_unref(file);
+    if (path != NULL) {
+        gtk_editable_set_text(GTK_EDITABLE(entry), path);
     }
-    g_clear_error(&error);
-    g_object_unref(entry); /* ref taken when async call started */
+    g_object_unref(entry);
 }
 
 static void on_browse_clicked(GtkButton *button, gpointer user_data) {
     GtkWindow *parent = GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button)));
     GtkEntry *entry = GTK_ENTRY(user_data);
-    GtkFileDialog *dialog = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dialog, "Choose folder");
-    g_object_ref(entry);
-    gtk_file_dialog_select_folder(dialog, parent, NULL, on_folder_chosen,
-                                  entry);
-    g_object_unref(dialog);
+    const char *current = gtk_editable_get_text(GTK_EDITABLE(entry));
+    char *fallback = NULL;
+    const char *initial = current;
+    if (initial == NULL || initial[0] == '\0' ||
+        !g_file_test(initial, G_FILE_TEST_IS_DIR)) {
+        fallback = rh_default_projects_dir();
+        initial = fallback;
+    }
+    RhFileChooserOptions opts = {
+        .title = "Choose folder",
+        .mode = RH_FILE_CHOOSER_FOLDER,
+        .initial_folder = initial,
+    };
+    rh_file_chooser_present(parent, &opts, on_folder_chosen,
+                            g_object_ref(entry));
+    g_free(fallback);
 }
 
 /* Create an entry plus Browse button; returns the entry via @out_entry. */
@@ -214,9 +217,16 @@ static GtkWidget *build_general_page(RhSettingsDialog *self) {
         rh_settings_get_show_hidden_files(self->draft)));
     grid_add(GTK_GRID(grid), row++, "Project tree",
              GTK_WIDGET(self->show_hidden));
+    self->show_startup_launcher = GTK_CHECK_BUTTON(make_check(
+        "Show the workspace chooser on startup",
+        rh_settings_get_show_startup_launcher(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Startup",
+             GTK_WIDGET(self->show_startup_launcher));
     add_note(box, "Font family and size apply immediately to every open "
-                  "editor. Restore session controls whether the last workspace "
-                  "is reopened when ReichIDE starts.");
+                  "editor. The startup workspace chooser lets you reopen, "
+                  "open or create a workspace before editing; when disabled, "
+                  "Restore session controls whether the last workspace is "
+                  "reopened automatically.");
     return box;
 }
 
@@ -513,6 +523,8 @@ static void apply_from_widgets(RhSettingsDialog *self) {
         gtk_check_button_get_active(self->restore_session));
     rh_settings_set_show_hidden_files(draft,
         gtk_check_button_get_active(self->show_hidden));
+    rh_settings_set_show_startup_launcher(draft,
+        gtk_check_button_get_active(self->show_startup_launcher));
 
     rh_settings_set_tab_width(draft,
         gtk_spin_button_get_value_as_int(self->tab_width));

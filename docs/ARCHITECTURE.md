@@ -5,7 +5,8 @@
 ```
 reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
   ui/ editor/tree/settings/theme                    protocol/ dispatcher
-  core/ util/settings/workspace/syntax/textedit/fuzzy/argv/run_configs/fileops/pty
+  core/ util/settings/workspace/syntax/textedit/fuzzy/argv/run_configs/fileops/
+        project/projects/pty
                                                     gradle/ (isolated Tooling loader)
   engine/ client (GIOChannel watch, no threads)     lsp/ (jdtls)  agent/ (opencode ACP)
                                                                  │
@@ -32,15 +33,20 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 
 | Package | Files | Responsibility |
 | --- | --- | --- |
-| `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy, argv, run_configs, fileops, pty | pure GLib/OS modules; no GTK; unit/integration-tested |
+| `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy, argv, run_configs, fileops, project, projects, pty | pure GLib/OS modules; no GTK; unit/integration-tested |
 | `engine` | engine.c | spawn Java engine, line framing, pending response table, event dispatch |
-| `ui` | theme, editor, project_tree, terminal_panel, settings_dialog, run_configs_dialog, find_replace, search_panel, problems_panel, quick_pick, quick_open, lsp_bridge, agent_panel, app | GTK4 widgets, controller, tree actions, terminal, find/search/problems/quick-pick/run-configs/LSP/ACP glue |
+| `ui` | theme, editor, project_tree, project_selector, file_chooser, workspace_launcher, new_project_dialog, import_project_dialog, terminal_panel, settings_dialog, run_configs_dialog, find_replace, search_panel, problems_panel, quick_pick, quick_open, lsp_bridge, agent_panel, app | GTK4 widgets, controller, project/workspace UI, tree actions, terminal, find/search/problems/quick-pick/run-configs/LSP/ACP glue |
 
 All public C types are opaque structs (`Rh*`) with explicit ownership in
 headers. `ui/app.c` owns the window, tabs (`RhEditorTab`), settings, project
-tree, cached Gradle task list (`RhGradleTask`, populated from `gradle.sync`),
-settings-dialog handle and discovery results, and engine; tabs own their
-`RhEditor`; `RhProjectTree` takes ownership of the scanned `RhNode` tree.
+registry (`RhProjectList` for the workspace + canonical active project path),
+project selector/tree, cached Gradle task list (`RhGradleTask`, populated from
+`gradle.sync`), settings-dialog handle and discovery results, and engine; tabs
+own their `RhEditor`; `RhProjectTree` takes ownership of the scanned `RhNode`
+tree. The workspace root stays in `self->workspace`; `project_root(self)` is
+the active project or the workspace root when no project is registered, and
+all project-scoped services (Gradle, jdtls, tree, search/problems, Quick Open,
+terminal cwd, agent workspace, file-operation containment) use it.
 
 ## Java packages
 
@@ -59,10 +65,20 @@ settings-dialog handle and discovery results, and engine; tabs own their
 - Settings: `~/.config/reichide/settings.ini` (GKeyFile groups `general`,
   `editor`, `gradle`, `agent`, `jdtls`, `window`), written atomically;
   `gradle.last_task` and `gradle.last_args` remember the last launched task
-  and extra Gradle arguments for F9 / Re-run.
+  and extra Gradle arguments for F9 / Re-run; `general.show_startup_launcher`
+  (default true) controls the startup workspace chooser.
+- Workspace projects: `<workspace>/.reichide/projects.ini` (GKeyFile `[meta]`
+  version/active and `[projects]` count/pathN), written atomically; relative
+  paths for projects inside the workspace, absolute paths for linked external
+  project folders. `.reichide` is hidden from the tree/search like other
+  ignored metadata directories.
 - Run configurations: `~/.config/reichide/run-configs.ini` (`[meta] count`,
   `[configN]` name/tasks/args groups), written atomically by core/run_configs.
 - Engine protocol: `docs/PROTOCOL.md` (one compact JSON object per line).
+- Workspace chooser/wizards and `ui/file_chooser` are pure GTK4 modal windows;
+  no xdg-desktop-portal FileChooser dependency (the custom chooser handles
+  folder/open/save modes, navigation, path entry, hidden toggle and replace
+  confirmation).
 - Agent: `opencode acp` child owned by `AcpService`; conversations live only
   in the UI transcript, sessions are resumeable inside opencode's own state.
 - jdtls workspace data: `~/.cache/reichide/jdtls/<sha256(workspace)[0:16]>`;

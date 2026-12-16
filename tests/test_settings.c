@@ -13,6 +13,7 @@ static void test_defaults_and_clamping(void) {
     RH_CHECK_INT_EQ(rh_settings_get_font_size(s), 12);
     RH_CHECK(rh_settings_get_restore_session(s));
     RH_CHECK(!rh_settings_get_show_hidden_files(s));
+    RH_CHECK(rh_settings_get_show_startup_launcher(s));
     RH_CHECK_INT_EQ(rh_settings_get_tab_width(s), 4);
     RH_CHECK(rh_settings_get_insert_spaces(s));
     RH_CHECK(rh_settings_get_show_line_numbers(s));
@@ -66,6 +67,7 @@ static void test_roundtrip_and_clone(void) {
     rh_settings_set_font_size(a, 18);
     rh_settings_set_restore_session(a, FALSE);
     rh_settings_set_show_hidden_files(a, TRUE);
+    rh_settings_set_show_startup_launcher(a, FALSE);
     rh_settings_set_tab_width(a, 2);
     rh_settings_set_insert_spaces(a, FALSE);
     rh_settings_set_show_line_numbers(a, FALSE);
@@ -101,6 +103,7 @@ static void test_roundtrip_and_clone(void) {
     RH_CHECK_INT_EQ(rh_settings_get_font_size(b), 18);
     RH_CHECK(!rh_settings_get_restore_session(b));
     RH_CHECK(rh_settings_get_show_hidden_files(b));
+    RH_CHECK(!rh_settings_get_show_startup_launcher(b));
     RH_CHECK_INT_EQ(rh_settings_get_tab_width(b), 2);
     RH_CHECK(!rh_settings_get_insert_spaces(b));
     RH_CHECK(!rh_settings_get_show_line_numbers(b));
@@ -131,6 +134,9 @@ static void test_roundtrip_and_clone(void) {
     /* Clone is independent from the original. */
     rh_settings_set_font_family(a, "Changed");
     RH_CHECK_STR_EQ(rh_settings_get_font_family(copy), "Monospace");
+    rh_settings_set_show_startup_launcher(copy, TRUE);
+    RH_CHECK(rh_settings_get_show_startup_launcher(copy));
+    RH_CHECK(!rh_settings_get_show_startup_launcher(a));
 
     g_free(path);
     rh_test_remove_tree(dir);

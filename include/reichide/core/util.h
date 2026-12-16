@@ -37,6 +37,11 @@ char *rh_config_dir(void); /* $XDG_CONFIG_HOME/reichide */
 char *rh_data_dir(void);   /* $XDG_DATA_HOME/reichide */
 char *rh_cache_dir(void);  /* $XDG_CACHE_HOME/reichide */
 
+/* Preferred default parent folder for new projects/workspaces: $HOME/projects
+ * when it exists as a directory, otherwise $HOME. Always absolute; caller
+ * frees with g_free(). */
+char *rh_default_projects_dir(void);
+
 /* Join two path components with a single '/'. If @name is absolute it is
  * returned as a copy; @base NULL/empty yields a copy of @name. */
 char *rh_path_join(const char *base, const char *name);

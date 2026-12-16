@@ -29,6 +29,7 @@ struct _RhSettings {
     int font_size;
     gboolean restore_session;
     gboolean show_hidden_files;
+    gboolean show_startup_launcher;
     /* editor */
     int tab_width;
     gboolean insert_spaces;
@@ -86,6 +87,7 @@ RhSettings *rh_settings_new(void) {
     self->font_size = 12;
     self->restore_session = TRUE;
     self->show_hidden_files = FALSE;
+    self->show_startup_launcher = TRUE;
 
     self->tab_width = 4;
     self->insert_spaces = TRUE;
@@ -124,6 +126,7 @@ RhSettings *rh_settings_clone(const RhSettings *self) {
     copy->font_size = self->font_size;
     copy->restore_session = self->restore_session;
     copy->show_hidden_files = self->show_hidden_files;
+    copy->show_startup_launcher = self->show_startup_launcher;
     copy->tab_width = self->tab_width;
     copy->insert_spaces = self->insert_spaces;
     copy->show_line_numbers = self->show_line_numbers;
@@ -229,6 +232,8 @@ gboolean rh_settings_load(RhSettings *self, const char *path, GError **error) {
     load_bool(kf, GROUP_GENERAL, "restore_session", &self->restore_session);
     load_bool(kf, GROUP_GENERAL, "show_hidden_files",
               &self->show_hidden_files);
+    load_bool(kf, GROUP_GENERAL, "show_startup_launcher",
+              &self->show_startup_launcher);
 
     load_int(kf, GROUP_EDITOR, "tab_width", 1, 16, &self->tab_width);
     load_bool(kf, GROUP_EDITOR, "insert_spaces", &self->insert_spaces);
@@ -291,6 +296,8 @@ gboolean rh_settings_save(const RhSettings *self, const char *path,
                            self->restore_session);
     g_key_file_set_boolean(kf, GROUP_GENERAL, "show_hidden_files",
                            self->show_hidden_files);
+    g_key_file_set_boolean(kf, GROUP_GENERAL, "show_startup_launcher",
+                           self->show_startup_launcher);
 
     g_key_file_set_integer(kf, GROUP_EDITOR, "tab_width", self->tab_width);
     g_key_file_set_boolean(kf, GROUP_EDITOR, "insert_spaces",
@@ -374,6 +381,12 @@ gboolean rh_settings_get_show_hidden_files(const RhSettings *self) {
 }
 void rh_settings_set_show_hidden_files(RhSettings *self, gboolean value) {
     self->show_hidden_files = value != FALSE;
+}
+gboolean rh_settings_get_show_startup_launcher(const RhSettings *self) {
+    return self->show_startup_launcher;
+}
+void rh_settings_set_show_startup_launcher(RhSettings *self, gboolean value) {
+    self->show_startup_launcher = value != FALSE;
 }
 
 /* ---- editor ----------------------------------------------------------- */

@@ -163,3 +163,9 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   preserving expanded branches; overlay-parented context popover.
 - 0.15.0 — core/pty + libvterm terminal panel in bottom notebook, scrollback,
   resize, restart/exit status, focus-aware accelerator suppression.
+- 0.16.0 — Eclipse-style workspace/project model: core/projects registry in
+  `.reichide/projects.ini`, project import copy helper, startup/switch workspace
+  launcher, New/Import Project wizards, sidebar active-project selector, active
+  project targeting for tree/LSP/Gradle/terminal/search/problems/agent,
+  portal-free file chooser replacing all GtkFileDialog uses, and
+  `show_startup_launcher` setting.
