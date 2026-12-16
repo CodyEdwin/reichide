@@ -139,3 +139,5 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
 - 0.4.0 — jdtls advanced language features: completion chooser/insertion,
   signature help, code actions, organize imports, document/workspace symbols,
   workspace edits to open editors and closed files, Java menu actions.
+- 0.5.0 — core/search pattern + workspace search/replace with tests;
+  in-editor Find & Replace popover and Go to Line; Makefile-driven version.

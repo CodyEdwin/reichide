@@ -103,4 +103,13 @@ gboolean rh_editor_replace_range(RhEditor *self, int start_char, int end_char,
 /* Show a dismissible popover near the cursor (hover/completion text). */
 void rh_editor_show_popup(RhEditor *self, const char *text);
 
+/* Select [start_char, end_char) (clamped; reversed bounds accepted) and
+ * scroll it into view. Returns FALSE for NULL/invalid editor. */
+gboolean rh_editor_select_range(RhEditor *self, int start_char, int end_char);
+/* Number of lines in the buffer (a trailing newline counts as a last empty
+ * line, matching line numbers in the gutter and rh_editor_get_cursor). */
+int rh_editor_get_line_count(const RhEditor *self);
+/* Newly allocated selected text (empty string when nothing is selected). */
+char *rh_editor_get_selection_text(const RhEditor *self);
+
 #endif /* REICHIDE_UI_EDITOR_H */

@@ -17,7 +17,11 @@
 /* Application identity shared by the UI, settings and packaging. */
 #define RH_APP_ID "org.reicharch.ReichIDE"
 #define RH_APP_NAME "ReichIDE"
-#define RH_VERSION "0.1.0"
+/* Single source of truth is VERSION in the Makefile, passed as -DRH_VERSION.
+ * The fallback only applies to ad-hoc compiles outside the build system. */
+#ifndef RH_VERSION
+#define RH_VERSION "0.0.0-unknown"
+#endif
 
 /* Return a newly allocated copy of @s with leading/trailing ASCII whitespace
  * removed. Returns NULL when @s is NULL. */

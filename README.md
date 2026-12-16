@@ -4,6 +4,8 @@ Native desktop Java IDE for ReichArch and Linux desktops: C/GTK 4 UI, a
 headless Java engine for Gradle Tooling API / compiler / language-server /
 OpenCode ACP integration, and zero heavyweight runtimes.
 
+- **Editing**: in-file Find & Replace (Ctrl+F / Ctrl+H) with regex and
+  case toggles, match count and Replace All; Go to Line (Ctrl+G).
 - **Editor**: tabs, line numbers, Java syntax highlighting plus jdtls
   semantic tokens, diagnostic squiggles, current-line and bracket highlight,
   auto-indent, undo/redo, atomic save, dirty tracking, workspace tree.

@@ -2,6 +2,25 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.5.0 — 2026-12-15
+
+- **Core search library** (`core/search`): reusable `RhTextPattern`
+  (literal/regex, case toggle, forward/backward/count/replace, `$1`/`${1}`/`\1`
+  backreferences, literal replacements kept verbatim, empty matches ignored) and
+  workspace search/replace walking the explorer tree (hidden/ignored dirs,
+  no symlink following, binary and oversized files skipped, bounded results,
+  UTF-8-safe previews, atomic file writes with changed-path reporting).
+- **In-editor Find & Replace**: Ctrl+F / Ctrl+H popover with search/replace
+  fields, previous/next, case `Aa` and regex `.*` toggles, live match count,
+  selection prefill, Enter navigation, Replace/Replace All (single undo step),
+  Escape/Ctrl+F/Ctrl+H handling inside entries, and focus return to the editor.
+- **Go to Line** (Ctrl+G): validated line dialog using new editor APIs
+  (`rh_editor_select_range`, line count, selection text).
+- **Version fix**: `RH_VERSION` is now defined from the Makefile VERSION
+  (previously `--version`/About still reported the hardcoded 0.1.0).
+- Tests: new `test_search` covers pattern matching/backrefs and workspace
+  search/replace sandboxing; full C + Java suite passes.
+
 ## 0.4.2 — 2026-12-15
 
 - Fix the ACP agent chat transcript being yanked back to the bottom on every

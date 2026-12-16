@@ -31,9 +31,9 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 
 | Package | Files | Responsibility |
 | --- | --- | --- |
-| `core` | util, settings, workspace, syntax, textpos | pure GLib modules; no GTK; unit-tested |
+| `core` | util, settings, workspace, syntax, textpos, search | pure GLib modules; no GTK; unit-tested |
 | `engine` | engine.c | spawn Java engine, line framing, pending response table, event dispatch |
-| `ui` | theme, editor, project_tree, settings_dialog, lsp_bridge, agent_panel, app | GTK4 widgets, controller, LSP/ACP glue |
+| `ui` | theme, editor, project_tree, settings_dialog, find_replace, lsp_bridge, agent_panel, app | GTK4 widgets, controller, find/LSP/ACP glue |
 
 All public C types are opaque structs (`Rh*`) with explicit ownership in
 headers. `ui/app.c` owns the window, tabs (`RhEditorTab`), settings, project

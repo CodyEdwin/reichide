@@ -126,3 +126,17 @@ handles UTF-16 positions and multi-edit ordering, and makes code actions that
 touch unopened files work. jdtls exposes organize imports through its delegate
 command (`java.edit.organizeImports`), not `java.action.organizeImports`
 (which is a client-command id and returns "No delegateCommandHandler").
+
+## ADR-010: Shared core search patterns and byte-offset matching (2026-12-15)
+
+**Decision:** All pattern matching (editor Find/Replace and workspace
+search/replace) uses `core/search`'s `RhTextPattern` over UTF-8 byte offsets.
+Literal queries are regex-escaped; literal replacements are inserted verbatim;
+regex replacements support `$1`/`${1}` (translated to GLib `\1`) and GLib
+backreferences. Matches are enumerated from offset 0 and empty matches are
+ignored so next/prev/count/replace share identical semantics and always
+advance. Workspace traversal reuses `rh_workspace_scan`, skips symlinks,
+binary and oversized files, and writes replacements atomically. The editor
+find popover converts between byte offsets and GtkTextBuffer character offsets
+and edits only through undoable editor APIs; Go to Line uses line-indexed LSP
+offset conversion.

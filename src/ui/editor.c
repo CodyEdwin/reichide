@@ -1149,3 +1149,45 @@ void rh_editor_show_popup(RhEditor *self, const char *text) {
     gtk_popover_set_pointing_to(GTK_POPOVER(self->popup), &rect);
     gtk_popover_popup(GTK_POPOVER(self->popup));
 }
+
+gboolean rh_editor_select_range(RhEditor *self, int start_char, int end_char) {
+    if (self == NULL || self->buffer == NULL) {
+        return FALSE;
+    }
+    int count = gtk_text_buffer_get_char_count(self->buffer);
+    int start = MAX(0, MIN(start_char, count));
+    int end = MAX(0, MIN(end_char, count));
+    if (end < start) {
+        int tmp = start;
+        start = end;
+        end = tmp;
+    }
+    GtkTextIter it_start;
+    GtkTextIter it_end;
+    gtk_text_buffer_get_iter_at_offset(self->buffer, &it_start, start);
+    gtk_text_buffer_get_iter_at_offset(self->buffer, &it_end, end);
+    gtk_text_buffer_select_range(self->buffer, &it_start, &it_end);
+    gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(self->text_view), &it_start,
+                                 0.15, FALSE, 0.0, 0.0);
+    return TRUE;
+}
+
+int rh_editor_get_line_count(const RhEditor *self) {
+    if (self == NULL || self->buffer == NULL) {
+        return 0;
+    }
+    return gtk_text_buffer_get_line_count(self->buffer);
+}
+
+char *rh_editor_get_selection_text(const RhEditor *self) {
+    if (self == NULL || self->buffer == NULL) {
+        return g_strdup("");
+    }
+    GtkTextIter start;
+    GtkTextIter end;
+    if (!gtk_text_buffer_get_selection_bounds(self->buffer, &start, &end)) {
+        return g_strdup("");
+    }
+    gtk_text_iter_order(&start, &end);
+    return gtk_text_buffer_get_text(self->buffer, &start, &end, FALSE);
+}

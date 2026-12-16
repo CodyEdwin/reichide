@@ -7,7 +7,7 @@
 #   engine/src/   Java engine packages (protocol, gradle, util)
 #   tests/        C unit/integration tests; engine/tests/ Java test suite
 #   packaging/    desktop entry and icon assets
-VERSION := 0.4.2
+VERSION := 0.5.0
 PREFIX ?= /usr/local
 DESTDIR ?=
 
@@ -15,7 +15,7 @@ PKGS := gtk4 json-glib-1.0 gio-unix-2.0
 CC ?= cc
 CFLAGS ?= -O2 -g
 WARNINGS := -Wall -Wextra -Wno-unused-parameter -Werror
-CPPFLAGS += -Iinclude $(shell pkg-config --cflags $(PKGS)) -D_GNU_SOURCE
+CPPFLAGS += -Iinclude $(shell pkg-config --cflags $(PKGS)) -D_GNU_SOURCE -DRH_VERSION=\"$(VERSION)\"
 LDLIBS += $(shell pkg-config --libs $(PKGS))
 
 BUILD := build
@@ -36,12 +36,12 @@ ENGINE_CLASSES := $(BUILD)/engine-classes
 ENGINE_JAR := $(BUILD)/reichide-engine.jar
 ENGINE_JAVA_SRCS := $(shell find engine/src/main/java -name '*.java')
 ENGINE_TEST_SRCS := $(shell find engine/tests -name '*.java')
-CORE_SRCS := src/core/util.c src/core/settings.c src/core/workspace.c src/core/syntax.c src/core/textpos.c
+CORE_SRCS := src/core/util.c src/core/settings.c src/core/workspace.c src/core/syntax.c src/core/textpos.c src/core/search.c
 APP_SRCS := $(CORE_SRCS) src/engine/engine.c \
             src/ui/theme.c src/ui/editor.c src/ui/project_tree.c \
-            src/ui/settings_dialog.c src/ui/lsp_bridge.c src/ui/agent_panel.c src/ui/app.c src/main.c
+            src/ui/settings_dialog.c src/ui/lsp_bridge.c src/ui/agent_panel.c src/ui/find_replace.c src/ui/app.c src/main.c
 APP_OBJS := $(patsubst src/%.c,$(BUILD)/obj/%.o,$(APP_SRCS))
-CORE_TEST_NAMES := util settings workspace syntax textpos
+CORE_TEST_NAMES := util settings workspace syntax textpos search
 CORE_TEST_BINS := $(addprefix $(BUILD)/test_,$(CORE_TEST_NAMES))
 TEST_BINS := $(CORE_TEST_BINS) $(BUILD)/test_engine_client
 

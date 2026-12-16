@@ -185,8 +185,12 @@ void rh_theme_apply_css(const RhSettings *settings) {
         ".rh-dialog-list row { padding: 2px 4px; border-radius: 4px; }\n"
         ".rh-dialog-list row:selected { background-color: %s; color: #ffffff; }\n"
         ".rh-dialog-title { font-weight: 600; color: %s; }\n"
-        ".rh-dialog-detail { color: %s; font-size: 11px; }\n",
-        c->editor_bg, c->fg, c->accent, c->fg, c->dim);
+        ".rh-dialog-detail { color: %s; font-size: 11px; }\n"
+        ".rh-find-button { padding: 2px 6px; font-size: 11px; min-height: 0; }\n"
+        ".rh-find-status { font-size: 11px; color: %s; }\n"
+        "popover.rh-find-popover { background-color: %s; border: 1px solid %s; }\n",
+        c->editor_bg, c->fg, c->accent, c->fg, c->dim, c->dim, c->panel_bg,
+        c->border);
     char *combined = g_strconcat(css, "\n", agent_css, "\n", dialog_css, NULL);
     g_free(css);
     g_free(agent_css);

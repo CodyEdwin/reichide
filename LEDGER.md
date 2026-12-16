@@ -68,3 +68,15 @@ Append-only narrative of decisions, incidents and verified results.
   Verified with a fake streaming ACP agent emitting 80 lines: wheel up during
   streaming stayed at rows 1–19 after all 80 arrived; idle wheel up/down scrolls
   normally. `make test` passes 19 C + 19 Java tests.
+
+- **2026-12-15 — 0.5.0 Find & Replace, Go to Line, core search.** Added
+  `core/search` (RhTextPattern literal/regex with $1/${1}/\1 expansion,
+  forward/prev/count/replace, workspace search/replace respecting ignored dirs,
+  symlinks, binary/size caps, atomic writes and changed-path stats) and
+  `test_search` (5 tests). Added editor select-range/line-count/selection-text
+  APIs and `ui/find_replace` popover (Ctrl+F/Ctrl+H, toggles, live count,
+  Replace/Replace All, Escape/Ctrl+H/Ctrl+F handling) wired to Edit menu and
+  Go to Line dialog (Ctrl+G). Fixed RH_VERSION to come from Makefile VERSION
+  (reports 0.5.0). Live-verified on Wayland: Ctrl+F popover count/selection,
+  Ctrl+H reveal, Replace All changed both matches with single edit, Go to Line
+  moved to line 8. `make test` passes (24 C + 19 Java tests).

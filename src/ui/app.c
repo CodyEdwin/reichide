@@ -26,6 +26,7 @@
 #include "reichide/engine/engine.h"
 #include "reichide/ui/agent_panel.h"
 #include "reichide/ui/editor.h"
+#include "reichide/ui/find_replace.h"
 #include "reichide/ui/lsp_bridge.h"
 #include "reichide/ui/project_tree.h"
 #include "reichide/ui/settings_dialog.h"
@@ -1456,6 +1457,155 @@ static void action_java_restart(GSimpleAction *action, GVariant *parameter,
 
 
 
+/* ---- Editor find/replace and go-to-line ------------------------------- */
+
+typedef struct {
+    RhApp *app;
+    RhEditor *editor;
+    GtkWidget *window;
+    GtkWidget *entry;
+    GtkWidget *error_label;
+} GotoLineDialog;
+
+static void on_goto_line_destroy(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    g_free(user_data);
+}
+
+static void goto_line_dialog_close(GotoLineDialog *ctx) {
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+}
+
+static void on_goto_line_submit(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    GotoLineDialog *ctx = user_data;
+    char *text = g_strstrip(g_strdup(gtk_editable_get_text(
+        GTK_EDITABLE(ctx->entry))));
+    char *end = NULL;
+    long line = 0;
+    gboolean valid = FALSE;
+    if (text[0] != '\0') {
+        line = strtol(text, &end, 10);
+        valid = end != NULL && *end == '\0';
+    }
+    int line_count = rh_editor_get_line_count(ctx->editor);
+    if (!valid || line < 1 || line > line_count) {
+        char *message = g_strdup_printf("Enter a line between 1 and %d",
+                                        line_count);
+        gtk_label_set_text(GTK_LABEL(ctx->error_label), message);
+        g_free(message);
+        g_free(text);
+        return;
+    }
+    g_free(text);
+    int offset = rh_editor_offset_from_lsp(ctx->editor, (int)line - 1, 0);
+    if (offset >= 0) {
+        rh_editor_set_cursor_offset(ctx->editor, offset);
+    }
+    rh_editor_focus(ctx->editor);
+    goto_line_dialog_close(ctx);
+}
+
+static void on_goto_line_cancel(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    GotoLineDialog *ctx = user_data;
+    rh_editor_focus(ctx->editor);
+    goto_line_dialog_close(ctx);
+}
+
+static gboolean on_goto_line_key(GtkEventControllerKey *controller,
+                                 guint keyval, guint keycode,
+                                 GdkModifierType state, gpointer user_data) {
+    (void)controller;
+    (void)keycode;
+    (void)state;
+    if (keyval == GDK_KEY_Escape) {
+        on_goto_line_cancel(NULL, user_data);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void action_goto_line(GSimpleAction *action, GVariant *parameter,
+                             gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor == NULL) {
+        return;
+    }
+    GotoLineDialog *ctx = g_new0(GotoLineDialog, 1);
+    ctx->app = self;
+    ctx->editor = editor;
+    ctx->window = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(ctx->window), "Go to Line");
+    gtk_window_set_transient_for(GTK_WINDOW(ctx->window), self->window);
+    gtk_window_set_modal(GTK_WINDOW(ctx->window), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(ctx->window), 340, 150);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_top(box, 16);
+    gtk_widget_set_margin_bottom(box, 16);
+    gtk_widget_set_margin_start(box, 16);
+    gtk_widget_set_margin_end(box, 16);
+    char *prompt = g_strdup_printf("Line number (1 – %d):",
+                                   rh_editor_get_line_count(editor));
+    gtk_box_append(GTK_BOX(box), gtk_label_new(prompt));
+    g_free(prompt);
+    ctx->entry = gtk_entry_new();
+    gtk_entry_set_input_purpose(GTK_ENTRY(ctx->entry), GTK_INPUT_PURPOSE_DIGITS);
+    gtk_widget_set_hexpand(ctx->entry, TRUE);
+    gtk_box_append(GTK_BOX(box), ctx->entry);
+    ctx->error_label = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(ctx->error_label), 0.0f);
+    gtk_widget_add_css_class(ctx->error_label, "rh-agent-error");
+    gtk_box_append(GTK_BOX(box), ctx->error_label);
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_goto_line_cancel), ctx);
+    GtkWidget *go = gtk_button_new_with_label("Go");
+    gtk_widget_add_css_class(go, "suggested-action");
+    g_signal_connect(go, "clicked", G_CALLBACK(on_goto_line_submit), ctx);
+    g_signal_connect(ctx->entry, "activate", G_CALLBACK(on_goto_line_submit),
+                     ctx);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), go);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(ctx->window), box);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_goto_line_key), ctx);
+    gtk_widget_add_controller(ctx->window, keys);
+    g_signal_connect(ctx->window, "destroy", G_CALLBACK(on_goto_line_destroy),
+                     ctx);
+    gtk_window_present(GTK_WINDOW(ctx->window));
+    gtk_widget_grab_focus(ctx->entry);
+}
+
+static void action_find(GSimpleAction *action, GVariant *parameter,
+                        gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_find_replace_present(editor, FALSE);
+    }
+}
+
+static void action_replace(GSimpleAction *action, GVariant *parameter,
+                           gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_find_replace_present(editor, TRUE);
+    }
+}
+
 /* ---- Java language feature dialogs (completion/symbols/code actions) -- */
 
 static void filter_chooser_rows(GtkWidget *list, const char *query) {
@@ -2750,6 +2900,14 @@ static const char *const MENU_XML =
     "        <item><attribute name='label'>Redo</attribute>"
     "          <attribute name='action'>app.redo</attribute></item>"
     "      </section>"
+    "      <section>"
+    "        <item><attribute name='label'>Find…</attribute>"
+    "          <attribute name='action'>app.find</attribute></item>"
+    "        <item><attribute name='label'>Find and Replace…</attribute>"
+    "          <attribute name='action'>app.replace</attribute></item>"
+    "        <item><attribute name='label'>Go to Line…</attribute>"
+    "          <attribute name='action'>app.goto-line</attribute></item>"
+    "      </section>"
     "    </submenu>"
     "    <submenu>"
     "      <attribute name='label'>View</attribute>"
@@ -3034,6 +3192,9 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "close-tab", .activate = action_close_tab},
         {.name = "undo", .activate = action_undo},
         {.name = "redo", .activate = action_redo},
+        {.name = "find", .activate = action_find},
+        {.name = "replace", .activate = action_replace},
+        {.name = "goto-line", .activate = action_goto_line},
         {.name = "toggle-sidebar", .activate = NULL,
          .state = "true", .change_state = on_toggle_sidebar_change},
         {.name = "toggle-output", .activate = NULL,
@@ -3070,6 +3231,9 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {"app.close-tab", "<Control>w"},
         {"app.undo", "<Control>z"},
         {"app.redo", "<Control><Shift>z"},
+        {"app.find", "<Control>f"},
+        {"app.replace", "<Control>h"},
+        {"app.goto-line", "<Control>g"},
         {"app.settings", "<Control>comma"},
         {"app.gradle-sync", "<Control><Alt>s"},
         {"app.java-hover", "F1"},
