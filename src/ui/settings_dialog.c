@@ -14,11 +14,35 @@
 #include <string.h>
 
 typedef struct {
+    char *home;
+    char *version;
+    char *source;
+} GradleChoice;
+
+typedef struct {
+    char *home;
+    char *version;
+    int major;
+    gboolean has_compiler;
+    gboolean temurin;
+    gboolean recommended;
+} JdkChoice;
+
+struct _RhSettingsDialog {
     GtkWindow *window;
     RhSettings *draft;
     RhSettingsAppliedFunc on_applied;
     gpointer user_data;
+    RhSettingsDialogClosedFunc on_closed;
+    gpointer closed_data;
     GtkLabel *error_label;
+
+    GPtrArray *gradle_choices; /* GradleChoice* */
+    GPtrArray *jdk_choices;    /* JdkChoice* */
+    GtkDropDown *gradle_dropdown;
+    GtkDropDown *jdk_dropdown;
+    GtkLabel *discovery_status;
+    gboolean syncing_choices;
 
     GtkEntry *font_family;
     GtkSpinButton *font_size;
@@ -45,7 +69,31 @@ typedef struct {
     GtkEntry *agent_mode;
 
     GtkEntry *jdtls_path;
-} RhSettingsDialog;
+};
+
+static void gradle_choice_free(gpointer data) {
+    GradleChoice *choice = data;
+    if (choice == NULL) {
+        return;
+    }
+    g_free(choice->home);
+    g_free(choice->version);
+    g_free(choice->source);
+    g_free(choice);
+}
+
+static void jdk_choice_free(gpointer data) {
+    JdkChoice *choice = data;
+    if (choice == NULL) {
+        return;
+    }
+    g_free(choice->home);
+    g_free(choice->version);
+    g_free(choice);
+}
+
+static void rebuild_gradle_dropdown(RhSettingsDialog *self);
+static void rebuild_jdk_dropdown(RhSettingsDialog *self);
 
 /* ---- small widget builders ------------------------------------------- */
 
@@ -206,22 +254,196 @@ static GtkWidget *build_editor_page(RhSettingsDialog *self) {
     return box;
 }
 
+static void rebuild_gradle_dropdown(RhSettingsDialog *self) {
+    if (self->gradle_dropdown == NULL) {
+        return;
+    }
+    self->syncing_choices = TRUE;
+    const char *current = gtk_editable_get_text(GTK_EDITABLE(self->gradle_home));
+    GtkStringList *model = gtk_string_list_new(NULL);
+    gtk_string_list_append(model, "Auto-detect (newest installed)");
+    guint selected = 0;
+    for (guint i = 0; i < self->gradle_choices->len; i++) {
+        GradleChoice *choice = g_ptr_array_index(self->gradle_choices, i);
+        char *label = g_strdup_printf(
+            "Gradle %s [%s]",
+            choice->version != NULL && choice->version[0] != '\0'
+                ? choice->version : "?",
+            choice->source != NULL && choice->source[0] != '\0'
+                ? choice->source : "detected");
+        gtk_string_list_append(model, label);
+        g_free(label);
+        if (current[0] != '\0' && g_strcmp0(current, choice->home) == 0) {
+            selected = i + 1;
+        }
+    }
+    if (current[0] != '\0' && selected == 0) {
+        gtk_string_list_append(model, "Custom path (edit below)");
+        selected = self->gradle_choices->len + 1;
+    }
+    gtk_drop_down_set_model(self->gradle_dropdown, G_LIST_MODEL(model));
+    if (selected < g_list_model_get_n_items(G_LIST_MODEL(model))) {
+        gtk_drop_down_set_selected(self->gradle_dropdown, selected);
+    }
+    g_object_unref(model);
+    self->syncing_choices = FALSE;
+}
+
+static void rebuild_jdk_dropdown(RhSettingsDialog *self) {
+    if (self->jdk_dropdown == NULL) {
+        return;
+    }
+    self->syncing_choices = TRUE;
+    const char *current = gtk_editable_get_text(GTK_EDITABLE(self->java_home));
+    GtkStringList *model = gtk_string_list_new(NULL);
+    gtk_string_list_append(model, "Auto (engine runtime)");
+    guint selected = 0;
+    for (guint i = 0; i < self->jdk_choices->len; i++) {
+        JdkChoice *choice = g_ptr_array_index(self->jdk_choices, i);
+        char version_buf[32];
+        const char *version = choice->version;
+        if (version == NULL || version[0] == '\0') {
+            g_snprintf(version_buf, sizeof(version_buf), "%d", choice->major);
+            version = version_buf;
+        }
+        char *label = g_strdup_printf(
+            "%s %s (%s)%s",
+            choice->temurin ? "Temurin" : "Java",
+            version,
+            choice->has_compiler ? "JDK" : "JRE",
+            choice->recommended ? " \xC2\xB7 recommended" : "");
+        gtk_string_list_append(model, label);
+        g_free(label);
+        if (current[0] != '\0' && g_strcmp0(current, choice->home) == 0) {
+            selected = i + 1;
+        }
+    }
+    if (current[0] != '\0' && selected == 0) {
+        gtk_string_list_append(model, "Custom path (edit below)");
+        selected = self->jdk_choices->len + 1;
+    }
+    gtk_drop_down_set_model(self->jdk_dropdown, G_LIST_MODEL(model));
+    if (selected < g_list_model_get_n_items(G_LIST_MODEL(model))) {
+        gtk_drop_down_set_selected(self->jdk_dropdown, selected);
+    }
+    g_object_unref(model);
+    self->syncing_choices = FALSE;
+}
+
+static void on_gradle_dropdown_selected(GObject *object, GParamSpec *pspec,
+                                        gpointer user_data) {
+    (void)object;
+    (void)pspec;
+    RhSettingsDialog *self = user_data;
+    if (self->syncing_choices || self->gradle_dropdown == NULL) {
+        return;
+    }
+    guint selected = gtk_drop_down_get_selected(self->gradle_dropdown);
+    if (selected == GTK_INVALID_LIST_POSITION) {
+        return;
+    }
+    const char *value = "";
+    if (selected >= 1 && selected <= self->gradle_choices->len) {
+        GradleChoice *choice =
+            g_ptr_array_index(self->gradle_choices, selected - 1);
+        value = choice->home != NULL ? choice->home : "";
+    } else if (selected > self->gradle_choices->len) {
+        return; /* custom path entry: leave typed text untouched */
+    }
+    self->syncing_choices = TRUE;
+    gtk_editable_set_text(GTK_EDITABLE(self->gradle_home), value);
+    self->syncing_choices = FALSE;
+}
+
+static void on_jdk_dropdown_selected(GObject *object, GParamSpec *pspec,
+                                     gpointer user_data) {
+    (void)object;
+    (void)pspec;
+    RhSettingsDialog *self = user_data;
+    if (self->syncing_choices || self->jdk_dropdown == NULL) {
+        return;
+    }
+    guint selected = gtk_drop_down_get_selected(self->jdk_dropdown);
+    if (selected == GTK_INVALID_LIST_POSITION) {
+        return;
+    }
+    const char *value = "";
+    if (selected >= 1 && selected <= self->jdk_choices->len) {
+        JdkChoice *choice = g_ptr_array_index(self->jdk_choices, selected - 1);
+        value = choice->home != NULL ? choice->home : "";
+    } else if (selected > self->jdk_choices->len) {
+        return; /* custom path entry: leave typed text untouched */
+    }
+    self->syncing_choices = TRUE;
+    gtk_editable_set_text(GTK_EDITABLE(self->java_home), value);
+    self->syncing_choices = FALSE;
+}
+
+static void on_gradle_entry_changed(GtkEditable *editable, gpointer user_data) {
+    (void)editable;
+    RhSettingsDialog *self = user_data;
+    if (!self->syncing_choices) {
+        rebuild_gradle_dropdown(self);
+    }
+}
+
+static void on_jdk_entry_changed(GtkEditable *editable, gpointer user_data) {
+    (void)editable;
+    RhSettingsDialog *self = user_data;
+    if (!self->syncing_choices) {
+        rebuild_jdk_dropdown(self);
+    }
+}
+
 static GtkWidget *build_gradle_page(RhSettingsDialog *self) {
     GtkWidget *box = page_box();
     GtkWidget *grid = wrap_grid(box);
     int row = 0;
+
+    self->gradle_dropdown = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
+    gtk_widget_set_hexpand(GTK_WIDGET(self->gradle_dropdown), TRUE);
+    gtk_widget_set_tooltip_text(
+        GTK_WIDGET(self->gradle_dropdown),
+        "Pick a detected Gradle installation; fills Gradle home below");
+    g_signal_connect(self->gradle_dropdown, "notify::selected",
+                     G_CALLBACK(on_gradle_dropdown_selected), self);
+    grid_add(GTK_GRID(grid), row++, "Detected Gradle",
+             GTK_WIDGET(self->gradle_dropdown));
     GtkWidget *gradle_row = make_path_row(
         rh_settings_get_gradle_home(self->draft), &self->gradle_home);
-    grid_add(GTK_GRID(grid), row++, "Gradle home",
-             gradle_row);
-    add_note(box, "Leave Gradle home empty to auto-detect the newest "
-                  "installation from $GRADLE_HOME, PATH or "
-                  "~/.gradle/wrapper/dists.");
+    grid_add(GTK_GRID(grid), row++, "Gradle home", gradle_row);
+    g_signal_connect(self->gradle_home, "changed",
+                     G_CALLBACK(on_gradle_entry_changed), self);
+    add_note(box, "Select a detected installation or keep Auto-detect. "
+                  "Gradle home can still be typed or browsed; empty uses "
+                  "$GRADLE_HOME, PATH or ~/.gradle/wrapper/dists.");
+
+    self->jdk_dropdown = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
+    gtk_widget_set_hexpand(GTK_WIDGET(self->jdk_dropdown), TRUE);
+    gtk_widget_set_tooltip_text(
+        GTK_WIDGET(self->jdk_dropdown),
+        "Pick a detected JDK/JRE; fills Java home below");
+    g_signal_connect(self->jdk_dropdown, "notify::selected",
+                     G_CALLBACK(on_jdk_dropdown_selected), self);
+    grid_add(GTK_GRID(grid), row++, "Detected JDK",
+             GTK_WIDGET(self->jdk_dropdown));
     GtkWidget *java_row = make_path_row(
         rh_settings_get_java_home(self->draft), &self->java_home);
     grid_add(GTK_GRID(grid), row++, "Java home (Gradle JVM)", java_row);
-    add_note(box, "Java home selects the JDK Gradle runs on. Empty uses the "
-                  "engine's Java runtime.");
+    g_signal_connect(self->java_home, "changed",
+                     G_CALLBACK(on_jdk_entry_changed), self);
+    add_note(box, "Java home selects the JDK Gradle runs on. Choose a "
+                  "detected runtime or keep Auto to use the engine's Java "
+                  "runtime; custom paths can still be typed or browsed.");
+
+    self->discovery_status = GTK_LABEL(gtk_label_new(
+        "Detecting installed Gradle distributions and JDKs\xE2\x80\xA6"));
+    gtk_label_set_xalign(self->discovery_status, 0.0f);
+    gtk_label_set_wrap(self->discovery_status, TRUE);
+    gtk_widget_add_css_class(GTK_WIDGET(self->discovery_status),
+                             "dim-label");
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(self->discovery_status));
+
     self->gradle_offline = GTK_CHECK_BUTTON(make_check(
         "Run Gradle offline (--offline)",
         rh_settings_get_gradle_offline(self->draft)));
@@ -231,6 +453,9 @@ static GtkWidget *build_gradle_page(RhSettingsDialog *self) {
     grid_add(GTK_GRID(grid), row++, "Gradle JVM args", GTK_WIDGET(self->jvm_args));
     add_note(box, "JVM arguments are split like shell arguments (quotes "
                   "supported) but never executed through a shell.");
+
+    rebuild_gradle_dropdown(self);
+    rebuild_jdk_dropdown(self);
     return box;
 }
 
@@ -361,20 +586,40 @@ static void on_cancel_clicked(GtkButton *button, gpointer user_data) {
 static void on_window_destroy(GtkWidget *widget, gpointer user_data) {
     (void)widget;
     RhSettingsDialog *self = user_data;
+    self->window = NULL;
+    self->gradle_dropdown = NULL;
+    self->jdk_dropdown = NULL;
+    self->discovery_status = NULL;
+    if (self->on_closed != NULL) {
+        RhSettingsDialogClosedFunc callback = self->on_closed;
+        self->on_closed = NULL;
+        callback(self->closed_data);
+    }
+    if (self->gradle_choices != NULL) {
+        g_ptr_array_unref(self->gradle_choices);
+    }
+    if (self->jdk_choices != NULL) {
+        g_ptr_array_unref(self->jdk_choices);
+    }
     rh_settings_free(self->draft);
     g_free(self);
 }
 
 /* ---- public API ------------------------------------------------------- */
 
-void rh_settings_dialog_present(GtkWindow *parent, const RhSettings *current,
-                                RhSettingsAppliedFunc on_applied,
-                                gpointer user_data) {
+RhSettingsDialog *rh_settings_dialog_present(
+    GtkWindow *parent, const RhSettings *current,
+    RhSettingsAppliedFunc on_applied, gpointer user_data,
+    RhSettingsDialogClosedFunc on_closed, gpointer closed_data) {
     RhSettingsDialog *self = g_new0(RhSettingsDialog, 1);
     self->draft = current != NULL ? rh_settings_clone(current)
                                   : rh_settings_new();
     self->on_applied = on_applied;
     self->user_data = user_data;
+    self->on_closed = on_closed;
+    self->closed_data = closed_data;
+    self->gradle_choices = g_ptr_array_new_with_free_func(gradle_choice_free);
+    self->jdk_choices = g_ptr_array_new_with_free_func(jdk_choice_free);
 
     self->window = GTK_WINDOW(gtk_window_new());
     gtk_window_set_title(self->window, "ReichIDE Settings");
@@ -434,4 +679,56 @@ void rh_settings_dialog_present(GtkWindow *parent, const RhSettings *current,
     g_signal_connect(self->window, "destroy", G_CALLBACK(on_window_destroy),
                      self);
     gtk_window_present(self->window);
+    return self;
+}
+
+void rh_settings_dialog_set_gradle_choices(RhSettingsDialog *dialog,
+                                           const RhSettingsGradleChoice *choices,
+                                           guint count) {
+    if (dialog == NULL || dialog->window == NULL ||
+        (choices == NULL && count > 0)) {
+        return;
+    }
+    g_ptr_array_set_size(dialog->gradle_choices, 0);
+    for (guint i = 0; i < count; i++) {
+        GradleChoice *choice = g_new0(GradleChoice, 1);
+        choice->home = g_strdup(choices[i].home != NULL ? choices[i].home : "");
+        choice->version = g_strdup(
+            choices[i].version != NULL ? choices[i].version : "");
+        choice->source = g_strdup(
+            choices[i].source != NULL ? choices[i].source : "");
+        g_ptr_array_add(dialog->gradle_choices, choice);
+    }
+    rebuild_gradle_dropdown(dialog);
+}
+
+void rh_settings_dialog_set_jdk_choices(RhSettingsDialog *dialog,
+                                        const RhSettingsJdkChoice *choices,
+                                        guint count) {
+    if (dialog == NULL || dialog->window == NULL ||
+        (choices == NULL && count > 0)) {
+        return;
+    }
+    g_ptr_array_set_size(dialog->jdk_choices, 0);
+    for (guint i = 0; i < count; i++) {
+        JdkChoice *choice = g_new0(JdkChoice, 1);
+        choice->home = g_strdup(choices[i].home != NULL ? choices[i].home : "");
+        choice->version = g_strdup(
+            choices[i].version != NULL ? choices[i].version : "");
+        choice->major = choices[i].major;
+        choice->has_compiler = choices[i].has_compiler;
+        choice->temurin = choices[i].temurin;
+        choice->recommended = choices[i].recommended;
+        g_ptr_array_add(dialog->jdk_choices, choice);
+    }
+    rebuild_jdk_dropdown(dialog);
+}
+
+void rh_settings_dialog_set_discovery_status(RhSettingsDialog *dialog,
+                                             const char *text) {
+    if (dialog == NULL || dialog->window == NULL ||
+        dialog->discovery_status == NULL) {
+        return;
+    }
+    gtk_label_set_text(dialog->discovery_status, text != NULL ? text : "");
 }

@@ -2,6 +2,27 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.10.0 — 2026-12-15
+
+- **JDK discovery RPC** (`jdk.discover`, new `jdk.JdkService`): returns all
+  detected JDKs/JREs with home, major, version, compiler flag and Temurin flag,
+  plus `recommended_compiler` and `language_server_runtime` defaults; pure
+  `summarize()` helper covered by a new Java engine test.
+- **Gradle/JDK selectors in Settings**: the Gradle page now has asynchronously
+  populated “Detected Gradle” and “Detected JDK” dropdowns fed by
+  `gradle.discover`/`jdk.discover`. Selecting an entry fills the existing
+  Gradle home / Java home path fields; Auto entries clear them; custom
+  typed/browsed paths are preserved as a “Custom path” item. Dropdown changes
+  and entry edits stay in sync, labels stay compact (no window growth on long
+  wrapper paths), and the status line reports detected counts or discovery
+  failures. Settings callbacks are generation-guarded so closing/reopening the
+  dialog cannot apply stale discovery results.
+- Verified live under Wayland: detected 2 Gradle installations and 4 JDK
+  runtimes; choosing Gradle 9.7.1 and Temurin 21 filled the path fields;
+  Apply persisted both values, reopening restored the selections, and
+  switching both back to Auto cleared them in `settings.ini`.
+  `make test` passes 32 C + 20 Java tests; smoke clean; version 0.10.0.
+
 ## 0.9.0 — 2026-12-15
 
 - **Gradle task chooser**: successful `gradle.sync` responses are parsed

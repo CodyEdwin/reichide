@@ -14,6 +14,7 @@ import org.reicharch.ide.engine.agent.AcpService;
 import org.reicharch.ide.engine.agent.OpencodeDiscovery;
 import org.reicharch.ide.engine.gradle.GradleDiscovery;
 import org.reicharch.ide.engine.gradle.GradleService;
+import org.reicharch.ide.engine.jdk.JdkService;
 import org.reicharch.ide.engine.lsp.JdtlsDiscovery;
 import org.reicharch.ide.engine.lsp.LspService;
 import org.reicharch.ide.engine.protocol.Dispatcher;
@@ -63,6 +64,7 @@ public final class EngineMain {
         Dispatcher dispatcher = new Dispatcher(sink, System.err);
         GradleDiscovery discovery = GradleDiscovery.fromEnvironment();
         GradleService gradle = new GradleService(discovery, sink);
+        JdkService jdk = new JdkService();
         LspService lsp = new LspService(JdtlsDiscovery.fromEnvironment(), sink);
         AcpService agent = new AcpService(OpencodeDiscovery.fromEnvironment(), sink);
         Runtime.getRuntime().addShutdownHook(new Thread(
@@ -81,6 +83,7 @@ public final class EngineMain {
         dispatcher.register("gradle.sync", gradle::sync);
         dispatcher.register("gradle.run", gradle::run);
         dispatcher.register("gradle.cancel", gradle::cancel);
+        dispatcher.register("jdk.discover", jdk::discover);
         dispatcher.register("lsp.discover", lsp::discover);
         dispatcher.register("lsp.start", lsp::start);
         dispatcher.register("lsp.stop", lsp::stop);

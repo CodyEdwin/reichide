@@ -37,9 +37,9 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 
 All public C types are opaque structs (`Rh*`) with explicit ownership in
 headers. `ui/app.c` owns the window, tabs (`RhEditorTab`), settings, project
-tree, cached Gradle task list (`RhGradleTask`, populated from `gradle.sync`)
-and engine; tabs own their `RhEditor`; `RhProjectTree` takes ownership of the
-scanned `RhNode` tree.
+tree, cached Gradle task list (`RhGradleTask`, populated from `gradle.sync`),
+settings-dialog handle and discovery results, and engine; tabs own their
+`RhEditor`; `RhProjectTree` takes ownership of the scanned `RhNode` tree.
 
 ## Java packages
 
@@ -49,7 +49,7 @@ scanned `RhNode` tree.
 | `util` | Gson configuration/defensive accessors, Argv tokenizer, LineOutputStream |
 | `gradle` | GradleDiscovery (pure), GradleInstallation, GradleService facade, BackendLoader, GradleBackend |
 | `gradle.tooling` | Tooling API implementation (sync/run/cancel, streaming output) |
-| `jdk` | JdkDiscovery: full JDK vs JRE classification, Temurin preference, compiler/newest runtime selection |
+| `jdk` | JdkDiscovery, JdkService (`jdk.discover` RPC): full JDK vs JRE classification, Temurin preference, compiler/newest runtime selection and serialization |
 | `lsp` | jdtls discovery, Content-Length framing, LspConnection JSON-RPC, LspService lifecycle/document sync/generic request |
 | `agent` | OpencodeDiscovery, AcpFraming, AcpConnection (async responders), AcpService (sessions/prompt/cancel/config/permissions/fs sandbox) |
 

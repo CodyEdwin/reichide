@@ -28,7 +28,9 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   status-bar indicator; fallback regex highlighting when jdtls is absent.
 - **Settings**: all preferences persisted atomically in
   `~/.config/reichide/settings.ini` (General, Editor, Gradle, Agent,
-  Language Server pages).
+  Language Server pages). The Gradle page asynchronously detects installed
+  Gradle distributions and JDK/JRE runtimes into compact selectors (with
+  recommended JDK marker) while still allowing custom typed/browsed paths.
 - **Engine**: newline-delimited JSON-RPC over stdio; Gradle installation
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader
@@ -45,9 +47,8 @@ OpenCode ACP integration, and zero heavyweight runtimes.
 - **JDKs**: always Eclipse Temurin — JDK 21 (`/opt/temurin/jdk-21`) for the
   engine, Gradle and projects, JDK 25 (`/opt/temurin/jdk-25`) as the jdtls
   runtime.
-- **Roadmap**: Gradle version/JVM selection UI, run configurations,
-  terminal, debugger; see `INTENT.md`, `VERSIONING.md`,
-  `docs/ARCHITECTURE.md`.
+- **Roadmap**: run configurations, terminal, debugger, further editor
+  polish; see `INTENT.md`, `VERSIONING.md`, `docs/ARCHITECTURE.md`.
 
 ## Build, test, run
 

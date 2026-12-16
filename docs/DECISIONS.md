@@ -196,3 +196,20 @@ cache is empty, Run Task starts a sync and shows the chooser on success. Each
 sync request records the workspace it was issued for; the response callback
 drops results whose recorded workspace no longer matches the active
 workspace so switching folders mid-sync cannot populate the wrong task list.
+
+## ADR-015: Asynchronously discovered Gradle/JDK choices in Settings (2026-12-15)
+
+**Decision:** JDK discovery is exposed through a new `jdk.discover` RPC
+(`JdkService`) that wraps `JdkDiscovery.discoverDefault()` and reports the
+engine's `recommended_compiler` and `language_server_runtime` selections.
+The settings dialog returns an opaque handle from
+`rh_settings_dialog_present` and exposes copy-in `set_gradle_choices` /
+`set_jdk_choices` / `set_discovery_status` calls; the app requests
+`gradle.discover` (auto list) and `jdk.discover` when the dialog opens and
+guards responses with the dialog pointer plus a generation counter, so a
+closed or reopened dialog never receives stale results. Dropdown selections
+write into the existing path entries (Auto clears them); entry edits rebuild
+the model with a “Custom path” item when needed; dropdown labels omit long
+home paths to avoid expanding the dialog while the path remains visible in
+the entry and is used for RPC params. Engines remain the single source of
+truth for discovery; C never parses filesystem installation metadata itself.

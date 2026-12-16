@@ -132,3 +132,17 @@ Append-only narrative of decisions, incidents and verified results.
   tasks + Custom task, fuzzy `hello` selected `:hello`, Enter ran Gradle and
   Output finished successfully. `make test` passes 32 C + 19 Java tests;
   smoke clean; version 0.9.0.
+
+- **2026-12-15 — 0.10.0 Settings Gradle/JDK selectors.** Added
+  `jdk.JdkService` + `jdk.discover` RPC (JSON JDK list, recommended compiler
+  and language-server runtime) with Java `jdk service` test; extended
+  settings_dialog with detected Gradle/JDK dropdowns, custom-path model sync,
+  discovery status line, closed callback + handler lifetime. Wired app
+  discovery requests (`gradle.discover`/`jdk.discover`) with generation guard
+  and sequential response handling after `ensure_engine`. Live-verified under
+  Wayland: Settings detected 2 Gradle installations and 4 JDK runtimes;
+  selecting Gradle 9.7.1 and Temurin 21 filled paths; Apply persisted,
+  reopen restored selections, Auto cleared `settings.ini`. Fixed live window
+  expansion by shortening dropdown labels to version/source/vendor instead of
+  full paths. `make test` passes 32 C + 20 Java tests; smoke clean; version
+  0.10.0.

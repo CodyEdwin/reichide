@@ -101,6 +101,17 @@ struct _RhApp {
     char *pending_agent_text;
     gboolean pending_agent_attach;
 
+    RhSettingsDialog *settings_dialog;
+    gboolean settings_gradle_done;
+    gboolean settings_gradle_ok;
+    guint settings_gradle_count;
+    gboolean settings_jdk_done;
+    gboolean settings_jdk_ok;
+    guint settings_jdk_count;
+    char *settings_gradle_error;
+    char *settings_jdk_error;
+    guint settings_discovery_generation;
+
     GPtrArray *tabs; /* RhEditorTab* */
     GPtrArray *gradle_tasks; /* RhGradleTask* discovered by last sync */
     char *sync_workspace;    /* workspace of in-flight sync request */
@@ -1306,9 +1317,278 @@ static void on_settings_applied(const RhSettings *applied,
     append_output(self, "==> Settings applied");
 }
 
+typedef struct {
+    RhApp *app;
+    guint generation;
+} DiscoveryCtx;
+
+static void settings_discovery_reset(RhApp *self) {
+    self->settings_gradle_done = FALSE;
+    self->settings_gradle_ok = FALSE;
+    self->settings_gradle_count = 0;
+    self->settings_jdk_done = FALSE;
+    self->settings_jdk_ok = FALSE;
+    self->settings_jdk_count = 0;
+    g_clear_pointer(&self->settings_gradle_error, g_free);
+    g_clear_pointer(&self->settings_jdk_error, g_free);
+}
+
+static void update_settings_discovery_status(RhApp *self) {
+    if (self->settings_dialog == NULL) {
+        return;
+    }
+    if (self->settings_gradle_done && self->settings_jdk_done) {
+        if (self->settings_gradle_ok && self->settings_jdk_ok) {
+            char text[192];
+            g_snprintf(text, sizeof(text),
+                       "Detected %u Gradle installation%s and %u JDK runtime%s; "
+                       "choose a detected entry or enter a custom path.",
+                       self->settings_gradle_count,
+                       self->settings_gradle_count == 1 ? "" : "s",
+                       self->settings_jdk_count,
+                       self->settings_jdk_count == 1 ? "" : "s");
+            rh_settings_dialog_set_discovery_status(self->settings_dialog, text);
+        } else {
+            GString *message = g_string_new("Discovery: ");
+            if (!self->settings_gradle_ok) {
+                g_string_append_printf(message, "Gradle failed: %s",
+                    self->settings_gradle_error != NULL
+                        ? self->settings_gradle_error : "unknown error");
+            }
+            if (!self->settings_jdk_ok) {
+                if (message->len > strlen("Discovery: ")) {
+                    g_string_append(message, "; ");
+                }
+                g_string_append_printf(message, "JDK failed: %s",
+                    self->settings_jdk_error != NULL
+                        ? self->settings_jdk_error : "unknown error");
+            }
+            g_string_append(message, ". Enter or browse paths manually.");
+            rh_settings_dialog_set_discovery_status(self->settings_dialog,
+                                                    message->str);
+            g_string_free(message, TRUE);
+        }
+        return;
+    }
+    const char *partial = self->settings_gradle_done
+        ? self->settings_gradle_error
+        : self->settings_jdk_error;
+    if (self->settings_gradle_done && !self->settings_gradle_ok) {
+        char *text = g_strdup_printf("Gradle discovery failed: %s",
+                                     partial != NULL ? partial : "unknown error");
+        rh_settings_dialog_set_discovery_status(self->settings_dialog, text);
+        g_free(text);
+    } else if (self->settings_jdk_done && !self->settings_jdk_ok) {
+        char *text = g_strdup_printf("JDK discovery failed: %s",
+                                     partial != NULL ? partial : "unknown error");
+        rh_settings_dialog_set_discovery_status(self->settings_dialog, text);
+        g_free(text);
+    }
+}
+
+static void on_gradle_discovered(RhEngine *engine, gboolean ok,
+                                 JsonNode *result, const char *error_message,
+                                 gpointer user_data) {
+    (void)engine;
+    DiscoveryCtx *ctx = user_data;
+    RhApp *self = ctx->app;
+    gboolean live = self->settings_dialog != NULL &&
+                    ctx->generation == self->settings_discovery_generation;
+    g_free(ctx);
+    if (!live) {
+        return;
+    }
+    self->settings_gradle_done = TRUE;
+    self->settings_gradle_ok = FALSE;
+    if (!ok) {
+        self->settings_gradle_error = g_strdup(
+            error_message != NULL ? error_message : "engine error");
+        update_settings_discovery_status(self);
+        return;
+    }
+    if (result == NULL || !JSON_NODE_HOLDS_OBJECT(result)) {
+        self->settings_gradle_error = g_strdup("malformed result");
+        update_settings_discovery_status(self);
+        return;
+    }
+    JsonObject *obj = json_node_get_object(result);
+    GArray *choices = g_array_new(FALSE, FALSE, sizeof(RhSettingsGradleChoice));
+    if (json_object_has_member(obj, "installations")) {
+        JsonNode *array_node = json_object_get_member(obj, "installations");
+        if (JSON_NODE_HOLDS_ARRAY(array_node)) {
+            JsonArray *array = json_node_get_array(array_node);
+            guint length = json_array_get_length(array);
+            for (guint i = 0; i < length; i++) {
+                JsonNode *item = json_array_get_element(array, i);
+                if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) {
+                    continue;
+                }
+                JsonObject *entry = json_node_get_object(item);
+                const char *home = json_object_get_string_member_with_default(
+                    entry, "home", "");
+                if (home[0] == '\0') {
+                    continue;
+                }
+                RhSettingsGradleChoice choice = {
+                    .home = home,
+                    .version = json_object_get_string_member_with_default(
+                        entry, "version", ""),
+                    .source = json_object_get_string_member_with_default(
+                        entry, "source", ""),
+                };
+                g_array_append_val(choices, choice);
+            }
+        }
+    }
+    guint count = choices->len;
+    rh_settings_dialog_set_gradle_choices(
+        self->settings_dialog,
+        count > 0 ? (const RhSettingsGradleChoice *)choices->data : NULL,
+        count);
+    g_array_free(choices, TRUE);
+    self->settings_gradle_ok = TRUE;
+    self->settings_gradle_count = count;
+    update_settings_discovery_status(self);
+}
+
+static void on_jdk_discovered(RhEngine *engine, gboolean ok, JsonNode *result,
+                              const char *error_message, gpointer user_data) {
+    (void)engine;
+    DiscoveryCtx *ctx = user_data;
+    RhApp *self = ctx->app;
+    gboolean live = self->settings_dialog != NULL &&
+                    ctx->generation == self->settings_discovery_generation;
+    g_free(ctx);
+    if (!live) {
+        return;
+    }
+    self->settings_jdk_done = TRUE;
+    self->settings_jdk_ok = FALSE;
+    if (!ok) {
+        self->settings_jdk_error = g_strdup(
+            error_message != NULL ? error_message : "engine error");
+        update_settings_discovery_status(self);
+        return;
+    }
+    if (result == NULL || !JSON_NODE_HOLDS_OBJECT(result)) {
+        self->settings_jdk_error = g_strdup("malformed result");
+        update_settings_discovery_status(self);
+        return;
+    }
+    JsonObject *obj = json_node_get_object(result);
+    const char *recommended =
+        json_object_has_member(obj, "recommended_compiler")
+            ? json_object_get_string_member_with_default(
+                  obj, "recommended_compiler", "")
+            : "";
+    GArray *choices = g_array_new(FALSE, FALSE, sizeof(RhSettingsJdkChoice));
+    if (json_object_has_member(obj, "jdks")) {
+        JsonNode *array_node = json_object_get_member(obj, "jdks");
+        if (JSON_NODE_HOLDS_ARRAY(array_node)) {
+            JsonArray *array = json_node_get_array(array_node);
+            guint length = json_array_get_length(array);
+            for (guint i = 0; i < length; i++) {
+                JsonNode *item = json_array_get_element(array, i);
+                if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) {
+                    continue;
+                }
+                JsonObject *entry = json_node_get_object(item);
+                const char *home = json_object_get_string_member_with_default(
+                    entry, "home", "");
+                if (home[0] == '\0') {
+                    continue;
+                }
+                RhSettingsJdkChoice choice = {
+                    .home = home,
+                    .version = json_object_get_string_member_with_default(
+                        entry, "version", ""),
+                    .major = (int)json_object_get_int_member_with_default(
+                        entry, "major", 0),
+                    .has_compiler = json_object_get_boolean_member_with_default(
+                        entry, "has_compiler", FALSE),
+                    .temurin = json_object_get_boolean_member_with_default(
+                        entry, "temurin", FALSE),
+                    .recommended = g_strcmp0(home, recommended) == 0,
+                };
+                g_array_append_val(choices, choice);
+            }
+        }
+    }
+    guint count = choices->len;
+    rh_settings_dialog_set_jdk_choices(
+        self->settings_dialog,
+        count > 0 ? (const RhSettingsJdkChoice *)choices->data : NULL,
+        count);
+    g_array_free(choices, TRUE);
+    self->settings_jdk_ok = TRUE;
+    self->settings_jdk_count = count;
+    update_settings_discovery_status(self);
+}
+
+static void on_settings_dialog_closed(gpointer user_data) {
+    RhApp *self = user_data;
+    self->settings_dialog = NULL;
+    self->settings_discovery_generation++;
+    settings_discovery_reset(self);
+}
+
+static void request_settings_discovery(RhApp *self) {
+    guint generation = ++self->settings_discovery_generation;
+    if (!ensure_engine(self)) {
+        rh_settings_dialog_set_discovery_status(
+            self->settings_dialog,
+            "Engine unavailable; enter or browse Gradle/JDK paths manually.");
+        return;
+    }
+    JsonObject *gradle_params = json_object_new();
+    json_object_set_string_member(gradle_params, "gradle_home", "");
+    JsonNode *gradle_node = json_node_alloc();
+    json_node_init_object(gradle_node, gradle_params);
+    json_object_unref(gradle_params);
+    DiscoveryCtx *gradle_ctx = g_new0(DiscoveryCtx, 1);
+    gradle_ctx->app = self;
+    gradle_ctx->generation = generation;
+    GError *error = NULL;
+    if (rh_engine_call(self->engine, "gradle.discover", gradle_node,
+                       on_gradle_discovered, gradle_ctx, &error) == 0) {
+        g_free(gradle_ctx);
+        self->settings_gradle_done = TRUE;
+        self->settings_gradle_error = g_strdup(
+            error != NULL ? error->message : "engine call failed");
+    }
+    g_clear_error(&error);
+    json_node_free(gradle_node);
+
+    JsonObject *jdk_params = json_object_new();
+    JsonNode *jdk_node = json_node_alloc();
+    json_node_init_object(jdk_node, jdk_params);
+    json_object_unref(jdk_params);
+    DiscoveryCtx *jdk_ctx = g_new0(DiscoveryCtx, 1);
+    jdk_ctx->app = self;
+    jdk_ctx->generation = generation;
+    if (rh_engine_call(self->engine, "jdk.discover", jdk_node,
+                       on_jdk_discovered, jdk_ctx, &error) == 0) {
+        g_free(jdk_ctx);
+        self->settings_jdk_done = TRUE;
+        self->settings_jdk_error = g_strdup(
+            error != NULL ? error->message : "engine call failed");
+    }
+    g_clear_error(&error);
+    json_node_free(jdk_node);
+    update_settings_discovery_status(self);
+}
+
 static void show_settings(RhApp *self) {
-    rh_settings_dialog_present(self->window, self->settings,
-                               on_settings_applied, self);
+    if (self->settings_dialog != NULL) {
+        return;
+    }
+    settings_discovery_reset(self);
+    self->settings_dialog = rh_settings_dialog_present(
+        self->window, self->settings, on_settings_applied, self,
+        on_settings_dialog_closed, self);
+    if (self->settings_dialog != NULL) {
+        request_settings_discovery(self);
+    }
 }
 
 /* Close hook to save window state; never cancels closing. */
@@ -3947,6 +4227,8 @@ void rh_app_free(RhApp *self) {
         rh_project_tree_free(self->project_tree);
     }
     rh_settings_free(self->settings);
+    g_clear_pointer(&self->settings_gradle_error, g_free);
+    g_clear_pointer(&self->settings_jdk_error, g_free);
     g_free(self->workspace);
     if (self->gradle_tasks != NULL) {
         g_ptr_array_unref(self->gradle_tasks);

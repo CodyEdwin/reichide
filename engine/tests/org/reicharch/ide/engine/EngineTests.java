@@ -24,6 +24,7 @@ import org.reicharch.ide.engine.gradle.GradleInstallation;
 import org.reicharch.ide.engine.gradle.GradleService;
 import org.reicharch.ide.engine.jdk.JdkDiscovery;
 import org.reicharch.ide.engine.jdk.JdkInfo;
+import org.reicharch.ide.engine.jdk.JdkService;
 import org.reicharch.ide.engine.lsp.JdtlsDiscovery;
 import org.reicharch.ide.engine.lsp.JdtlsInstallation;
 import org.reicharch.ide.engine.lsp.LspConnection;
@@ -1003,6 +1004,26 @@ public final class EngineTests {
         } finally {
             cleanup(jvm);
         }
+    }
+
+    private static void testJdkService() {
+        JdkInfo sys21 = jdk("/usr/lib/jvm/java-21", 21, true, false);
+        JdkInfo tem21 = jdk("/opt/temurin/jdk-21", 21, true, true);
+        JdkInfo tem25 = jdk("/opt/temurin/jdk-25", 25, true, true);
+        JsonObject result = JdkService.summarize(List.of(sys21, tem21, tem25));
+        check(result.has("jdks"), "jdks array present");
+        checkEq(result.getAsJsonArray("jdks").size(), 3, "three jdks serialized");
+        JsonObject first = result.getAsJsonArray("jdks").get(0).getAsJsonObject();
+        check(first.get("has_compiler").getAsBoolean(), "json has_compiler");
+        check(first.has("temurin"), "json temurin field");
+        checkEq(result.get("recommended_compiler").getAsString(),
+                "/opt/temurin/jdk-21", "recommended compiler prefers Temurin 21");
+        checkEq(result.get("language_server_runtime").getAsString(),
+                "/opt/temurin/jdk-25", "language server runtime is newest");
+        JsonObject empty = JdkService.summarize(List.of());
+        checkEq(empty.getAsJsonArray("jdks").size(), 0, "empty jdk list");
+        check(!empty.has("recommended_compiler"), "no compiler recommendation when empty");
+        check(!empty.has("language_server_runtime"), "no runtime recommendation when empty");
     }
 
     // ------------------------------------------------------------------
@@ -2281,6 +2302,7 @@ public final class EngineTests {
         test("lsp connection", EngineTests::testLspConnection);
         test("jdtls discovery", EngineTests::testJdtlsDiscovery);
         test("jdk discovery", EngineTests::testJdkDiscovery);
+        test("jdk service", EngineTests::testJdkService);
         test("lsp service basics", EngineTests::testLspServiceBasics);
         test("lsp service with jdtls", EngineTests::testLspServiceWithJdtls);
         test("acp framing", EngineTests::testAcpFraming);

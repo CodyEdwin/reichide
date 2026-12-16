@@ -149,3 +149,5 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   Open (Ctrl+P) and action Command Palette (Ctrl+Shift+P).
 - 0.9.0 — cached multi-project Gradle task chooser with auto-sync on first
   Run Task, custom task entry, stale-sync workspace guard.
+- 0.10.0 — jdk.discover RPC + async detected Gradle/JDK selectors in Settings
+  with recommended-JDK marker, custom path sync, generation-guarded callbacks.
