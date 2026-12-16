@@ -10,6 +10,8 @@ package org.reicharch.ide.engine;
 
 import com.google.gson.JsonObject;
 
+import org.reicharch.ide.engine.agent.AcpService;
+import org.reicharch.ide.engine.agent.OpencodeDiscovery;
 import org.reicharch.ide.engine.gradle.GradleDiscovery;
 import org.reicharch.ide.engine.gradle.GradleService;
 import org.reicharch.ide.engine.lsp.JdtlsDiscovery;
@@ -29,12 +31,13 @@ public final class EngineMain {
     }
 
     /**
-     * Close jdtls gracefully, but arm a daemon watchdog that force-kills the
-     * child if graceful shutdown is blocked (e.g. start() is still waiting on
-     * jdtls initialize while holding the lifecycle lock). Without this, a UI
-     * quit during startup would leave an orphan jdtls process.
+     * Close jdtls and the ACP agent gracefully, but arm a daemon watchdog
+     * that force-kills children if graceful shutdown is blocked (for example
+     * start() still waiting on initialize while holding a lifecycle lock).
+     * Without this, quitting the UI during startup would orphan child
+     * processes.
      */
-    private static void closeLspWithWatchdog(LspService lsp) {
+    private static void closeChildrenWithWatchdog(LspService lsp, AcpService agent) {
         Thread watchdog = new Thread(() -> {
             try {
                 Thread.sleep(800);
@@ -43,10 +46,15 @@ public final class EngineMain {
                 return;
             }
             lsp.abort();
-        }, "reichide-lsp-watchdog");
+            agent.abort();
+        }, "reichide-child-watchdog");
         watchdog.setDaemon(true);
         watchdog.start();
-        lsp.close();
+        try {
+            agent.close();
+        } finally {
+            lsp.close();
+        }
         watchdog.interrupt();
     }
 
@@ -56,8 +64,10 @@ public final class EngineMain {
         GradleDiscovery discovery = GradleDiscovery.fromEnvironment();
         GradleService gradle = new GradleService(discovery, sink);
         LspService lsp = new LspService(JdtlsDiscovery.fromEnvironment(), sink);
+        AcpService agent = new AcpService(OpencodeDiscovery.fromEnvironment(), sink);
         Runtime.getRuntime().addShutdownHook(new Thread(
-                () -> closeLspWithWatchdog(lsp), "reichide-lsp-shutdown"));
+                () -> closeChildrenWithWatchdog(lsp, agent),
+                "reichide-children-shutdown"));
 
         dispatcher.register("ping", params -> {
             JsonObject result = new JsonObject();
@@ -79,6 +89,14 @@ public final class EngineMain {
         dispatcher.register("lsp.didSave", lsp::didSave);
         dispatcher.register("lsp.didClose", lsp::didClose);
         dispatcher.register("lsp.request", lsp::request);
+        dispatcher.register("agent.discover", agent::discover);
+        dispatcher.register("agent.start", agent::start);
+        dispatcher.register("agent.stop", agent::stop);
+        dispatcher.register("agent.newSession", agent::newSession);
+        dispatcher.register("agent.prompt", agent::prompt);
+        dispatcher.register("agent.cancel", agent::cancel);
+        dispatcher.register("agent.setConfig", agent::setConfig);
+        dispatcher.register("agent.permissionRespond", agent::permissionRespond);
 
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
@@ -87,7 +105,7 @@ public final class EngineMain {
                 dispatcher.handleLine(line);
             }
         } finally {
-            closeLspWithWatchdog(lsp);
+            closeChildrenWithWatchdog(lsp, agent);
             dispatcher.close();
         }
     }

@@ -19,12 +19,16 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader
   from the selected Gradle installation, so the engine starts without Gradle.
+- **OpenCode agent (ACP)**: integrated right-hand chat panel talking to
+  `opencode acp` through the engine's ACP client — lazy start, streaming
+  messages/thoughts, tool-call and plan cards, permission prompts, model /
+  effort / mode selectors, token usage, attach active file, New Chat, Stop.
 - **JDKs**: always Eclipse Temurin — JDK 21 (`/opt/temurin/jdk-21`) for the
   engine, Gradle and projects, JDK 25 (`/opt/temurin/jdk-25`) as the jdtls
   runtime.
 - **Roadmap**: Gradle version/JVM selection UI, code actions/symbols,
-  OpenCode ACP agent panel, terminal, debugger; see `INTENT.md`,
-  `VERSIONING.md`, `docs/ARCHITECTURE.md`.
+  terminal, debugger; see `INTENT.md`, `VERSIONING.md`,
+  `docs/ARCHITECTURE.md`.
 
 ## Build, test, run
 
@@ -39,8 +43,9 @@ make install         # install to /usr/local + desktop entry/icon (may need sudo
 Requirements: GTK 4, json-glib, gio-unix, GLib (dev packages), Eclipse
 Temurin JDK 21 and 25 (`packaging/install-temurin.sh`, installed under
 `/opt/temurin`), jdtls (`packaging/install-jdtls.sh`, auto-discovered from
-`/opt/jdtls` or Settings) and an installed Gradle distribution (for the
-Tooling API compile-time jar; runtime uses the Gradle selected in Settings).
+`/opt/jdtls` or Settings), `opencode` on `PATH` or configured in Settings,
+and an installed Gradle distribution (for the Tooling API compile-time jar;
+runtime uses the Gradle selected in Settings).
 
 ## Repository standards
 

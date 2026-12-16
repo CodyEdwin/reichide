@@ -10,8 +10,15 @@ package org.reicharch.ide.engine;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 
+import org.reicharch.ide.engine.agent.AcpConnection;
+import org.reicharch.ide.engine.agent.AcpException;
+import org.reicharch.ide.engine.agent.AcpFraming;
+import org.reicharch.ide.engine.agent.AcpService;
+import org.reicharch.ide.engine.agent.OpencodeDiscovery;
+import org.reicharch.ide.engine.agent.OpencodeInstallation;
 import org.reicharch.ide.engine.gradle.GradleDiscovery;
 import org.reicharch.ide.engine.gradle.GradleInstallation;
 import org.reicharch.ide.engine.gradle.GradleService;
@@ -36,6 +43,7 @@ import org.reicharch.ide.engine.util.LineOutputStream;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -49,6 +57,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -193,6 +202,10 @@ public final class EngineTests {
             threw = true;
         }
         check(threw, "stringList rejects non-strings");
+        JsonObject nullHolder = Json.object();
+        nullHolder.add("result", JsonNull.INSTANCE);
+        check(Json.compact(nullHolder).contains("\"result\":null"),
+                "compact serializes explicit JSON null members");
     }
 
     private static void testArgv() {
@@ -1286,7 +1299,974 @@ public final class EngineTests {
         }
     }
 
-    public static void main(String[] args) {
+    // ------------------------------------------------------------------
+    // ACP framing / connection / service tests
+
+    private static void testAcpFraming() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        String line = "{\"jsonrpc\":\"2.0\",\"text\":\"héllo\"}";
+        AcpFraming.writeLine(out, line);
+        checkEq(out.toByteArray()[out.size() - 1], (byte) '\n', "LF terminator");
+        ByteArrayInputStream in = new ByteArrayInputStream(out.toByteArray());
+        checkEq(AcpFraming.readLine(in), line, "UTF-8 line roundtrip");
+        check(AcpFraming.readLine(in) == null, "clean EOF returns null");
+
+        ByteArrayInputStream crlf = new ByteArrayInputStream(
+                "one\r\ntwo\n\nthree".getBytes(StandardCharsets.UTF_8));
+        checkEq(AcpFraming.readLine(crlf), "one", "CRLF stripped");
+        checkEq(AcpFraming.readLine(crlf), "two", "LF stripped");
+        checkEq(AcpFraming.readLine(crlf), "", "empty line preserved");
+        checkEq(AcpFraming.readLine(crlf), "three", "unterminated last line");
+        check(AcpFraming.readLine(crlf) == null, "EOF after last line");
+    }
+
+    private static JsonObject readAcpFrame(InputStream in) throws IOException {
+        while (true) {
+            String line = AcpFraming.readLine(in);
+            if (line == null) {
+                return null;
+            }
+            if (line.trim().isEmpty()) {
+                continue;
+            }
+            return Json.parse(line).getAsJsonObject();
+        }
+    }
+
+    private static void writeAcpFrame(OutputStream out, JsonObject message)
+            throws IOException {
+        AcpFraming.writeLine(out, Json.compact(message));
+    }
+
+    private static void testAcpConnection() throws Exception {
+        PipedOutputStream clientOut = new PipedOutputStream();
+        PipedInputStream serverIn = new PipedInputStream(clientOut, 65536);
+        PipedOutputStream serverOut = new PipedOutputStream();
+        PipedInputStream clientIn = new PipedInputStream(serverOut, 65536);
+
+        CountDownLatch permissionRequested = new CountDownLatch(1);
+        AtomicReference<AcpConnection.Responder> permissionResponder =
+                new AtomicReference<>();
+        BlockingQueue<String> notifications = new LinkedBlockingQueue<>();
+        CopyOnWriteArrayList<String> logs = new CopyOnWriteArrayList<>();
+        AtomicInteger closeCount = new AtomicInteger();
+        AcpConnection conn = new AcpConnection(clientIn, clientOut,
+                (method, id, params, responder) -> {
+                    if ("session/request_permission".equals(method)) {
+                        permissionResponder.set(responder);
+                        permissionRequested.countDown();
+                        return;
+                    }
+                    if ("ping".equals(method)) {
+                        JsonObject res = Json.object();
+                        res.addProperty("pong", true);
+                        responder.result(res);
+                        return;
+                    }
+                    responder.error(AcpException.METHOD_NOT_FOUND,
+                            "unsupported " + method);
+                },
+                (method, params) -> notifications.add(method),
+                logs::add, closeCount::incrementAndGet);
+        conn.start();
+
+        AtomicReference<Throwable> serverFailure = new AtomicReference<>();
+        Thread server = new Thread(() -> {
+            try {
+                JsonObject m = readAcpFrame(serverIn);
+                check(m != null && "initialize".equals(m.get("method").getAsString()),
+                        "agent got initialize");
+                JsonObject initResult = Json.object();
+                initResult.addProperty("protocolVersion", 1);
+                JsonObject resp = Json.object();
+                resp.addProperty("jsonrpc", "2.0");
+                resp.add("id", m.get("id"));
+                resp.add("result", initResult);
+                writeAcpFrame(serverOut, resp);
+
+                m = readAcpFrame(serverIn);
+                check(m != null && "startChecks".equals(m.get("method").getAsString())
+                        && !m.has("id"), "agent got startChecks notification");
+
+                JsonObject ping = Json.object();
+                ping.addProperty("jsonrpc", "2.0");
+                ping.addProperty("id", 42);
+                ping.addProperty("method", "ping");
+                ping.add("params", Json.object());
+                writeAcpFrame(serverOut, ping);
+                JsonObject r = readAcpFrame(serverIn);
+                check(r != null && r.get("id").getAsLong() == 42L
+                        && r.getAsJsonObject("result").get("pong").getAsBoolean(),
+                        "ping answered by client");
+
+                JsonObject unknown = Json.object();
+                unknown.addProperty("jsonrpc", "2.0");
+                unknown.addProperty("id", 43);
+                unknown.addProperty("method", "nope");
+                unknown.add("params", Json.object());
+                writeAcpFrame(serverOut, unknown);
+                r = readAcpFrame(serverIn);
+                check(r != null && r.get("id").getAsLong() == 43L && r.has("error")
+                        && r.getAsJsonObject("error").get("code").getAsInt()
+                                == AcpException.METHOD_NOT_FOUND,
+                        "unknown server request rejected");
+
+                JsonObject checksDone = Json.object();
+                checksDone.addProperty("jsonrpc", "2.0");
+                checksDone.addProperty("method", "test/checksDone");
+                checksDone.add("params", Json.object());
+                writeAcpFrame(serverOut, checksDone);
+
+                m = readAcpFrame(serverIn);
+                check(m != null && "session/prompt".equals(m.get("method").getAsString()),
+                        "agent got prompt request");
+                JsonElement promptId = m.get("id");
+                JsonObject perm = Json.object();
+                perm.addProperty("jsonrpc", "2.0");
+                perm.addProperty("id", "perm-1");
+                perm.addProperty("method", "session/request_permission");
+                perm.add("params", Json.object());
+                writeAcpFrame(serverOut, perm);
+                JsonObject update = Json.object();
+                update.addProperty("jsonrpc", "2.0");
+                update.addProperty("method", "session/update");
+                JsonObject up = Json.object();
+                up.addProperty("sessionId", "s1");
+                JsonObject upd = Json.object();
+                upd.addProperty("sessionUpdate", "agent_message_chunk");
+                up.add("update", upd);
+                update.add("params", up);
+                writeAcpFrame(serverOut, update);
+
+                // The client reader must keep delivering notifications while
+                // the permission responder is outstanding.
+                r = readAcpFrame(serverIn);
+                check(r != null && "perm-1".equals(r.get("id").getAsString())
+                        && r.has("result")
+                        && "selected".equals(Json.stringOr(
+                                r.getAsJsonObject("result")
+                                        .getAsJsonObject("outcome"),
+                                "outcome", ""))
+                        && "allow".equals(Json.stringOr(
+                                r.getAsJsonObject("result")
+                                        .getAsJsonObject("outcome"),
+                                "optionId", "")),
+                        "async permission response received");
+                JsonObject promptResult = Json.object();
+                promptResult.addProperty("stopReason", "end_turn");
+                JsonObject presp = Json.object();
+                presp.addProperty("jsonrpc", "2.0");
+                presp.add("id", promptId);
+                presp.add("result", promptResult);
+                writeAcpFrame(serverOut, presp);
+
+                m = readAcpFrame(serverIn);
+                check(m != null && "fail".equals(m.get("method").getAsString()),
+                        "agent got fail request");
+                JsonObject err = Json.object();
+                err.addProperty("code", AcpException.INVALID_PARAMS);
+                err.addProperty("message", "bad params");
+                JsonObject eresp = Json.object();
+                eresp.addProperty("jsonrpc", "2.0");
+                eresp.add("id", m.get("id"));
+                eresp.add("error", err);
+                writeAcpFrame(serverOut, eresp);
+
+                m = readAcpFrame(serverIn);
+                check(m != null && "slow".equals(m.get("method").getAsString()),
+                        "agent got slow request");
+                while (readAcpFrame(serverIn) != null) {
+                    // drain until EOF
+                }
+            } catch (Throwable t) {
+                serverFailure.set(t);
+            }
+        }, "fake-acp-agent");
+        server.setDaemon(true);
+        server.start();
+        try {
+            JsonObject initParams = Json.object();
+            initParams.addProperty("protocolVersion", 1);
+            JsonElement initRes = conn.request("initialize", initParams)
+                    .get(3, TimeUnit.SECONDS);
+            checkEq(initRes.getAsJsonObject().get("protocolVersion").getAsInt(), 1,
+                    "initialize result");
+
+            conn.notify("startChecks", Json.object());
+            boolean checksDone = false;
+            String note;
+            while (!checksDone && (note = notifications.poll(3, TimeUnit.SECONDS)) != null) {
+                checksDone = "test/checksDone".equals(note);
+            }
+            check(checksDone, "client answered server requests");
+
+            CompletableFuture<JsonElement> promptFuture =
+                    conn.request("session/prompt", Json.object());
+            check(permissionRequested.await(3, TimeUnit.SECONDS),
+                    "permission handler invoked");
+            checkEq(notifications.poll(3, TimeUnit.SECONDS), "session/update",
+                    "notifications continue while permission pending");
+            check(!promptFuture.isDone(), "prompt future waits for agent response");
+            JsonObject outcome = Json.object();
+            outcome.addProperty("outcome", "selected");
+            outcome.addProperty("optionId", "allow");
+            JsonObject permResult = Json.object();
+            permResult.add("outcome", outcome);
+            permissionResponder.get().result(permResult);
+            JsonElement promptRes = promptFuture.get(3, TimeUnit.SECONDS);
+            checkEq(promptRes.getAsJsonObject().get("stopReason").getAsString(),
+                    "end_turn", "prompt completed after async permission");
+
+            boolean errorPropagated = false;
+            try {
+                conn.request("fail", Json.object()).get(3, TimeUnit.SECONDS);
+            } catch (ExecutionException e) {
+                errorPropagated = e.getCause() instanceof AcpException acp
+                        && acp.code() == AcpException.INVALID_PARAMS;
+            }
+            check(errorPropagated, "agent error response propagated");
+
+            boolean timedOut = false;
+            try {
+                conn.requestBlocking("slow", Json.object(), 80);
+            } catch (AcpException e) {
+                timedOut = e.code() == AcpException.REQUEST_FAILED;
+            }
+            check(timedOut, "ACP timeout maps to REQUEST_FAILED");
+
+            conn.close();
+            conn.close();
+            check(conn.isClosed(), "connection closed");
+            checkEq(closeCount.get(), 1, "close handler runs once");
+            boolean cancelled = false;
+            try {
+                conn.request("x", Json.object()).get(2, TimeUnit.SECONDS);
+            } catch (ExecutionException e) {
+                cancelled = e.getCause() instanceof AcpException acp
+                        && acp.code() == AcpException.REQUEST_CANCELLED;
+            }
+            check(cancelled, "request after close fails cancelled");
+            boolean notifyRejected = false;
+            try {
+                conn.notify("x", Json.object());
+            } catch (AcpException e) {
+                notifyRejected = e.code() == AcpException.REQUEST_CANCELLED;
+            }
+            check(notifyRejected, "notify after close throws");
+            check(!logs.contains(null), "logs received strings");
+        } finally {
+            conn.close();
+            serverIn.close();
+            clientOut.close();
+            clientIn.close();
+            serverOut.close();
+            server.join(2000);
+        }
+        if (serverFailure.get() != null) {
+            throw new AssertionError("fake ACP agent failed: " + serverFailure.get(),
+                    serverFailure.get());
+        }
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
+    }
+
+    private static Path createFakeOpencode(Path dir) throws Exception {
+        String javaExe = Paths.get(System.getProperty("java.home"), "bin", "java")
+                .toString();
+        // The fake process runs with cwd=workspace, so relative classpath
+        // entries from the parent JVM must be made absolute.
+        StringBuilder absCp = new StringBuilder();
+        for (String entry : System.getProperty("java.class.path", "")
+                .split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+            if (entry.isEmpty()) {
+                continue;
+            }
+            if (absCp.length() > 0) {
+                absCp.append(File.pathSeparator);
+            }
+            absCp.append(Paths.get(entry).toAbsolutePath().normalize());
+        }
+        String cp = absCp.toString();
+        String script = "#!/bin/sh\n"
+                + "if [ \"$1\" = \"--version\" ]; then echo 'opencode 9.9.9'; exit 0; fi\n"
+                + "if [ \"$1\" = \"acp\" ]; then exec "
+                + shellQuote(javaExe) + " -cp " + shellQuote(cp)
+                + " org.reicharch.ide.engine.EngineTests --fake-acp; fi\n"
+                + "exit 1\n";
+        Path file = dir.resolve("opencode");
+        Files.writeString(file, script, StandardCharsets.UTF_8);
+        if (!file.toFile().setExecutable(true)) {
+            throw new AssertionError("cannot mark fake opencode executable");
+        }
+        return file;
+    }
+
+    private static JsonObject chunk(String kind, String text) {
+        JsonObject update = Json.object();
+        update.addProperty("sessionUpdate", kind);
+        JsonObject content = Json.object();
+        content.addProperty("type", "text");
+        content.addProperty("text", text);
+        update.add("content", content);
+        return update;
+    }
+
+    private static void fakeUpdate(String sessionId, JsonObject update)
+            throws IOException {
+        JsonObject note = Json.object();
+        note.addProperty("jsonrpc", "2.0");
+        note.addProperty("method", "session/update");
+        JsonObject params = Json.object();
+        params.addProperty("sessionId", sessionId);
+        params.add("update", update);
+        note.add("params", params);
+        writeAcpFrame(System.out, note);
+    }
+
+    private static JsonArray fakeConfigOptions(String model, String mode) {
+        JsonArray options = new JsonArray();
+        JsonObject modelOpt = Json.object();
+        modelOpt.addProperty("id", "model");
+        modelOpt.addProperty("name", "Model");
+        modelOpt.addProperty("category", "model");
+        modelOpt.addProperty("type", "select");
+        modelOpt.addProperty("currentValue", model);
+        JsonArray modelValues = new JsonArray();
+        for (String value : new String[]{"fake/model", "fake/default"}) {
+            JsonObject opt = Json.object();
+            opt.addProperty("value", value);
+            opt.addProperty("name", value);
+            modelValues.add(opt);
+        }
+        modelOpt.add("options", modelValues);
+        options.add(modelOpt);
+        JsonObject modeOpt = Json.object();
+        modeOpt.addProperty("id", "mode");
+        modeOpt.addProperty("name", "Mode");
+        modeOpt.addProperty("category", "mode");
+        modeOpt.addProperty("type", "select");
+        modeOpt.addProperty("currentValue", mode);
+        JsonArray modeValues = new JsonArray();
+        for (String value : new String[]{"build", "plan"}) {
+            JsonObject opt = Json.object();
+            opt.addProperty("value", value);
+            opt.addProperty("name", value);
+            modeValues.add(opt);
+        }
+        modeOpt.add("options", modeValues);
+        options.add(modeOpt);
+        return options;
+    }
+
+    private static void fakeRespond(JsonElement id, JsonElement result)
+            throws IOException {
+        JsonObject msg = Json.object();
+        msg.addProperty("jsonrpc", "2.0");
+        msg.add("id", id);
+        msg.add("result", result == null ? JsonNull.INSTANCE : result);
+        writeAcpFrame(System.out, msg);
+    }
+
+    private static void fakeRespondError(JsonElement id, int code, String message)
+            throws IOException {
+        JsonObject error = Json.object();
+        error.addProperty("code", code);
+        error.addProperty("message", message);
+        JsonObject msg = Json.object();
+        msg.addProperty("jsonrpc", "2.0");
+        msg.add("id", id);
+        msg.add("error", error);
+        writeAcpFrame(System.out, msg);
+    }
+
+    private static JsonObject fakeServerRequest(long id, String method) {
+        JsonObject msg = Json.object();
+        msg.addProperty("jsonrpc", "2.0");
+        msg.addProperty("id", id);
+        msg.addProperty("method", method);
+        msg.add("params", Json.object());
+        return msg;
+    }
+
+    private static void fakeSendPermission(JsonElement requestId,
+                                           String sessionId, String toolCallId)
+            throws IOException {
+        JsonObject req = fakeServerRequest(0, "session/request_permission");
+        req.add("id", requestId);
+        JsonObject params = req.getAsJsonObject("params");
+        params.addProperty("sessionId", sessionId);
+        JsonObject tool = Json.object();
+        tool.addProperty("toolCallId", toolCallId);
+        tool.addProperty("title", "edit");
+        tool.addProperty("kind", "edit");
+        params.add("toolCall", tool);
+        JsonArray options = new JsonArray();
+        JsonObject allow = Json.object();
+        allow.addProperty("optionId", "allow");
+        allow.addProperty("name", "Allow");
+        allow.addProperty("kind", "allow_once");
+        options.add(allow);
+        JsonObject reject = Json.object();
+        reject.addProperty("optionId", "reject");
+        reject.addProperty("name", "Reject");
+        reject.addProperty("kind", "reject_once");
+        options.add(reject);
+        params.add("options", options);
+        writeAcpFrame(System.out, req);
+    }
+
+    private static boolean fakeSelected(JsonObject response, long id, String optionId) {
+        if (response == null || !response.has("result") || !response.has("id")
+                || response.get("id").getAsLong() != id) {
+            return false;
+        }
+        JsonObject result = response.getAsJsonObject("result");
+        if (!result.has("outcome") || !result.get("outcome").isJsonObject()) {
+            return false;
+        }
+        JsonObject outcome = result.getAsJsonObject("outcome");
+        return "selected".equals(Json.stringOr(outcome, "outcome", ""))
+                && optionId.equals(Json.stringOr(outcome, "optionId", ""));
+    }
+
+    /**
+     * Minimal ACP agent used by the AcpService tests. Runs as the fake
+     * `opencode acp` child process (EngineTests --fake-acp) and exercises
+     * streaming updates, permission prompts, fs read/write sandboxing,
+     * config options, busy/cancel and error paths.
+     */
+    private static void runFakeAcpServer() throws Exception {
+        String modelValue = "fake/default";
+        String modeValue = "build";
+        String sessionId = "";
+        int sessionSeq = 0;
+        JsonElement slowPromptId = null;
+        while (true) {
+            JsonObject m = readAcpFrame(System.in);
+            if (m == null) {
+                return;
+            }
+            if (!m.has("method")) {
+                continue; // stray response while no request outstanding
+            }
+            String method = m.get("method").getAsString();
+            JsonElement id = m.has("id") ? m.get("id") : null;
+            JsonObject params = m.has("params") && m.get("params").isJsonObject()
+                    ? m.getAsJsonObject("params") : new JsonObject();
+            switch (method) {
+            case "initialize": {
+                JsonObject res = Json.object();
+                res.addProperty("protocolVersion", 1);
+                JsonObject caps = Json.object();
+                caps.addProperty("loadSession", true);
+                res.add("agentCapabilities", caps);
+                res.add("authMethods", new JsonArray());
+                fakeRespond(id, res);
+                break;
+            }
+            case "session/new": {
+                sessionSeq++;
+                sessionId = "ses_fake_" + sessionSeq;
+                JsonObject res = Json.object();
+                res.addProperty("sessionId", sessionId);
+                res.add("configOptions", fakeConfigOptions(modelValue, modeValue));
+                fakeRespond(id, res);
+                break;
+            }
+            case "session/set_config_option": {
+                String configId = Json.stringOr(params, "configId", "");
+                String value = Json.stringOr(params, "value", "");
+                if ("model".equals(configId)) {
+                    modelValue = value;
+                } else if ("mode".equals(configId)) {
+                    modeValue = value;
+                }
+                JsonObject res = Json.object();
+                res.add("configOptions", fakeConfigOptions(modelValue, modeValue));
+                fakeRespond(id, res);
+                JsonObject upd = Json.object();
+                upd.addProperty("sessionUpdate", "config_option_update");
+                upd.add("configOptions", fakeConfigOptions(modelValue, modeValue));
+                fakeUpdate(sessionId, upd);
+                break;
+            }
+            case "session/prompt": {
+                JsonArray prompt = params.has("prompt")
+                        && params.get("prompt").isJsonArray()
+                        ? params.getAsJsonArray("prompt") : new JsonArray();
+                String text = "";
+                boolean hasLink = false;
+                for (JsonElement e : prompt) {
+                    if (e == null || !e.isJsonObject()) {
+                        continue;
+                    }
+                    JsonObject block = e.getAsJsonObject();
+                    String type = Json.stringOr(block, "type", "");
+                    if ("text".equals(type)) {
+                        text = Json.stringOr(block, "text", "");
+                    } else if ("resource_link".equals(type)) {
+                        hasLink = Json.stringOr(block, "uri", "").startsWith("file:");
+                    }
+                }
+                if ("slow".equals(text)) {
+                    fakeUpdate(sessionId, chunk("agent_thought_chunk", "thinking"));
+                    fakeSendPermission(new com.google.gson.JsonPrimitive(1006), sessionId, "call_slow");
+                    JsonObject resp = readAcpFrame(System.in);
+                    if (resp == null) {
+                        return;
+                    }
+                    boolean cancelled = resp.has("result")
+                            && resp.getAsJsonObject("result").has("outcome")
+                            && "cancelled".equals(Json.stringOr(
+                                    resp.getAsJsonObject("result")
+                                            .getAsJsonObject("outcome"),
+                                    "outcome", ""));
+                    if (!cancelled || resp.get("id").getAsLong() != 1006L) {
+                        fakeRespondError(id, -32000, "slow permission not cancelled");
+                        break;
+                    }
+                    slowPromptId = id;
+                } else if ("hello".equals(text)) {
+                    if (!hasLink) {
+                        fakeRespondError(id, -32000, "missing resource_link context");
+                        break;
+                    }
+                    fakeUpdate(sessionId, chunk("agent_message_chunk", "Working"));
+                    JsonObject call = Json.object();
+                    call.addProperty("sessionUpdate", "tool_call");
+                    call.addProperty("toolCallId", "call_1");
+                    call.addProperty("name", "edit");
+                    call.addProperty("title", "edit");
+                    call.addProperty("kind", "edit");
+                    call.addProperty("status", "pending");
+                    fakeUpdate(sessionId, call);
+                    fakeSendPermission(new com.google.gson.JsonPrimitive(1001), sessionId, "call_1");
+                    JsonObject resp = readAcpFrame(System.in);
+                    if (resp == null) {
+                        return;
+                    }
+                    if (!fakeSelected(resp, 1001L, "allow")) {
+                        fakeRespondError(id, -32000, "permission response invalid: " + resp);
+                        break;
+                    }
+                    JsonObject done = Json.object();
+                    done.addProperty("sessionUpdate", "tool_call_update");
+                    done.addProperty("toolCallId", "call_1");
+                    done.addProperty("status", "completed");
+                    fakeUpdate(sessionId, done);
+                    String ws = System.getProperty("user.dir");
+                    JsonObject wreq = fakeServerRequest(1002, "fs/write_text_file");
+                    JsonObject wp = wreq.getAsJsonObject("params");
+                    wp.addProperty("sessionId", sessionId);
+                    wp.addProperty("path", ws + "/hello.txt");
+                    wp.addProperty("content", "hi from fake");
+                    writeAcpFrame(System.out, wreq);
+                    JsonObject wr = readAcpFrame(System.in);
+                    if (wr == null || !wr.has("result")) {
+                        fakeRespondError(id, -32000, "fs write inside failed: " + wr);
+                        break;
+                    }
+                    JsonObject rreq = fakeServerRequest(1003, "fs/read_text_file");
+                    JsonObject rp = rreq.getAsJsonObject("params");
+                    rp.addProperty("sessionId", sessionId);
+                    rp.addProperty("path", "hello.txt");
+                    writeAcpFrame(System.out, rreq);
+                    JsonObject rr = readAcpFrame(System.in);
+                    if (rr == null || !rr.has("result")
+                            || !"hi from fake".equals(Json.stringOr(
+                                    rr.getAsJsonObject("result"), "content", ""))) {
+                        fakeRespondError(id, -32000, "fs read inside failed: " + rr);
+                        break;
+                    }
+                    String outside = System.getProperty("java.io.tmpdir")
+                            + "/rh-acp-outside-" + ProcessHandle.current().pid() + ".txt";
+                    JsonObject oreq = fakeServerRequest(1004, "fs/write_text_file");
+                    JsonObject op = oreq.getAsJsonObject("params");
+                    op.addProperty("sessionId", sessionId);
+                    op.addProperty("path", outside);
+                    op.addProperty("content", "evil");
+                    writeAcpFrame(System.out, oreq);
+                    JsonObject or = readAcpFrame(System.in);
+                    if (or == null || !or.has("error")
+                            || or.getAsJsonObject("error").get("code").getAsInt() != -32602) {
+                        fakeRespondError(id, -32000, "outside write not rejected: " + or);
+                        break;
+                    }
+                    JsonObject ureq = fakeServerRequest(1005, "terminal/create");
+                    writeAcpFrame(System.out, ureq);
+                    JsonObject ur = readAcpFrame(System.in);
+                    if (ur == null || !ur.has("error")
+                            || ur.getAsJsonObject("error").get("code").getAsInt() != -32601) {
+                        fakeRespondError(id, -32000, "unknown method not rejected: " + ur);
+                        break;
+                    }
+                    JsonObject res = Json.object();
+                    res.addProperty("stopReason", "end_turn");
+                    JsonObject usage = Json.object();
+                    usage.addProperty("totalTokens", 42);
+                    res.add("usage", usage);
+                    fakeRespond(id, res);
+                } else {
+                    fakeRespondError(id, -32000, "unknown prompt text: " + text);
+                }
+                break;
+            }
+            case "session/cancel": {
+                if (slowPromptId != null) {
+                    JsonObject res = Json.object();
+                    res.addProperty("stopReason", "cancelled");
+                    fakeRespond(slowPromptId, res);
+                    slowPromptId = null;
+                }
+                break;
+            }
+            default:
+                if (id != null) {
+                    fakeRespondError(id, -32601, "fake: unknown method " + method);
+                }
+            }
+        }
+    }
+
+    private static JsonObject waitForEvent(List<JsonObject> events, String name,
+                                           Predicate<JsonObject> filter,
+                                           long timeoutMs)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            JsonObject found = findEvent(events, name, filter);
+            if (found != null) {
+                return found;
+            }
+            Thread.sleep(50);
+        }
+        return null;
+    }
+
+    private static String configValue(JsonArray options, String id) {
+        for (JsonElement element : options) {
+            if (element == null || !element.isJsonObject()) {
+                continue;
+            }
+            JsonObject obj = element.getAsJsonObject();
+            if (id.equals(Json.stringOr(obj, "id", ""))) {
+                return Json.stringOr(obj, "currentValue", "");
+            }
+        }
+        return "";
+    }
+
+    private static void testAcpService() throws Exception {
+        Path ws = tempDir("rh-acp-ws-");
+        Path binDir = tempDir("rh-acp-bin-");
+        try {
+            Path fake = createFakeOpencode(binDir);
+            String fakeReal = fake.toRealPath().toString();
+            OpencodeDiscovery discovery = new OpencodeDiscovery(
+                    Paths.get("/nonexistent-rh-home"), binDir.toString());
+            List<OpencodeInstallation> found = discovery.discover();
+            check(!found.isEmpty() && found.get(0).path().equals(fakeReal)
+                    && "opencode 9.9.9".equals(found.get(0).version()),
+                    "fake opencode discovered via PATH with version");
+            checkEq(discovery.resolve("opencode").path(), fakeReal,
+                    "bare command resolved from PATH");
+
+            boolean threw = false;
+            try {
+                discovery.resolve("definitely-missing-rh-opencode");
+            } catch (RpcException e) {
+                threw = e.code() == RpcError.INVALID_PARAMS;
+            }
+            check(threw, "missing custom command rejected");
+            threw = false;
+            try {
+                discovery.resolve(fake.resolveSibling("missing").toString());
+            } catch (RpcException e) {
+                threw = e.code() == RpcError.INVALID_PARAMS;
+            }
+            check(threw, "missing explicit path rejected");
+
+            CaptureSink sink = new CaptureSink();
+            AcpService service = new AcpService(discovery, sink);
+            try {
+                JsonObject discovered = service.discover(Json.object())
+                        .getAsJsonObject();
+                check(discovered.get("found").getAsBoolean()
+                        && discovered.getAsJsonArray("installations").size() >= 1,
+                        "discover reports installations");
+                JsonObject explicit = Json.object();
+                explicit.addProperty("opencode_binary", fake.toString());
+                JsonObject explicitRes = service.discover(explicit).getAsJsonObject();
+                checkEq(explicitRes.getAsJsonObject("opencode").get("version")
+                        .getAsString(), "opencode 9.9.9", "explicit discover version");
+
+                threw = false;
+                try {
+                    service.start(Json.object());
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.INVALID_PARAMS;
+                }
+                check(threw, "start requires workspace");
+                JsonObject badWs = Json.object();
+                badWs.addProperty("workspace", ws.resolve("missing").toString());
+                threw = false;
+                try {
+                    service.start(badWs);
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.INVALID_PARAMS;
+                }
+                check(threw, "start rejects non-directory workspace");
+                JsonObject badBin = Json.object();
+                badBin.addProperty("workspace", ws.toString());
+                badBin.addProperty("opencode_binary", ws.resolve("nope").toString());
+                threw = false;
+                try {
+                    service.start(badBin);
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.INVALID_PARAMS;
+                }
+                check(threw, "start rejects invalid binary");
+                JsonObject earlyPrompt = Json.object();
+                earlyPrompt.addProperty("text", "hello");
+                threw = false;
+                try {
+                    service.prompt(earlyPrompt);
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.SERVER_ERROR;
+                }
+                check(threw, "prompt before start rejected");
+                threw = false;
+                try {
+                    service.newSession(Json.object());
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.SERVER_ERROR;
+                }
+                check(threw, "newSession before start rejected");
+                threw = false;
+                try {
+                    service.cancel(Json.object());
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.SERVER_ERROR;
+                }
+                check(threw, "cancel before start rejected");
+                JsonObject unknownPerm = Json.object();
+                unknownPerm.addProperty("request_id", "missing");
+                unknownPerm.addProperty("option_id", "allow");
+                check(!service.permissionRespond(unknownPerm).getAsJsonObject()
+                        .get("handled").getAsBoolean(),
+                        "unknown permission response handled=false");
+
+                JsonObject startParams = Json.object();
+                startParams.addProperty("workspace", ws.toString());
+                startParams.addProperty("opencode_binary", fake.toString());
+                startParams.addProperty("model", "fake/model");
+                startParams.addProperty("mode", "plan");
+                JsonObject started = service.start(startParams).getAsJsonObject();
+                checkEq(started.get("session_id").getAsString(), "ses_fake_1",
+                        "initial session id");
+                checkEq(started.get("protocol_version").getAsInt(), 1,
+                        "protocol version reported");
+                checkEq(started.getAsJsonObject("opencode").get("version")
+                        .getAsString(), "opencode 9.9.9", "opencode descriptor");
+                check(started.getAsJsonObject("agent_capabilities")
+                        .get("loadSession").getAsBoolean(), "agent capabilities");
+                checkEq(configValue(started.getAsJsonArray("config_options"), "mode"),
+                        "plan", "mode applied on start");
+                checkEq(configValue(started.getAsJsonArray("config_options"), "model"),
+                        "fake/model", "model applied on start");
+
+                JsonObject again = service.start(startParams).getAsJsonObject();
+                checkEq(again.get("session_id").getAsString(), "ses_fake_1",
+                        "second start reuses active session");
+
+                JsonObject newSession = service.newSession(Json.object())
+                        .getAsJsonObject();
+                checkEq(newSession.get("session_id").getAsString(), "ses_fake_2",
+                        "newSession creates a fresh session id");
+                check(newSession.get("config_options").isJsonArray(),
+                        "new session returns config options");
+
+                JsonObject setConfig = Json.object();
+                setConfig.addProperty("config_id", "mode");
+                setConfig.addProperty("value", "build");
+                JsonObject configRes = service.setConfig(setConfig).getAsJsonObject();
+                checkEq(configValue(configRes.getAsJsonArray("config_options"), "mode"),
+                        "build", "setConfig updates mode");
+                threw = false;
+                JsonObject badConfig = Json.object();
+                badConfig.addProperty("value", "x");
+                try {
+                    service.setConfig(badConfig);
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.INVALID_PARAMS;
+                }
+                check(threw, "setConfig requires config_id");
+
+                Path attached = ws.resolve("Attached.java");
+                Files.writeString(attached, "class Attached {}\n");
+                JsonObject promptParams = Json.object();
+                promptParams.addProperty("text", "hello");
+                JsonArray context = new JsonArray();
+                JsonObject ctx = Json.object();
+                ctx.addProperty("path", attached.toString());
+                ctx.addProperty("name", "Attached.java");
+                context.add(ctx);
+                promptParams.add("context", context);
+                JsonObject promptStarted = service.prompt(promptParams)
+                        .getAsJsonObject();
+                check(promptStarted.get("started").getAsBoolean(),
+                        "hello prompt started");
+
+                JsonObject update = waitForEvent(sink.events, "agent.update", d -> {
+                    if (!d.has("update") || !d.get("update").isJsonObject()) {
+                        return false;
+                    }
+                    JsonObject upd = d.getAsJsonObject("update");
+                    return "agent_message_chunk".equals(
+                            Json.stringOr(upd, "sessionUpdate", ""))
+                            && upd.has("content")
+                            && "Working".equals(Json.stringOr(
+                                    upd.getAsJsonObject("content"), "text", ""));
+                }, 5000);
+                check(update != null, "streaming agent_message_chunk received");
+
+                JsonObject permission = waitForEvent(sink.events,
+                        "agent.permission.request",
+                        d -> "1001".equals(Json.stringOr(d, "request_id", "")),
+                        5000);
+                check(permission != null, "permission request event received");
+                checkEq(permission.getAsJsonObject("tool_call")
+                        .get("toolCallId").getAsString(), "call_1",
+                        "permission tool call id");
+                checkEq(permission.getAsJsonArray("options").size(), 2,
+                        "permission options forwarded");
+                JsonObject answer = Json.object();
+                answer.addProperty("request_id", "1001");
+                answer.addProperty("option_id", "allow");
+                check(service.permissionRespond(answer).getAsJsonObject()
+                        .get("handled").getAsBoolean(), "permission answered");
+                check(!service.permissionRespond(answer).getAsJsonObject()
+                        .get("handled").getAsBoolean(),
+                        "duplicate permission answer handled=false");
+
+                JsonObject written = waitForEvent(sink.events,
+                        "agent.file.written",
+                        d -> Json.stringOr(d, "path", "").endsWith("hello.txt"),
+                        5000);
+                check(written != null, "fs write emitted agent.file.written");
+                checkEq(Files.readString(ws.resolve("hello.txt")), "hi from fake",
+                        "fs write inside workspace succeeded");
+
+                JsonObject finished = waitForEvent(sink.events,
+                        "agent.prompt.finished",
+                        d -> "ses_fake_2".equals(Json.stringOr(d, "session_id", ""))
+                                && d.has("ok") && d.get("ok").getAsBoolean()
+                                && "end_turn".equals(
+                                        Json.stringOr(d, "stop_reason", "")),
+                        5000);
+                check(finished != null, "hello prompt finished end_turn");
+                checkEq(finished.getAsJsonObject("usage").get("totalTokens")
+                        .getAsInt(), 42, "usage propagated");
+
+                JsonObject slowParams = Json.object();
+                slowParams.addProperty("text", "slow");
+                check(service.prompt(slowParams).getAsJsonObject()
+                        .get("started").getAsBoolean(), "slow prompt started");
+                JsonObject slowPermission = waitForEvent(sink.events,
+                        "agent.permission.request",
+                        d -> "1006".equals(Json.stringOr(d, "request_id", "")),
+                        5000);
+                check(slowPermission != null, "slow permission requested");
+                JsonObject cancelPermission = Json.object();
+                cancelPermission.addProperty("request_id", "1006");
+                cancelPermission.addProperty("cancelled", true);
+                check(service.permissionRespond(cancelPermission).getAsJsonObject()
+                        .get("handled").getAsBoolean(),
+                        "cancelled permission outcome sent");
+                threw = false;
+                try {
+                    JsonObject busy = Json.object();
+                    busy.addProperty("text", "again");
+                    service.prompt(busy);
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.BUSY;
+                }
+                check(threw, "second prompt rejected with BUSY");
+                JsonObject cancel = service.cancel(Json.object()).getAsJsonObject();
+                check(cancel.get("cancelling").getAsBoolean(), "cancel request sent");
+                JsonObject slowFinished = waitForEvent(sink.events,
+                        "agent.prompt.finished",
+                        d -> "cancelled".equals(Json.stringOr(d, "stop_reason", "")),
+                        5000);
+                check(slowFinished != null
+                        && slowFinished.get("ok").getAsBoolean(),
+                        "slow prompt finished cancelled");
+
+                JsonObject stop = service.stop(Json.object()).getAsJsonObject();
+                check(stop.get("stopped").getAsBoolean(), "stop reports stopped=true");
+                JsonObject stopAgain = service.stop(Json.object()).getAsJsonObject();
+                check(!stopAgain.get("stopped").getAsBoolean(),
+                        "second stop reports stopped=false");
+                threw = false;
+                try {
+                    service.prompt(promptParams);
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.SERVER_ERROR;
+                }
+                check(threw, "prompt after stop rejected");
+            } finally {
+                service.close();
+            }
+        } finally {
+            cleanup(ws);
+            cleanup(binDir);
+        }
+    }
+
+    private static void testAcpServiceWithOpencode() throws Exception {
+        OpencodeDiscovery discovery = OpencodeDiscovery.fromEnvironment();
+        List<OpencodeInstallation> installs = discovery.discover();
+        if (installs.isEmpty()) {
+            System.out.println("    (skipping opencode ACP integration: no opencode found)");
+            return;
+        }
+        Path ws = tempDir("rh-acp-real-");
+        CaptureSink sink = new CaptureSink();
+        AcpService service = new AcpService(discovery, sink);
+        try {
+            JsonObject params = Json.object();
+            params.addProperty("workspace", ws.toString());
+            params.addProperty("opencode_binary", installs.get(0).path());
+            JsonObject started = service.start(params).getAsJsonObject();
+            check(started.has("session_id")
+                    && !started.get("session_id").getAsString().isEmpty(),
+                    "real opencode session created");
+            check(started.get("config_options").isJsonArray(),
+                    "real opencode config options returned");
+            checkEq(started.get("protocol_version").getAsInt(), 1,
+                    "real opencode protocol version");
+            JsonObject setConfig = Json.object();
+            setConfig.addProperty("config_id", "mode");
+            setConfig.addProperty("value", "plan");
+            JsonObject configRes = service.setConfig(setConfig).getAsJsonObject();
+            checkEq(configValue(configRes.getAsJsonArray("config_options"), "mode"),
+                    "plan", "real opencode mode switched to plan");
+            JsonObject stop = service.stop(Json.object()).getAsJsonObject();
+            check(stop.get("stopped").getAsBoolean(), "real opencode stopped");
+        } finally {
+            service.close();
+            cleanup(ws);
+        }
+    }
+
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0 && "--fake-acp".equals(args[0])) {
+            runFakeAcpServer();
+            return;
+        }
         System.out.println("== engine ==");
         test("json helpers", EngineTests::testJsonHelpers);
         test("argv", EngineTests::testArgv);
@@ -1303,6 +2283,10 @@ public final class EngineTests {
         test("jdk discovery", EngineTests::testJdkDiscovery);
         test("lsp service basics", EngineTests::testLspServiceBasics);
         test("lsp service with jdtls", EngineTests::testLspServiceWithJdtls);
+        test("acp framing", EngineTests::testAcpFraming);
+        test("acp connection", EngineTests::testAcpConnection);
+        test("acp service", EngineTests::testAcpService);
+        test("acp service with opencode", EngineTests::testAcpServiceWithOpencode);
         System.out.println(testsRun + " run, " + testsFailed + " failed");
         if (testsFailed != 0) {
             System.exit(1);

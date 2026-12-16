@@ -20,8 +20,11 @@ import java.util.List;
 
 /** JSON helpers shared by protocol, Gradle and agent code. */
 public final class Json {
+    // serializeNulls keeps JSON-RPC "result": null members (for example ACP
+    // fs/write_text_file responses); Gson otherwise drops JsonNull properties.
     public static final Gson GSON = new GsonBuilder()
             .disableHtmlEscaping()
+            .serializeNulls()
             .create();
 
     private Json() {

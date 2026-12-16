@@ -80,3 +80,29 @@ dispatcher.
 **Why:** Keeps GTK widgets free of protocol details, makes edge cases (emoji,
 surrogate pairs) testable without a display, and prevents async callbacks from
 outliving editors or the bridge.
+
+## ADR-008: OpenCode ACP over newline JSON with async responders (2026-12-15)
+
+**Decision:** `opencode acp` (ACP protocol version 1) runs as a child of the
+headless engine. `AcpConnection` speaks newline-delimited JSON-RPC with
+bounded line reads and an asynchronous `Responder` for agent->client requests:
+`session/request_permission` is held open and surfaced as
+`agent.permission.request` until the UI answers or the run stops, while
+streaming `session/update` notifications keep flowing on the reader thread.
+Prompts are fire-and-forget from the RPC worker (`agent.prompt` returns
+`started`) with `agent.prompt.finished` delivered as an event; only one prompt
+may be in flight (`BUSY`). Client-side `fs/read_text_file` /
+`fs/write_text_file` resolve real paths and reject anything escaping the
+workspace, including symlinked ancestors; terminal capability is not
+advertised so `terminal/*` returns `METHOD_NOT_FOUND`.
+
+**Why:** Permission prompts must not block the ACP reader, long agent turns
+must not occupy RPC workers indefinitely, and agent file writes must obey the
+standalone rule that workspace symlinks may not escape the project.
+
+**Consequences:** The engine forwards raw ACP updates (`agent.update`) and
+keeps only session id + configOptions; the GTK `agent_panel` owns all chat
+rendering and user intents. The agent starts lazily on the first prompt or
+New Chat to keep idle memory low, and stops on workspace switch, settings
+apply or app quit (`agent.stop` cancels a running prompt, closes stdin and
+waits with a kill fallback; shutdown watchdog prevents orphans).

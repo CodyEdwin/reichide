@@ -25,3 +25,18 @@ Append-only narrative of decisions, incidents and verified results.
   Save As URI handling and graceful engine SIGTERM shutdown. `make test`
   passes: 34 C tests + 15 Java tests including piped LSP connection and real
   jdtls semantic/hover/diagnostic integration.
+
+- **2026-12-15 — 0.3.0 OpenCode ACP agent.** Added engine `agent/`
+  (OpencodeDiscovery, AcpFraming, AcpConnection with async responder,
+  AcpService with session/config/prompt/cancel/permission/fs-sandbox and
+  `agent.*` RPC/events) and C `ui/agent_panel` + app integration: right-hand
+  toggleable chat panel, streaming updates, tool cards, plan card, permission
+  cards, config popover, token usage, attach active file, context propagation,
+  lazy start, auto-approve, workspace reset and clean shutdown. Probed live
+  `opencode acp` (protocol v1, model/mode/effort config options, permission
+  semantics) and verified UI end-to-end: prompt/response streaming, config
+  mode switch Build→Plan, permission Allowed flow with recorded outcome, and
+  clean child termination on quit. Fixed Gson dropping explicit JSON null
+  members (ACP result:null). `make test` passes 19 C tests + 19 Java tests
+  (38 total; ACP framing/connection/service fake-agent + real opencode
+  handshake).

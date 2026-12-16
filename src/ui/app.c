@@ -24,6 +24,7 @@
 #include "reichide/core/util.h"
 #include "reichide/core/workspace.h"
 #include "reichide/engine/engine.h"
+#include "reichide/ui/agent_panel.h"
 #include "reichide/ui/editor.h"
 #include "reichide/ui/lsp_bridge.h"
 #include "reichide/ui/project_tree.h"
@@ -64,6 +65,15 @@ struct _RhApp {
     GtkWidget *status_lsp;
     GtkWidget *status_engine;
 
+    GtkWidget *agent_pane;
+    RhAgentPanel *agent_panel;
+    gboolean agent_starting;
+    gboolean agent_ready;
+    gboolean agent_prompt_in_flight;
+    char *agent_session_id;
+    char *pending_agent_text;
+    gboolean pending_agent_attach;
+
     GPtrArray *tabs; /* RhEditorTab* */
     RhEngine *engine;
     RhLspBridge *lsp;
@@ -86,6 +96,12 @@ static void destroy_tab(RhApp *self, RhEditorTab *tab, gboolean free_editor);
 static RhEditorTab *tab_for_editor(RhApp *self, RhEditor *editor);
 static RhEditorTab *active_tab(RhApp *self);
 static void update_empty_state(RhApp *self);
+static void handle_agent_event(RhApp *self, const char *event, JsonNode *data);
+static void agent_stop(RhApp *self);
+static void agent_start(RhApp *self);
+static void agent_clear_pending(RhApp *self);
+static void agent_send_prompt_now(RhApp *self, const char *text,
+                                  gboolean attach_file);
 
 /* ---- output console --------------------------------------------------- */
 
@@ -125,6 +141,10 @@ static void on_engine_event(RhEngine *engine, const char *event,
     RhApp *self = user_data;
     if (g_str_has_prefix(event, "lsp.")) {
         rh_lsp_bridge_handle_event(self->lsp, event, data);
+        return;
+    }
+    if (g_str_has_prefix(event, "agent.")) {
+        handle_agent_event(self, event, data);
         return;
     }
     JsonObject *obj = (data != NULL && JSON_NODE_HOLDS_OBJECT(data))
@@ -820,6 +840,12 @@ static void set_workspace(RhApp *self, const char *path) {
         g_free(canonical);
         return;
     }
+    gboolean workspace_changed = self->workspace == NULL ||
+                                 g_strcmp0(self->workspace, canonical) != 0;
+    if (workspace_changed && self->agent_panel != NULL) {
+        agent_stop(self);
+        rh_agent_panel_clear(self->agent_panel);
+    }
     g_free(self->workspace);
     self->workspace = canonical;
     rh_project_tree_set_root(self->project_tree, root);
@@ -1075,6 +1101,7 @@ static void on_settings_applied(const RhSettings *applied,
                                 gpointer user_data) {
     RhApp *self = user_data;
     RhSettings *copy = rh_settings_clone(applied);
+    gboolean agent_was_active = self->agent_ready || self->agent_starting;
     gboolean hidden_changed = rh_settings_get_show_hidden_files(copy) !=
                               rh_settings_get_show_hidden_files(self->settings);
     rh_settings_free(self->settings);
@@ -1089,6 +1116,12 @@ static void on_settings_applied(const RhSettings *applied,
     }
     if (self->workspace != NULL && self->lsp != NULL && ensure_engine(self)) {
         rh_lsp_bridge_restart(self->lsp, self->workspace, self->settings);
+    }
+    if (agent_was_active && self->workspace != NULL &&
+        self->agent_panel != NULL) {
+        agent_stop(self);
+        rh_agent_panel_clear(self->agent_panel);
+        agent_start(self);
     }
     append_output(self, "==> Settings applied");
 }
@@ -1416,6 +1449,510 @@ static void action_java_restart(GSimpleAction *action, GVariant *parameter,
     }
 }
 
+
+/* ---- OpenCode ACP agent panel glue ----------------------------------- */
+
+static void agent_clear_pending(RhApp *self) {
+    g_clear_pointer(&self->pending_agent_text, g_free);
+    self->pending_agent_attach = FALSE;
+}
+
+/* Issue an agent.* engine call; takes ownership of @params. Falls back to
+ * calling @callback with an error if the engine cannot be started/called so
+ * callers never wait forever for a response. */
+static void agent_call(RhApp *self, const char *method, JsonObject *params,
+                       RhEngineResponseFunc callback, gpointer user_data) {
+    if (!ensure_engine(self)) {
+        json_object_unref(params);
+        if (callback != NULL) {
+            callback(self->engine, FALSE, NULL, "engine unavailable",
+                     user_data);
+        }
+        return;
+    }
+    JsonNode *node = json_node_alloc();
+    json_node_init_object(node, params);
+    json_object_unref(params);
+    GError *error = NULL;
+    guint64 id = rh_engine_call(self->engine, method, node, callback,
+                                user_data, &error);
+    if (id == 0) {
+        const char *message = error != NULL ? error->message
+                                            : "engine call failed";
+        append_output(self, message);
+        if (callback != NULL) {
+            callback(self->engine, FALSE, NULL, message, user_data);
+        }
+        g_clear_error(&error);
+    }
+    json_node_free(node);
+}
+
+static void agent_apply_session_result(RhApp *self, JsonObject *obj) {
+    if (obj == NULL || self->agent_panel == NULL) {
+        return;
+    }
+    const char *session_id = json_object_get_string_member_with_default(
+        obj, "session_id", "");
+    if (session_id[0] != '\0') {
+        g_free(self->agent_session_id);
+        self->agent_session_id = g_strdup(session_id);
+    }
+    if (json_object_has_member(obj, "config_options")) {
+        rh_agent_panel_set_config_options(
+            self->agent_panel, json_object_get_member(obj, "config_options"));
+    }
+}
+
+static void on_agent_start_response(RhEngine *engine, gboolean ok,
+                                    JsonNode *result,
+                                    const char *error_message,
+                                    gpointer user_data) {
+    (void)engine;
+    RhApp *self = user_data;
+    self->agent_starting = FALSE;
+    if (self->agent_panel == NULL) {
+        return;
+    }
+    if (!ok) {
+        self->agent_ready = FALSE;
+        rh_agent_panel_set_status(self->agent_panel, "not running", FALSE);
+        char *message = g_strdup_printf("Agent start failed: %s",
+            error_message != NULL ? error_message : "unknown error");
+        rh_agent_panel_add_note(self->agent_panel, message, TRUE);
+        g_free(message);
+        rh_agent_panel_set_prompt_running(self->agent_panel, FALSE);
+        agent_clear_pending(self);
+        return;
+    }
+    JsonObject *obj = (result != NULL && JSON_NODE_HOLDS_OBJECT(result))
+                          ? json_node_get_object(result) : NULL;
+    agent_apply_session_result(self, obj);
+    self->agent_ready = TRUE;
+    rh_agent_panel_set_status(self->agent_panel, "ready", TRUE);
+    if (self->pending_agent_text != NULL) {
+        char *text = self->pending_agent_text;
+        gboolean attach = self->pending_agent_attach;
+        self->pending_agent_text = NULL;
+        self->pending_agent_attach = FALSE;
+        agent_send_prompt_now(self, text, attach);
+        g_free(text);
+    }
+}
+
+static void agent_start(RhApp *self) {
+    if (self == NULL || self->agent_ready || self->agent_starting ||
+        self->agent_panel == NULL) {
+        return;
+    }
+    if (self->workspace == NULL) {
+        rh_agent_panel_add_note(self->agent_panel,
+                                "Open a folder before using the agent", TRUE);
+        rh_agent_panel_set_prompt_running(self->agent_panel, FALSE);
+        agent_clear_pending(self);
+        return;
+    }
+    self->agent_starting = TRUE;
+    rh_agent_panel_set_status(self->agent_panel, "starting…", FALSE);
+    JsonObject *params = json_object_new();
+    json_object_set_string_member(params, "workspace", self->workspace);
+    const char *binary = rh_settings_get_opencode_binary(self->settings);
+    if (binary != NULL && binary[0] != '\0') {
+        json_object_set_string_member(params, "opencode_binary", binary);
+    }
+    const char *model = rh_settings_get_agent_model(self->settings);
+    if (model != NULL && model[0] != '\0') {
+        json_object_set_string_member(params, "model", model);
+    }
+    const char *mode = rh_settings_get_agent_mode(self->settings);
+    if (mode != NULL && mode[0] != '\0') {
+        json_object_set_string_member(params, "mode", mode);
+    }
+    agent_call(self, "agent.start", params, on_agent_start_response, self);
+}
+
+static void agent_stop(RhApp *self) {
+    if (self == NULL) {
+        return;
+    }
+    gboolean was_active = self->agent_ready || self->agent_starting;
+    self->agent_ready = FALSE;
+    self->agent_starting = FALSE;
+    self->agent_prompt_in_flight = FALSE;
+    agent_clear_pending(self);
+    g_clear_pointer(&self->agent_session_id, g_free);
+    if (was_active && self->engine != NULL &&
+        rh_engine_is_running(self->engine)) {
+        JsonObject *params = json_object_new();
+        JsonNode *node = json_node_alloc();
+        json_node_init_object(node, params);
+        json_object_unref(params);
+        GError *error = NULL;
+        rh_engine_call(self->engine, "agent.stop", node, NULL, NULL, &error);
+        g_clear_error(&error);
+        json_node_free(node);
+    }
+    if (self->agent_panel != NULL) {
+        rh_agent_panel_set_prompt_running(self->agent_panel, FALSE);
+        rh_agent_panel_set_status(self->agent_panel, "not started", FALSE);
+    }
+}
+
+static void on_agent_prompt_started(RhEngine *engine, gboolean ok,
+                                    JsonNode *result,
+                                    const char *error_message,
+                                    gpointer user_data) {
+    (void)engine;
+    RhApp *self = user_data;
+    if (self->agent_panel == NULL) {
+        return;
+    }
+    if (!ok) {
+        self->agent_prompt_in_flight = FALSE;
+        char *message = g_strdup_printf("Prompt failed: %s",
+            error_message != NULL ? error_message : "unknown error");
+        rh_agent_panel_add_note(self->agent_panel, message, TRUE);
+        g_free(message);
+        rh_agent_panel_set_prompt_running(self->agent_panel, FALSE);
+        return;
+    }
+    /* Success: agent.prompt.finished (event) resets the running state. If
+     * the event raced ahead of this response it already reset it, so do not
+     * force it back to true here. */
+    if (result != NULL && JSON_NODE_HOLDS_OBJECT(result)) {
+        (void)result;
+    }
+}
+
+static void agent_send_prompt_now(RhApp *self, const char *text,
+                                  gboolean attach_file) {
+    if (self == NULL || self->agent_panel == NULL || !self->agent_ready) {
+        if (self->agent_panel != NULL) {
+            rh_agent_panel_set_prompt_running(self->agent_panel, FALSE);
+        }
+        return;
+    }
+    JsonObject *params = json_object_new();
+    json_object_set_string_member(params, "text", text);
+    if (attach_file) {
+        RhEditorTab *tab = active_tab(self);
+        const char *path = tab != NULL ? rh_editor_get_path(tab->editor) : NULL;
+        if (path != NULL && path[0] != '\0') {
+            JsonArray *context = json_array_new();
+            JsonObject *item = json_object_new();
+            json_object_set_string_member(item, "path", path);
+            const char *slash = strrchr(path, '/');
+            json_object_set_string_member(item, "name",
+                                          slash != NULL ? slash + 1 : path);
+            json_array_add_object_element(context, item);
+            json_object_set_array_member(params, "context", context);
+        }
+    }
+    self->agent_prompt_in_flight = TRUE;
+    agent_call(self, "agent.prompt", params, on_agent_prompt_started, self);
+}
+
+static void on_agent_new_session_response(RhEngine *engine, gboolean ok,
+                                          JsonNode *result,
+                                          const char *error_message,
+                                          gpointer user_data) {
+    (void)engine;
+    RhApp *self = user_data;
+    if (self->agent_panel == NULL) {
+        return;
+    }
+    if (!ok) {
+        char *message = g_strdup_printf("New session failed: %s",
+            error_message != NULL ? error_message : "unknown error");
+        rh_agent_panel_add_note(self->agent_panel, message, TRUE);
+        g_free(message);
+        return;
+    }
+    JsonObject *obj = (result != NULL && JSON_NODE_HOLDS_OBJECT(result))
+                          ? json_node_get_object(result) : NULL;
+    agent_apply_session_result(self, obj);
+}
+
+static void on_agent_config_response(RhEngine *engine, gboolean ok,
+                                     JsonNode *result,
+                                     const char *error_message,
+                                     gpointer user_data) {
+    (void)engine;
+    RhApp *self = user_data;
+    if (self->agent_panel == NULL) {
+        return;
+    }
+    if (!ok) {
+        char *message = g_strdup_printf("Cannot change agent setting: %s",
+            error_message != NULL ? error_message : "unknown error");
+        rh_agent_panel_add_note(self->agent_panel, message, TRUE);
+        g_free(message);
+        return;
+    }
+    JsonObject *obj = (result != NULL && JSON_NODE_HOLDS_OBJECT(result))
+                          ? json_node_get_object(result) : NULL;
+    agent_apply_session_result(self, obj);
+}
+
+static void on_agent_cancel_response(RhEngine *engine, gboolean ok,
+                                     JsonNode *result,
+                                     const char *error_message,
+                                     gpointer user_data) {
+    (void)engine;
+    (void)result;
+    RhApp *self = user_data;
+    if (!ok && self->agent_panel != NULL) {
+        char *message = g_strdup_printf("Cancel failed: %s",
+            error_message != NULL ? error_message : "unknown error");
+        rh_agent_panel_add_note(self->agent_panel, message, TRUE);
+        g_free(message);
+    }
+}
+
+static void on_agent_permission_response(RhEngine *engine, gboolean ok,
+                                         JsonNode *result,
+                                         const char *error_message,
+                                         gpointer user_data) {
+    (void)engine;
+    (void)result;
+    RhApp *self = user_data;
+    if (!ok && self->agent_panel != NULL) {
+        char *message = g_strdup_printf("Permission response failed: %s",
+            error_message != NULL ? error_message : "unknown error");
+        rh_agent_panel_add_note(self->agent_panel, message, TRUE);
+        g_free(message);
+    }
+}
+
+static void on_agent_permission(const char *request_id, const char *option_id,
+                                gboolean cancelled, gpointer user_data) {
+    RhApp *self = user_data;
+    if (!self->agent_ready || request_id == NULL) {
+        return;
+    }
+    JsonObject *params = json_object_new();
+    json_object_set_string_member(params, "request_id", request_id);
+    if (cancelled || option_id == NULL || option_id[0] == '\0') {
+        json_object_set_boolean_member(params, "cancelled", TRUE);
+    } else {
+        json_object_set_string_member(params, "option_id", option_id);
+    }
+    agent_call(self, "agent.permissionRespond", params,
+               on_agent_permission_response, self);
+}
+
+static char *pick_auto_approve_option(JsonArray *options) {
+    if (options == NULL) {
+        return NULL;
+    }
+    static const char *const preferred[] = {"allow_once", "allow_always"};
+    guint n = json_array_get_length(options);
+    for (size_t k = 0; k < G_N_ELEMENTS(preferred); k++) {
+        for (guint i = 0; i < n; i++) {
+            JsonNode *node = json_array_get_element(options, i);
+            if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+                continue;
+            }
+            JsonObject *opt = json_node_get_object(node);
+            const char *option_id = json_object_get_string_member_with_default(
+                opt, "optionId", "");
+            const char *kind = json_object_get_string_member_with_default(
+                opt, "kind", "");
+            if (option_id[0] != '\0' && g_strcmp0(kind, preferred[k]) == 0) {
+                return g_strdup(option_id);
+            }
+        }
+    }
+    for (guint i = 0; i < n; i++) {
+        JsonNode *node = json_array_get_element(options, i);
+        if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+            continue;
+        }
+        JsonObject *opt = json_node_get_object(node);
+        const char *option_id = json_object_get_string_member_with_default(
+            opt, "optionId", "");
+        if (option_id[0] != '\0') {
+            return g_strdup(option_id);
+        }
+    }
+    return NULL;
+}
+
+static void handle_agent_event(RhApp *self, const char *event, JsonNode *data) {
+    JsonObject *obj = (data != NULL && JSON_NODE_HOLDS_OBJECT(data))
+                          ? json_node_get_object(data) : NULL;
+    if (self->agent_panel == NULL) {
+        return;
+    }
+    if (g_strcmp0(event, "agent.update") == 0 && obj != NULL) {
+        if (json_object_has_member(obj, "update")) {
+            JsonNode *update_node = json_object_get_member(obj, "update");
+            if (JSON_NODE_HOLDS_OBJECT(update_node)) {
+                rh_agent_panel_handle_update(self->agent_panel,
+                                             json_node_get_object(update_node));
+            }
+        }
+    } else if (g_strcmp0(event, "agent.permission.request") == 0 &&
+               obj != NULL) {
+        const char *request_id = json_object_get_string_member_with_default(
+            obj, "request_id", "");
+        if (request_id[0] == '\0') {
+            return;
+        }
+        JsonObject *tool_call = NULL;
+        if (json_object_has_member(obj, "tool_call")) {
+            JsonNode *node = json_object_get_member(obj, "tool_call");
+            if (JSON_NODE_HOLDS_OBJECT(node)) {
+                tool_call = json_node_get_object(node);
+            }
+        }
+        JsonArray *options = NULL;
+        if (json_object_has_member(obj, "options")) {
+            JsonNode *node = json_object_get_member(obj, "options");
+            if (JSON_NODE_HOLDS_ARRAY(node)) {
+                options = json_node_get_array(node);
+            }
+        }
+        if (rh_settings_get_agent_auto_approve(self->settings)) {
+            char *choice = pick_auto_approve_option(options);
+            if (choice != NULL) {
+                const char *title = tool_call != NULL
+                    ? json_object_get_string_member_with_default(
+                          tool_call, "title", "") : "";
+                char *note = g_strdup_printf("Auto-approved permission: %s",
+                    title[0] != '\0' ? title : "agent action");
+                rh_agent_panel_add_note(self->agent_panel, note, FALSE);
+                g_free(note);
+                on_agent_permission(request_id, choice, FALSE, self);
+                g_free(choice);
+            } else {
+                on_agent_permission(request_id, NULL, TRUE, self);
+            }
+        } else {
+            rh_agent_panel_show_permission(self->agent_panel, request_id,
+                                           tool_call, options);
+        }
+    } else if (g_strcmp0(event, "agent.prompt.finished") == 0) {
+        self->agent_prompt_in_flight = FALSE;
+        rh_agent_panel_prompt_finished(self->agent_panel, obj);
+    } else if (g_strcmp0(event, "agent.file.written") == 0 && obj != NULL) {
+        const char *path = json_object_get_string_member_with_default(
+            obj, "path", "");
+        if (path[0] != '\0') {
+            RhEditorTab *tab = find_tab_by_path(self, path);
+            if (tab != NULL && !rh_editor_is_dirty(tab->editor)) {
+                GError *error = NULL;
+                if (rh_editor_load_file(tab->editor, path, &error)) {
+                    refresh_tab_label(self, tab);
+                    if (self->lsp != NULL) {
+                        rh_lsp_bridge_document_changed(self->lsp, tab->editor);
+                        rh_lsp_bridge_document_saved(self->lsp, tab->editor);
+                    }
+                }
+                g_clear_error(&error);
+            }
+        }
+    } else if (g_strcmp0(event, "agent.exited") == 0) {
+        if (self->agent_ready || self->agent_starting) {
+            self->agent_ready = FALSE;
+            self->agent_starting = FALSE;
+            g_clear_pointer(&self->agent_session_id, g_free);
+            rh_agent_panel_set_status(self->agent_panel, "stopped", FALSE);
+            if (self->agent_prompt_in_flight) {
+                self->agent_prompt_in_flight = FALSE;
+                rh_agent_panel_add_note(self->agent_panel,
+                                        "Agent process exited", TRUE);
+                rh_agent_panel_set_prompt_running(self->agent_panel, FALSE);
+            }
+        }
+    } else if (g_strcmp0(event, "agent.log") == 0 && obj != NULL) {
+        int level = (int)json_object_get_int_member_with_default(obj, "level", 3);
+        const char *message = json_object_get_string_member_with_default(
+            obj, "message", "");
+        if (level <= 2 && message[0] != '\0') {
+            GString *line = g_string_new("[agent] ");
+            g_string_append(line, message);
+            append_output(self, line->str);
+            g_string_free(line, TRUE);
+        }
+    }
+}
+
+static void on_agent_panel_send(const char *text, gboolean attach_file,
+                                gpointer user_data) {
+    RhApp *self = user_data;
+    if (self->agent_ready) {
+        agent_send_prompt_now(self, text, attach_file);
+        return;
+    }
+    if (self->agent_starting) {
+        return; /* send is disabled while starting; ignore stray clicks */
+    }
+    if (self->workspace == NULL) {
+        rh_agent_panel_add_note(self->agent_panel,
+                                "Open a folder before using the agent", TRUE);
+        rh_agent_panel_set_prompt_running(self->agent_panel, FALSE);
+        return;
+    }
+    agent_clear_pending(self);
+    self->pending_agent_text = g_strdup(text);
+    self->pending_agent_attach = attach_file;
+    agent_start(self);
+}
+
+static void on_agent_panel_cancel(gpointer user_data) {
+    RhApp *self = user_data;
+    if (!self->agent_ready || self->engine == NULL ||
+        !rh_engine_is_running(self->engine)) {
+        return;
+    }
+    JsonObject *params = json_object_new();
+    agent_call(self, "agent.cancel", params, on_agent_cancel_response, self);
+}
+
+static void on_agent_panel_new_session(gpointer user_data) {
+    RhApp *self = user_data;
+    if (self->agent_panel == NULL) {
+        return;
+    }
+    if (self->agent_prompt_in_flight) {
+        rh_agent_panel_add_note(self->agent_panel,
+                                "Stop the running prompt before starting a new chat",
+                                TRUE);
+        return;
+    }
+    agent_clear_pending(self);
+    rh_agent_panel_clear(self->agent_panel);
+    rh_agent_panel_set_prompt_running(self->agent_panel, FALSE);
+    if (self->agent_ready) {
+        JsonObject *params = json_object_new();
+        agent_call(self, "agent.newSession", params,
+                   on_agent_new_session_response, self);
+    } else if (!self->agent_starting) {
+        agent_start(self);
+    }
+}
+
+static void on_agent_panel_config_changed(const char *config_id,
+                                          const char *value,
+                                          gpointer user_data) {
+    RhApp *self = user_data;
+    if (!self->agent_ready || config_id == NULL || value == NULL) {
+        return;
+    }
+    JsonObject *params = json_object_new();
+    json_object_set_string_member(params, "config_id", config_id);
+    json_object_set_string_member(params, "value", value);
+    agent_call(self, "agent.setConfig", params, on_agent_config_response,
+               self);
+}
+
+static void on_agent_panel_permission(const char *request_id,
+                                      const char *option_id, gboolean cancelled,
+                                      gpointer user_data) {
+    on_agent_permission(request_id, option_id, cancelled, user_data);
+}
+
 /* ---- menu / actions setup -------------------------------------------- */
 
 static const char *const MENU_XML =
@@ -1460,6 +1997,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.toggle-sidebar</attribute></item>"
     "        <item><attribute name='label'>Toggle Output Panel</attribute>"
     "          <attribute name='action'>app.toggle-output</attribute></item>"
+    "        <item><attribute name='label'>Toggle Agent Panel</attribute>"
+    "          <attribute name='action'>app.toggle-agent</attribute></item>"
     "      </section>"
     "      <section>"
     "        <item><attribute name='label'>Settings…</attribute>"
@@ -1523,6 +2062,16 @@ static void on_toggle_output_change(GSimpleAction *action, GVariant *value,
     RhApp *self = user_data;
     gboolean visible = g_variant_get_boolean(value);
     gtk_widget_set_visible(self->output_panel, visible);
+    g_simple_action_set_state(action, value);
+}
+
+static void on_toggle_agent_change(GSimpleAction *action, GVariant *value,
+                                   gpointer user_data) {
+    RhApp *self = user_data;
+    gboolean visible = g_variant_get_boolean(value);
+    if (self->agent_pane != NULL) {
+        gtk_widget_set_visible(self->agent_pane, visible);
+    }
     g_simple_action_set_state(action, value);
 }
 
@@ -1638,6 +2187,10 @@ static GtkWidget *build_main_content(RhApp *self) {
     self->empty_label = gtk_label_new(
         "Welcome to ReichIDE\nOpen a folder (Ctrl+O) to get started.");
     gtk_label_set_justify(GTK_LABEL(self->empty_label), GTK_JUSTIFY_CENTER);
+    /* Wrap so the empty-state label does not force a wide GtkStack minimum
+     * width that would overflow narrow editor panes. */
+    gtk_label_set_wrap(GTK_LABEL(self->empty_label), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(self->empty_label), 32);
     gtk_widget_add_css_class(self->empty_label, "dim-label");
     gtk_stack_add_named(GTK_STACK(self->editor_stack), self->empty_label,
                         "empty");
@@ -1658,8 +2211,27 @@ static GtkWidget *build_main_content(RhApp *self) {
     gtk_paned_set_shrink_end_child(GTK_PANED(right_paned), FALSE);
     gtk_paned_set_position(GTK_PANED(right_paned), 470);
 
-    gtk_paned_set_end_child(GTK_PANED(self->main_paned), right_paned);
-    gtk_paned_set_position(GTK_PANED(self->main_paned), 260);
+    /* Center area: editor/output on the left, ACP agent panel on the right. */
+    GtkWidget *center_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_paned_set_start_child(GTK_PANED(center_paned), right_paned);
+    gtk_paned_set_resize_start_child(GTK_PANED(center_paned), TRUE);
+    gtk_paned_set_shrink_start_child(GTK_PANED(center_paned), FALSE);
+    RhAgentPanelCallbacks agent_callbacks = {
+        .send = on_agent_panel_send,
+        .cancel = on_agent_panel_cancel,
+        .new_session = on_agent_panel_new_session,
+        .config_changed = on_agent_panel_config_changed,
+        .permission = on_agent_panel_permission,
+    };
+    self->agent_panel = rh_agent_panel_new(&agent_callbacks, self);
+    self->agent_pane = rh_agent_panel_get_widget(self->agent_panel);
+    gtk_paned_set_end_child(GTK_PANED(center_paned), self->agent_pane);
+    gtk_paned_set_resize_end_child(GTK_PANED(center_paned), FALSE);
+    gtk_paned_set_shrink_end_child(GTK_PANED(center_paned), FALSE);
+    gtk_paned_set_position(GTK_PANED(center_paned), 360);
+
+    gtk_paned_set_end_child(GTK_PANED(self->main_paned), center_paned);
+    gtk_paned_set_position(GTK_PANED(self->main_paned), 240);
     return self->main_paned;
 }
 
@@ -1691,6 +2263,8 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
          .state = "true", .change_state = on_toggle_sidebar_change},
         {.name = "toggle-output", .activate = NULL,
          .state = "true", .change_state = on_toggle_output_change},
+        {.name = "toggle-agent", .activate = NULL,
+         .state = "true", .change_state = on_toggle_agent_change},
         {.name = "settings", .activate = action_settings},
         {.name = "gradle-sync", .activate = action_gradle_sync},
         {.name = "gradle-run", .activate = action_gradle_run},
@@ -1852,6 +2426,12 @@ void rh_app_free(RhApp *self) {
     if (self == NULL) {
         return;
     }
+    if (self->agent_panel != NULL) {
+        rh_agent_panel_free(self->agent_panel);
+        self->agent_panel = NULL;
+    }
+    g_clear_pointer(&self->agent_session_id, g_free);
+    agent_clear_pending(self);
     if (self->lsp != NULL) {
         rh_lsp_bridge_free(self->lsp);
         self->lsp = NULL;

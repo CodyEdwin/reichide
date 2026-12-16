@@ -33,7 +33,7 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 | --- | --- | --- |
 | `core` | util, settings, workspace, syntax, textpos | pure GLib modules; no GTK; unit-tested |
 | `engine` | engine.c | spawn Java engine, line framing, pending response table, event dispatch |
-| `ui` | theme, editor, project_tree, settings_dialog, lsp_bridge, app | GTK4 widgets, controller and LSP glue |
+| `ui` | theme, editor, project_tree, settings_dialog, lsp_bridge, agent_panel, app | GTK4 widgets, controller, LSP/ACP glue |
 
 All public C types are opaque structs (`Rh*`) with explicit ownership in
 headers. `ui/app.c` owns the window, tabs (`RhEditorTab`), settings, project
@@ -50,13 +50,15 @@ the scanned `RhNode` tree.
 | `gradle.tooling` | Tooling API implementation (sync/run/cancel, streaming output) |
 | `jdk` | JdkDiscovery: full JDK vs JRE classification, Temurin preference, compiler/newest runtime selection |
 | `lsp` | jdtls discovery, Content-Length framing, LspConnection JSON-RPC, LspService lifecycle/document sync/generic request |
-| `agent` (planned) | opencode ACP lifecycle, sessions, permissions, streaming |
+| `agent` | OpencodeDiscovery, AcpFraming, AcpConnection (async responders), AcpService (sessions/prompt/cancel/config/permissions/fs sandbox) |
 
 ## Data formats
 
 - Settings: `~/.config/reichide/settings.ini` (GKeyFile groups `general`,
   `editor`, `gradle`, `agent`, `jdtls`, `window`), written atomically.
 - Engine protocol: `docs/PROTOCOL.md` (one compact JSON object per line).
+- Agent: `opencode acp` child owned by `AcpService`; conversations live only
+  in the UI transcript, sessions are resumeable inside opencode's own state.
 - jdtls workspace data: `~/.cache/reichide/jdtls/<sha256(workspace)[0:16]>`;
   jdtls runs on the newest installed runtime (Temurin 25) with project
   `JAVA_HOME`/runtimes set to the full compiler JDK (Temurin 21). opencode uses its own

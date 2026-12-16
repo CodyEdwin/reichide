@@ -137,6 +137,53 @@ void rh_theme_apply_css(const RhSettings *settings) {
         c->editor_bg, c->editor_fg, c->border,
         c->dim);
     g_free(family);
+    char *agent_css = g_strdup_printf(
+        ".rh-agent { background-color: %s; color: %s; }\n"
+        ".rh-agent-header { background-color: %s; color: %s;"
+        "  border-bottom: 1px solid %s; }\n"
+        ".rh-agent-title { font-weight: 600; color: %s; }\n"
+        ".rh-agent-scroll, .rh-agent-transcript { background-color: %s; }\n"
+        ".rh-agent-role { color: %s; font-size: 10px; font-weight: 600; }\n"
+        ".rh-agent-note { color: %s; font-size: 11px; }\n"
+        ".rh-agent-error { color: #e05a5a; font-size: 11px; }\n"
+        ".rh-agent-assistant { padding: 2px 6px; }\n"
+        ".rh-agent-thought { padding: 1px 6px; }\n"
+        ".rh-agent-thought-text { color: %s; font-style: italic;"
+        "  font-size: 11px; }\n"
+        ".rh-agent-text { color: %s; font-size: 12px; }\n"
+        ".rh-agent-user { background-color: %s; border: 1px solid %s;"
+        "  border-radius: 6px; padding: 5px 6px; margin: 2px 6px; }\n"
+        ".rh-agent-tool { background-color: %s; border: 1px solid %s;"
+        "  border-radius: 6px; padding: 5px 6px; margin: 3px 6px; }\n"
+        ".rh-agent-tool-title { font-weight: 600; color: %s; font-size: 11px; }\n"
+        ".rh-agent-permission { background-color: %s; border: 1px solid #f6a465;"
+        "  border-radius: 6px; padding: 6px; margin: 4px 6px; }\n"
+        ".rh-agent-input-frame { border: 1px solid %s; border-radius: 6px;"
+        "  background-color: %s; }\n"
+        ".rh-agent-input { background-color: %s; color: %s;"
+        "  font-family: monospace; font-size: 12px; padding: 4px; }\n"
+        ".rh-agent-usage { color: %s; font-size: 10px; }\n"
+        ".rh-agent-small-button { padding: 2px 8px; font-size: 11px; }\n"
+        ".rh-agent button { padding: 3px 8px; font-size: 11px; }\n",
+        c->panel_bg, c->fg,
+        c->bar_bg, c->fg, c->border,
+        c->fg,
+        c->editor_bg,
+        c->dim,
+        c->dim,
+        c->dim,
+        c->editor_fg,
+        c->panel_bg, c->border,
+        c->panel_bg, c->border,
+        c->fg,
+        c->panel_bg,
+        c->border, c->editor_bg,
+        c->editor_bg, c->editor_fg,
+        c->dim);
+    char *combined = g_strconcat(css, "\n", agent_css, NULL);
+    g_free(css);
+    g_free(agent_css);
+    css = combined;
 
     if (app_provider == NULL) {
         app_provider = gtk_css_provider_new();

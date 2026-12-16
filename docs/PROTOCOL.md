@@ -20,7 +20,7 @@ Server events:
 {"jsonrpc":"2.0","event":"gradle.output","data":{"stream":"stdout","line":"..."}}
 ```
 
-## Methods (0.2.0)
+## Methods (0.3.0)
 
 - `ping` → `{pong:true, engine_version}`
 - `engine.info` → runtime/Java info + discovered Gradle installations
@@ -52,6 +52,26 @@ Server events:
 jdtls runs on the newest installed runtime (Temurin 25); `JAVA_HOME`, `PATH`
 and `java.configuration.runtimes` for Gradle/projects use the best full
 compiler JDK (Temurin 21).
+
+### OpenCode ACP agent (0.3.0)
+
+- `agent.discover` (`opencode_binary?`) → `{found, installations?:[{path,version,source}], opencode?:{...}}`
+- `agent.start` (`workspace`, `opencode_binary?`, `model?`, `mode?`, `restart?`)
+  → `{workspace, opencode:{...}, session_id, config_options:[...],
+  protocol_version, agent_capabilities?, auth_methods?, prompt_in_flight}`
+  Starts `opencode acp`, performs initialize + session/new, applies model/mode.
+- `agent.stop` → `{stopped:boolean}`
+- `agent.newSession` → `{session_id, config_options}`
+- `agent.prompt` (`text?`, `blocks?:[]`, `context?:[{uri|path, name?}]`, `session_id?`)
+  → `{started:true, session_id}`; one prompt at a time (busy error -32001).
+- `agent.cancel` (`session_id?`) → `{cancelling:true}`
+- `agent.setConfig` (`config_id`, `value`, `session_id?`) → `{session_id, config_options}`
+- `agent.permissionRespond` (`request_id`, `option_id?`, `cancelled?`) → `{handled:boolean}`
+- Events: `agent.update {session_id, update}` (raw ACP session/update),
+  `agent.permission.request {request_id, session_id, tool_call, options}`,
+  `agent.prompt.finished {session_id, ok, stop_reason?, usage?, code?, error?}`,
+  `agent.file.written {path}`, `agent.log {level, message}`,
+  `agent.exited {message}`.
 
 Error codes: JSON-RPC -32700/-32600/-32601/-32602/-32603 plus -32000 server
 error, -32001 busy (build already running), -32002 cancelled.

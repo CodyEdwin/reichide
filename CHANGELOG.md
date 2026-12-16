@@ -2,6 +2,38 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.3.0 — 2026-12-15
+
+- **OpenCode ACP engine client** (`engine/.../agent`): `OpencodeDiscovery`
+  (PATH/fixed paths/explicit path + version probe), `AcpFraming` (bounded
+  newline-delimited JSON), `AcpConnection` (JSON-RPC with asynchronous
+  server-request responders), and `AcpService` managing `opencode acp`:
+  initialize/session/new/session/prompt/session/cancel/set_config_option,
+  streaming updates, single-flight prompts, config option tracking, and
+  `agent.discover|start|stop|newSession|prompt|cancel|setConfig|
+  permissionRespond` RPCs with `agent.update|permission.request|
+  prompt.finished|file.written|log|exited` events.
+- **ACP client-side methods**: `session/request_permission` is held open for
+  the UI; `fs/read_text_file` and `fs/write_text_file` are constrained to real
+  paths inside the workspace (rejects symlink escapes and outside writes);
+  terminal capability is advertised as unsupported and rejected cleanly.
+- **Agent chat panel** (`ui/agent_panel`): streaming assistant/thought
+  bubbles, tool-call cards with locations/content, plan card, permission cards
+  with allow/reject/cancel buttons, model/effort/mode config popover with
+  ellipsized dropdowns, token usage, command hints, multiline prompt input
+  (Enter sends, Shift+Enter newline), attach-active-file context, New Chat,
+  Stop, and status. Layout integrates a toggleable right-hand panel with
+  wrapped empty-state label; lazy agent start on first prompt or New Chat;
+  auto-approve setting; workspace switch stops the agent; agent file writes
+  reload clean open editors and notify jdtls; settings changes restart it.
+- **Engine fix**: Gson now serializes explicit JSON null members so ACP
+  `result: null` responses are valid JSON-RPC.
+- Tests: ACP framing/connection (async permission responder + notifications),
+  ACP service against a scripted fake agent (permissions, fs sandbox and
+  outside-write rejection, config options, new session, busy/cancel/stop) and
+  real `opencode acp` handshake/config test. `make test`: 19 C + 19 Java tests
+  (38 total).
+
 ## 0.2.0 — 2026-12-15
 
 - **Eclipse Temurin JDK policy**: pinned `packaging/install-temurin.sh`

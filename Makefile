@@ -7,7 +7,7 @@
 #   engine/src/   Java engine packages (protocol, gradle, util)
 #   tests/        C unit/integration tests; engine/tests/ Java test suite
 #   packaging/    desktop entry and icon assets
-VERSION := 0.2.0
+VERSION := 0.3.0
 PREFIX ?= /usr/local
 DESTDIR ?=
 
@@ -39,7 +39,7 @@ ENGINE_TEST_SRCS := $(shell find engine/tests -name '*.java')
 CORE_SRCS := src/core/util.c src/core/settings.c src/core/workspace.c src/core/syntax.c src/core/textpos.c
 APP_SRCS := $(CORE_SRCS) src/engine/engine.c \
             src/ui/theme.c src/ui/editor.c src/ui/project_tree.c \
-            src/ui/settings_dialog.c src/ui/lsp_bridge.c src/ui/app.c src/main.c
+            src/ui/settings_dialog.c src/ui/lsp_bridge.c src/ui/agent_panel.c src/ui/app.c src/main.c
 APP_OBJS := $(patsubst src/%.c,$(BUILD)/obj/%.o,$(APP_SRCS))
 CORE_TEST_NAMES := util settings workspace syntax textpos
 CORE_TEST_BINS := $(addprefix $(BUILD)/test_,$(CORE_TEST_NAMES))

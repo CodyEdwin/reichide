@@ -132,3 +132,7 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   (`lsp.*`), semantic highlighting, diagnostics, hover/definition/references/
   completion/format/rename in the editor, LSP bridge + UTF-16 position tests,
   real jdtls integration test.
+- 0.3.0 — OpenCode ACP engine client (`agent.*`, async permissions, fs
+  sandbox), GTK agent chat panel (streaming bubbles, tool/plan/permission
+  cards, config popover, attach file, lazy lifecycle), fake-agent + real
+  opencode tests.
