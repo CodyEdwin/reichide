@@ -187,3 +187,7 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   stale response guards), automatic 450 ms mouse-dwell hover popup, in-editor
   overlay popups that keep focus in the text view, ordered didChange flushing
   before dependent LSP requests, header-aware incremental builds.
+- 0.20.0 — JDT snippet support and `core/snippet` expansion with type-aware
+  parameter defaults (`println("")` caret in quotes, `max(0, 0)` selection,
+  varargs omission), String-first overload ordering, smart typing pairs/wrap/
+  skip/backspace/brace-Enter, and automatic signature-help overlay popup.

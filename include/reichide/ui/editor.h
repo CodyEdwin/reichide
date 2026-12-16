@@ -131,6 +131,11 @@ void rh_editor_show_popup(RhEditor *self, const char *text);
 void rh_editor_show_popup_at(RhEditor *self, int char_offset,
                              const char *text);
 void rh_editor_hide_popup(RhEditor *self);
+/* Parameter/signature hint popup anchored near @char_offset; stays visible
+ * while typing arguments until Escape/Enter/')'/click. */
+void rh_editor_show_signature_at(RhEditor *self, int char_offset,
+                                 const char *text);
+void rh_editor_hide_signature(RhEditor *self);
 
 /* Inline LSP completion popup anchored under the cursor. The popup filters
  * rows against the identifier prefix before the cursor as the user types;

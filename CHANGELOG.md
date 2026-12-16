@@ -2,6 +2,45 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.20.0 — 2026-12-16
+
+- **Eclipse-style parameterized completion templates.** Engine now advertises
+  LSP `snippetSupport` plus JDT `completion.postfix.enabled`,
+  `completion.overwrite` and `edit.smartSemicolonDetection.enabled`; new pure
+  `core/snippet` module expands JDT snippets (`${1:x}`, choices, nested
+  placeholders, escapes, `$0`, varargs omission) into plain text plus a
+  selection range, with unit tests. Method/constructor acceptance now inserts
+  the full call and semicolon with type-aware placeholders: `String`/`CharSequence`
+  -> `""` with caret inside the quotes, `char` -> `''`, booleans -> `false`,
+  numbers -> `0`/`0.0f`/`0.0`, arrays -> `new T[0]`, references -> `null`;
+  trailing varargs omitted (`printf("")` instead of `printf("", )`); no-arg
+  calls place caret inside `()`. Example: accept `println(String x)` after
+  typing `printl` -> `println("");` with caret between quotes; typing `hello`
+  yields `println("hello");`.
+- **Overload ordering.** Within an overload group a `String`-first signature is
+  selected by default (e.g. `println(String x)` over `println()` /
+  `println(Object)` for `System.out.printl`), while preserving server order for
+  other groups. Completion range adjustment still handles extra typed prefix
+  characters without duplication.
+- **Smart Java typing.** Editor pair insertion for `()`, `[]`, `{}`, `""`, `''`
+  with caret inside; selection wrapping; typing a closing delimiter skips over
+  the matching existing one; Backspace between a matching pair deletes both;
+  Enter between `{}` expands to a properly indented blank block with caret on
+  the inner line. Programmatic edits remain undoable and keep LSP document sync
+  intact.
+- **Automatic parameter hints.** Signature-help results now have a dedicated
+  in-editor overlay popup (separate from hover), auto-requested after typing
+  `(` or `,` and still available on Ctrl+Shift+Space; popup persists while
+  typing arguments and hides on Escape, Enter, `)` or `;`. Messages are
+  formatted with the active signature/parameter marker.
+- **Tests and verification.** Added `core/snippet` with 4 unit tests (total
+  now 59 C + 20 Java = 79 tests); live-verified with real jdtls under X11:
+  `System.out.printl` highlighted `println(String x)`, Enter produced
+  `println("");` with caret between quotes, typing `hello` and saving produced
+  `System.out.println("hello");`; smart typing produced `("x")` from
+  `("x"` + skip over `"` / `)`; overload popup ordering verified. `make test`
+  passes 59 C + 20 Java tests (79 total); smoke clean; version 0.20.0.
+
 ## 0.19.0 — 2026-12-16
 
 - **Eclipse-style inline Java completion.** Typing `.` or identifier characters

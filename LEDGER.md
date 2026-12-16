@@ -327,3 +327,23 @@ Append-only narrative of decisions, incidents and verified results.
   `System.out` without duplication, hovering `out` after ready showed
   `PrintStream out` docs, manual Ctrl+Space worked, focus stayed in editor.
   `make test` passes 55 C + 20 Java tests (75 total); smoke clean; version 0.19.0.
+
+- **2026-12-16 — 0.20.0 Eclipse parameterized completion templates + smart typing.**
+  Added `core/snippet` (snippet parser with placeholders/choices/escapes/varargs
+  omission and UTF-8-safe selection; Java default-literal generator and
+  completion-label parameter-type parser) with `test_snippet` (4 tests).
+  LspService now advertises `snippetSupport=true` and enables postfix/overwrite/
+  smart-semicolon settings. `lsp_bridge_apply_completion` expands snippet
+  `textEdit.newText`, maps placeholders to type-aware defaults (`String`->`""`
+  caret inside quotes, `char`->`''`, booleans/numbers/arrays/refs), preserves
+  additionalTextEdits offset math and applies selection/caret after edits.
+  Completion overload groups reorder String-first signatures first in app.
+  Editor smart typing added pair insert (`() [] {} "" ''`), selection wrapping,
+  closing-delimiter skip, pair-aware Backspace and indented brace Enter.
+  Added dedicated overlay signature popup with auto signature-help request after
+  `(`/`,` and Ctrl+Shift+Space fallback. Live-verified real jdtls under X11:
+  `System.out.printl` popup selected `println(String x)`; accepting inserted
+  `println("");` with caret between quotes; typed `hello` + saved produced
+  `System.out.println("hello");`; smart typing produced `("x")` from `(` + `"x"`
+  + skip-over; tests `make test` passes 59 C + 20 Java (79 total); smoke clean;
+  version 0.20.0.

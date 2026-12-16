@@ -125,8 +125,9 @@ struct _RhApp {
     char *pending_agent_text;
     gboolean pending_agent_attach;
 
-    /* Java editor inline completion / mouse hover */
+    /* Java editor inline completion / mouse hover / signature hints */
     guint completion_trigger_source;
+    guint signature_trigger_source;
     int completion_pending_offset;
     RhEditor *completion_pending_editor;
     gboolean completion_manual_request;
@@ -226,6 +227,8 @@ static void on_editor_hover(RhEditor *editor, int char_offset,
                             gpointer user_data);
 static void app_dismiss_editor_popups(RhApp *self);
 static void app_clear_completion_result(RhApp *self);
+static void schedule_auto_signature(RhApp *self, RhEditor *editor);
+static void app_cancel_signature_timer(RhApp *self);
 
 static const char *const APP_ACCELS[][2] = {
     {"app.open-workspace", "<Control>o"},
@@ -850,6 +853,7 @@ static void destroy_tab(RhApp *self, RhEditorTab *tab, gboolean free_editor) {
         g_source_remove(self->completion_trigger_source);
         self->completion_trigger_source = 0;
     }
+    app_cancel_signature_timer(self);
     if (self->completion_pending_editor == tab->editor) {
         self->completion_pending_editor = NULL;
         self->completion_pending_offset = -1;
@@ -2570,6 +2574,51 @@ static void app_cancel_completion_timer(RhApp *self) {
     }
 }
 
+static void app_cancel_signature_timer(RhApp *self) {
+    if (self->signature_trigger_source != 0) {
+        g_source_remove(self->signature_trigger_source);
+        self->signature_trigger_source = 0;
+    }
+}
+
+static gboolean on_signature_trigger_timeout(gpointer user_data) {
+    RhApp *self = user_data;
+    self->signature_trigger_source = 0;
+    RhEditor *editor = active_editor(self);
+    if (editor == NULL || editor != active_editor(self) ||
+        !rh_lsp_bridge_is_ready(self->lsp) ||
+        !editor_is_java_source(editor)) {
+        return G_SOURCE_REMOVE;
+    }
+    gunichar prev = 0;
+    if (!editor_char_before_cursor(editor, &prev) ||
+        (prev != '(' && prev != ',')) {
+        return G_SOURCE_REMOVE;
+    }
+    rh_lsp_bridge_signature_help(self->lsp, editor);
+    return G_SOURCE_REMOVE;
+}
+
+static void schedule_auto_signature(RhApp *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || editor != active_editor(self)) {
+        return;
+    }
+    app_cancel_signature_timer(self);
+    if (!rh_lsp_bridge_is_ready(self->lsp) ||
+        !editor_is_java_source(editor)) {
+        return;
+    }
+    gunichar prev = 0;
+    if (!editor_char_before_cursor(editor, &prev)) {
+        return;
+    }
+    if (prev != '(' && prev != ',') {
+        return;
+    }
+    self->signature_trigger_source = g_timeout_add(
+        60, on_signature_trigger_timeout, self);
+}
+
 static void app_clear_completion_result(RhApp *self) {
     if (self == NULL) {
         return;
@@ -2586,12 +2635,14 @@ static void app_clear_completion_result(RhApp *self) {
 
 static void app_dismiss_editor_popups(RhApp *self) {
     app_cancel_completion_timer(self);
+    app_cancel_signature_timer(self);
     if (self->tabs != NULL) {
         for (guint i = 0; i < self->tabs->len; i++) {
             RhEditorTab *tab = g_ptr_array_index(self->tabs, i);
             if (tab != NULL && tab->editor != NULL) {
                 rh_editor_hide_completions(tab->editor);
                 rh_editor_hide_popup(tab->editor);
+                rh_editor_hide_signature(tab->editor);
             }
         }
     }
@@ -2628,6 +2679,7 @@ static void on_editor_edit(RhEditor *editor, gpointer user_data) {
         return;
     }
     schedule_auto_completion(tab->app, editor);
+    schedule_auto_signature(tab->app, editor);
 }
 
 static void on_editor_hover(RhEditor *editor, int char_offset,
@@ -2723,6 +2775,19 @@ static void on_lsp_log(const char *message, gpointer user_data) {
     if (message != NULL && message[0] != '\0') {
         append_output(self, message);
     }
+}
+
+static void on_lsp_signature(RhEditor *editor, const char *text,
+                             int anchor_offset, gpointer user_data) {
+    RhApp *self = user_data;
+    if (editor == NULL || editor != active_editor(self)) {
+        return;
+    }
+    if (text == NULL || text[0] == '\0') {
+        rh_editor_hide_signature(editor);
+        return;
+    }
+    rh_editor_show_signature_at(editor, anchor_offset, text);
 }
 
 static void on_lsp_hover(RhEditor *editor, const char *text,
@@ -3570,6 +3635,84 @@ static void on_editor_completion_accept(RhEditor *editor, int index,
     app_clear_completion_result(self);
 }
 
+static const char *completion_item_label(JsonNode *node) {
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+        return "";
+    }
+    return json_object_get_string_member_with_default(
+        json_node_get_object(node), "label", "");
+}
+
+/* Group overloads by the method/constructor name before the first '('.
+ * Non-callable items (fields, keywords, classes) group by full label. */
+static gboolean completion_items_same_group(JsonNode *a, JsonNode *b) {
+    const char *la = completion_item_label(a);
+    const char *lb = completion_item_label(b);
+    const char *oa = strchr(la, '(');
+    const char *ob = strchr(lb, '(');
+    gsize lena = oa != NULL ? (gsize)(oa - la) : strlen(la);
+    gsize lenb = ob != NULL ? (gsize)(ob - lb) : strlen(lb);
+    if (lena != lenb) {
+        return FALSE;
+    }
+    return strncmp(la, lb, lena) == 0;
+}
+
+/* Within an overload group, prefer a signature whose first parameter is a
+ * String (for example println(String x) for System.out.printl), so Enter
+ * produces println("") with the caret inside the quotes. */
+static gboolean completion_item_prefers_string_arg(JsonNode *node) {
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+        return FALSE;
+    }
+    const char *label = completion_item_label(node);
+    const char *open = strchr(label, '(');
+    if (open == NULL) {
+        return FALSE;
+    }
+    open++;
+    while (*open == ' ') {
+        open++;
+    }
+    return g_str_has_prefix(open, "String ") ||
+           g_str_has_prefix(open, "String)") ||
+           g_str_has_prefix(open, "String,") ||
+           g_str_has_prefix(open, "String...");
+}
+
+/* Reorder overload runs so a String-first overload is selected by default. */
+static GPtrArray *completion_order_items(GPtrArray *items) {
+    if (items == NULL) {
+        return NULL;
+    }
+    GPtrArray *ordered = g_ptr_array_new();
+    guint n = items->len;
+    guint i = 0;
+    while (i < n) {
+        JsonNode *first = g_ptr_array_index(items, i);
+        guint j = i + 1;
+        while (j < n &&
+               completion_items_same_group(
+                   first, g_ptr_array_index(items, j))) {
+            j++;
+        }
+        for (guint k = i; k < j; k++) {
+            JsonNode *item = g_ptr_array_index(items, k);
+            if (completion_item_prefers_string_arg(item)) {
+                g_ptr_array_add(ordered, item);
+            }
+        }
+        for (guint k = i; k < j; k++) {
+            JsonNode *item = g_ptr_array_index(items, k);
+            if (!completion_item_prefers_string_arg(item)) {
+                g_ptr_array_add(ordered, item);
+            }
+        }
+        i = j;
+    }
+    return ordered;
+}
+
 static void on_lsp_completion(RhEditor *editor, JsonNode *result,
                               int request_offset, gpointer user_data) {
     RhApp *self = user_data;
@@ -3624,6 +3767,9 @@ static void on_lsp_completion(RhEditor *editor, JsonNode *result,
         }
         return;
     }
+    GPtrArray *ordered = completion_order_items(items);
+    g_ptr_array_unref(items);
+    items = ordered;
     app_clear_completion_result(self);
     self->completion_result = copy;
     self->completion_items = items;
@@ -6015,6 +6161,7 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
         .status = on_lsp_status,
         .log = on_lsp_log,
         .hover = on_lsp_hover,
+        .signature = on_lsp_signature,
         .locations = on_lsp_locations,
         .completion = on_lsp_completion,
         .symbols = on_lsp_symbols,
@@ -6046,6 +6193,7 @@ void rh_app_free(RhApp *self) {
         self->agent_panel = NULL;
     }
     app_cancel_completion_timer(self);
+    app_cancel_signature_timer(self);
     app_clear_completion_result(self);
     self->completion_pending_editor = NULL;
     g_clear_pointer(&self->agent_session_id, g_free);

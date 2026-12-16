@@ -52,6 +52,8 @@ struct _RhEditor {
     guint highlight_source;
     guint gutter_source;
     GtkWidget *popup;
+    GtkWidget *signature_popup;
+    GtkWidget *signature_label;
     gboolean programmatic;
 
     /* inline completion popup */
@@ -638,6 +640,28 @@ static gboolean char_before_cursor(RhEditor *self, int cursor,
     return TRUE;
 }
 
+static gboolean char_at_cursor(RhEditor *self, int cursor, gunichar *out) {
+    char *text = rh_editor_get_text(self, NULL);
+    if (text == NULL) {
+        return FALSE;
+    }
+    int count = (int)g_utf8_strlen(text, -1);
+    if (cursor < 0) {
+        cursor = 0;
+    }
+    if (cursor >= count) {
+        g_free(text);
+        return FALSE;
+    }
+    const char *p = g_utf8_offset_to_pointer(text, cursor);
+    gunichar ch = g_utf8_get_char(p);
+    g_free(text);
+    if (out != NULL) {
+        *out = ch;
+    }
+    return TRUE;
+}
+
 static char *completion_prefix(RhEditor *self, int cursor) {
     char *text = rh_editor_get_text(self, NULL);
     if (text == NULL) {
@@ -1014,6 +1038,7 @@ void rh_editor_show_completions(RhEditor *self,
         return;
     }
     rh_editor_hide_popup(self);
+    rh_editor_hide_signature(self);
     ensure_completion_popup(self);
     rh_editor_hide_completions(self);
     self->completion_accept_cb = on_accept;
@@ -1181,6 +1206,7 @@ static void on_text_clicked(GtkGestureClick *gesture, int n_press,
     cancel_hover_timer(self);
     self->hover_target_offset = -1;
     rh_editor_hide_popup(self);
+    rh_editor_hide_signature(self);
     if (self->completion_showing) {
         rh_editor_hide_completions(self);
     }
@@ -1235,6 +1261,161 @@ static void on_mark_set(GtkTextBuffer *buffer, GtkTextIter *iter,
 
 /* ---- key handling ---------------------------------------------------- */
 
+static gboolean key_is_open_pair(guint keyval, gunichar *open,
+                                 gunichar *close) {
+    switch (keyval) {
+    case GDK_KEY_parenleft:
+        *open = '('; *close = ')'; return TRUE;
+    case GDK_KEY_bracketleft:
+        *open = '['; *close = ']'; return TRUE;
+    case GDK_KEY_braceleft:
+        *open = '{'; *close = '}'; return TRUE;
+    case GDK_KEY_quotedbl:
+        *open = '"'; *close = '"'; return TRUE;
+    case GDK_KEY_apostrophe:
+        *open = '\''; *close = '\''; return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static gboolean key_is_closing_char(guint keyval, gunichar *close) {
+    switch (keyval) {
+    case GDK_KEY_parenright:
+        *close = ')'; return TRUE;
+    case GDK_KEY_bracketright:
+        *close = ']'; return TRUE;
+    case GDK_KEY_braceright:
+        *close = '}'; return TRUE;
+    case GDK_KEY_quotedbl:
+        *close = '"'; return TRUE;
+    case GDK_KEY_apostrophe:
+        *close = '\''; return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static gboolean selection_is_active(RhEditor *self) {
+    int start = 0;
+    int end = 0;
+    return rh_editor_get_selection(self, &start, &end) && end > start;
+}
+
+/* Eclipse-style smart typing: pair insertion/wrapping, skip over closing
+ * characters, pair-aware backspace, and brace expansion on Enter. */
+static gboolean editor_smart_typing(RhEditor *self, guint keyval) {
+    if (self == NULL || self->buffer == NULL) {
+        return FALSE;
+    }
+    int cursor = rh_editor_get_cursor_offset(self);
+    gboolean has_selection = selection_is_active(self);
+    if (keyval == GDK_KEY_BackSpace && !has_selection) {
+        gunichar prev = 0;
+        gunichar next = 0;
+        if (char_before_cursor(self, cursor, &prev) &&
+            char_at_cursor(self, cursor, &next)) {
+            gboolean pair = (prev == '(' && next == ')') ||
+                            (prev == '[' && next == ']') ||
+                            (prev == '{' && next == '}') ||
+                            (prev == '"' && next == '"') ||
+                            (prev == '\'' && next == '\'');
+            if (pair) {
+                rh_editor_replace_range(self, cursor - 1, cursor + 1, "");
+                rh_editor_select_range(self, cursor - 1, cursor - 1);
+                return TRUE;
+            }
+        }
+        return FALSE;
+    }
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        if (has_selection || !self->auto_indent) {
+            return FALSE;
+        }
+        gunichar prev = 0;
+        gunichar next = 0;
+        if (!char_before_cursor(self, cursor, &prev) ||
+            !char_at_cursor(self, cursor, &next) || prev != '{' ||
+            next != '}') {
+            return FALSE;
+        }
+        GtkTextIter cursor_iter;
+        gtk_text_buffer_get_iter_at_offset(self->buffer, &cursor_iter, cursor);
+        GtkTextIter line_start = cursor_iter;
+        gtk_text_iter_set_line_offset(&line_start, 0);
+        char *line = gtk_text_buffer_get_text(self->buffer, &line_start,
+                                              &cursor_iter, FALSE);
+        GString *indent = g_string_new(NULL);
+        for (const char *p = line; *p == ' ' || *p == '\t'; p++) {
+            g_string_append_c(indent, *p);
+        }
+        g_free(line);
+        char *unit = NULL;
+        if (self->insert_spaces) {
+            unit = g_strnfill((gsize)MAX(1, self->tab_width), ' ');
+        } else {
+            unit = g_strdup("\t");
+        }
+        GString *insert = g_string_new("\n");
+        g_string_append(insert, indent->str);
+        g_string_append(insert, unit);
+        g_string_append_c(insert, '\n');
+        g_string_append(insert, indent->str);
+        int indent_chars = (int)g_utf8_strlen(indent->str, -1);
+        int unit_chars = (int)g_utf8_strlen(unit, -1);
+        rh_editor_replace_range(self, cursor, cursor, insert->str);
+        int target = cursor + 1 + indent_chars + unit_chars;
+        rh_editor_select_range(self, target, target);
+        g_string_free(insert, TRUE);
+        g_string_free(indent, TRUE);
+        g_free(unit);
+        return TRUE;
+    }
+    gunichar close = 0;
+    if (key_is_closing_char(keyval, &close) && !has_selection) {
+        gunichar next = 0;
+        if (char_at_cursor(self, cursor, &next) && next == close) {
+            rh_editor_select_range(self, cursor + 1, cursor + 1);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_parenright || keyval == GDK_KEY_bracketright ||
+            keyval == GDK_KEY_braceright) {
+            return FALSE;
+        }
+    }
+    gunichar open = 0;
+    gunichar pair_close = 0;
+    if (!key_is_open_pair(keyval, &open, &pair_close)) {
+        return FALSE;
+    }
+    if (has_selection) {
+        int start = 0;
+        int end = 0;
+        if (!rh_editor_get_selection(self, &start, &end) || end <= start) {
+            return FALSE;
+        }
+        char *selected = rh_editor_get_selection_text(self);
+        char *open_str = g_strdup_printf("%c", (char)open);
+        char *close_str = g_strdup_printf("%c", (char)pair_close);
+        char *wrapped = g_strconcat(open_str, selected, close_str, NULL);
+        int selected_chars = (int)g_utf8_strlen(selected, -1);
+        rh_editor_replace_range(self, start, end, wrapped);
+        rh_editor_select_range(self, start + 1, start + 1 + selected_chars);
+        g_free(wrapped);
+        g_free(open_str);
+        g_free(close_str);
+        g_free(selected);
+        return TRUE;
+    }
+    char pair[3] = {(char)open, (char)pair_close, '\0'};
+    rh_editor_replace_range(self, cursor, cursor, pair);
+    rh_editor_select_range(self, cursor + 1, cursor + 1);
+    if (self->edit_cb != NULL) {
+        self->edit_cb(self, self->edit_user_data);
+    }
+    return TRUE;
+}
+
 static gboolean on_key_pressed(GtkEventControllerKey *controller,
                                guint keyval, guint keycode,
                                GdkModifierType state, gpointer user_data) {
@@ -1270,6 +1451,21 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller,
         }
     }
     hide_hover_on_edit(self);
+    if (self->signature_popup != NULL &&
+        gtk_widget_get_visible(self->signature_popup)) {
+        if (keyval == GDK_KEY_Escape) {
+            rh_editor_hide_signature(self);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter ||
+            keyval == GDK_KEY_parenright || keyval == GDK_KEY_semicolon) {
+            rh_editor_hide_signature(self);
+        }
+    }
+    if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK)) == 0 &&
+        editor_smart_typing(self, keyval)) {
+        return TRUE;
+    }
     if (keyval == GDK_KEY_ISO_Left_Tab ||
         ((state & GDK_SHIFT_MASK) != 0 && keyval == GDK_KEY_Tab)) {
         rh_editor_indent_lines(self, TRUE);
@@ -1404,6 +1600,8 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     self->completion_scroll = NULL;
     self->completion_list = NULL;
     self->popup = NULL;
+    self->signature_popup = NULL;
+    self->signature_label = NULL;
 }
 
 RhEditor *rh_editor_new(const RhSettings *settings) {
@@ -1875,6 +2073,7 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
         self->root == NULL || text == NULL) {
         return;
     }
+    rh_editor_hide_signature(self);
     if (self->popup == NULL) {
         self->popup = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         gtk_widget_add_css_class(self->popup, "rh-hover");
@@ -1947,6 +2146,73 @@ void rh_editor_hide_popup(RhEditor *self) {
     if (self != NULL && self->popup != NULL) {
         gtk_widget_set_visible(self->popup, FALSE);
     }
+}
+
+void rh_editor_hide_signature(RhEditor *self) {
+    if (self != NULL && self->signature_popup != NULL) {
+        gtk_widget_set_visible(self->signature_popup, FALSE);
+    }
+}
+
+void rh_editor_show_signature_at(RhEditor *self, int char_offset,
+                                 const char *text) {
+    if (self == NULL || self->root == NULL || self->buffer == NULL ||
+        self->text_view == NULL) {
+        return;
+    }
+    if (text == NULL || text[0] == '\0') {
+        rh_editor_hide_signature(self);
+        return;
+    }
+    rh_editor_hide_popup(self);
+    if (self->signature_popup == NULL) {
+        self->signature_popup = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_add_css_class(self->signature_popup, "rh-hover");
+        gtk_widget_set_halign(self->signature_popup, GTK_ALIGN_START);
+        gtk_widget_set_valign(self->signature_popup, GTK_ALIGN_START);
+        gtk_widget_set_can_target(self->signature_popup, FALSE);
+        self->signature_label = gtk_label_new("");
+        gtk_label_set_wrap(GTK_LABEL(self->signature_label), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(self->signature_label), 0.0f);
+        gtk_widget_set_margin_top(self->signature_label, 5);
+        gtk_widget_set_margin_bottom(self->signature_label, 5);
+        gtk_widget_set_margin_start(self->signature_label, 8);
+        gtk_widget_set_margin_end(self->signature_label, 8);
+        gtk_widget_set_can_target(self->signature_label, FALSE);
+        gtk_box_append(GTK_BOX(self->signature_popup), self->signature_label);
+        gtk_overlay_add_overlay(GTK_OVERLAY(self->root), self->signature_popup);
+        gtk_widget_set_visible(self->signature_popup, FALSE);
+    }
+    gtk_label_set_text(GTK_LABEL(self->signature_label), text);
+    int root_w = gtk_widget_get_width(self->root);
+    int root_h = gtk_widget_get_height(self->root);
+    int max_w = root_w > 0 ? MAX(180, MIN(620, root_w - 12)) : 620;
+    gtk_label_set_max_width_chars(GTK_LABEL(self->signature_label),
+                                  MAX(24, max_w / 7));
+    gtk_widget_set_visible(self->signature_popup, TRUE);
+    int min_w = 0, nat_w = 0, min_h = 0, nat_h = 0;
+    gtk_widget_measure(self->signature_popup, GTK_ORIENTATION_HORIZONTAL, -1,
+                       &min_w, &nat_w, NULL, NULL);
+    gtk_widget_measure(self->signature_popup, GTK_ORIENTATION_VERTICAL, nat_w,
+                       &min_h, &nat_h, NULL, NULL);
+    int count = gtk_text_buffer_get_char_count(self->buffer);
+    int offset = char_offset >= 0 ? MIN(char_offset, count)
+                                  : rh_editor_get_cursor_offset(self);
+    int x = 0;
+    int y = 0;
+    int h = 18;
+    editor_offset_to_overlay(self, offset, &x, &y, &h);
+    int left = x;
+    if (root_w > 0 && left + nat_w > root_w - 4) {
+        left = MAX(4, root_w - nat_w - 4);
+    }
+    int top = y + h + 2;
+    if (root_h > 0 && top + nat_h > root_h - 4) {
+        top = y - nat_h - 2 >= 4 ? y - nat_h - 2
+                                 : MAX(4, root_h - nat_h - 4);
+    }
+    gtk_widget_set_margin_start(self->signature_popup, MAX(0, left));
+    gtk_widget_set_margin_top(self->signature_popup, MAX(0, top));
 }
 
 gboolean rh_editor_select_range(RhEditor *self, int start_char, int end_char) {

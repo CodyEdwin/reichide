@@ -746,6 +746,9 @@ public final class LspService {
         java.addProperty("import.maven.useWrapper", false);
         java.addProperty("semanticHighlighting.enabled", true);
         java.addProperty("completion.enabled", true);
+        java.addProperty("completion.postfix.enabled", true);
+        java.addProperty("completion.overwrite", true);
+        java.addProperty("edit.smartSemicolonDetection.enabled", true);
         java.addProperty("signatureHelp.enabled", true);
         java.addProperty("referencesCodeLens.enabled", false);
         java.addProperty("implementationsCodeLens.enabled", false);
@@ -789,7 +792,7 @@ public final class LspService {
 
         JsonObject completion = Json.object();
         JsonObject completionItem = Json.object();
-        completionItem.addProperty("snippetSupport", false);
+        completionItem.addProperty("snippetSupport", true);
         JsonArray formats = new JsonArray();
         formats.add("plaintext");
         formats.add("markdown");

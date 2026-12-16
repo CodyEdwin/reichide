@@ -32,6 +32,9 @@ typedef void (*RhLspLogFunc)(const char *message, gpointer user_data);
  * character offset the request was made at (for popup placement). */
 typedef void (*RhLspHoverFunc)(RhEditor *editor, const char *text,
                                int anchor_offset, gpointer user_data);
+/* Signature-help formatted text; NULL/empty means hide the hint popup. */
+typedef void (*RhLspSignatureFunc)(RhEditor *editor, const char *text,
+                                   int anchor_offset, gpointer user_data);
 /* Definition/reference targets: list of file paths + line/character. */
 typedef void (*RhLspLocationsFunc)(RhEditor *source, JsonNode *locations,
                                    gpointer user_data);
@@ -56,6 +59,7 @@ typedef struct {
     RhLspStatusFunc status;
     RhLspLogFunc log;
     RhLspHoverFunc hover;
+    RhLspSignatureFunc signature;
     RhLspLocationsFunc locations;
     RhLspCompletionFunc completion;
     RhLspSymbolsFunc symbols;

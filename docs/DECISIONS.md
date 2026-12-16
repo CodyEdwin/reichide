@@ -427,3 +427,35 @@ prevents jdtls answering completion/hover from the stale pre-edit document when
 the 220 ms debounce has not yet fired, and applies to position features,
 formatting, code actions and document symbols. Clearing the bridge frees
 deferred request snapshots.
+
+## ADR-026: Snippet completion templates, smart typing and signature hints (2026-12-16)
+
+**Decision:** Advertise `snippetSupport=true` to jdtls and treat its snippet
+`textEdit.newText` as the source for parameterized completions. Pure string
+logic lives in `core/snippet`: it expands tabstops/placeholders (including
+choices, nested placeholders, escapes and `$0`) into plain text plus a
+character selection range, and provides Java literal defaults from parameter
+types parsed out of completion labels. Accepting `println(String x)` with the
+existing `printl` range replaced yields `println("");` with the caret collapsed
+between the quotes; `String`/`CharSequence` -> `""`, `char` -> `''`, numbers ->
+`0`/`0.0f`/`0.0`, booleans -> `false`, primitive/simple arrays -> `new T[0]`,
+other references -> `null`; trailing `...` varargs are omitted and the
+preceding separator removed. Existing extra prefix typed after the request is
+still covered by extending the replaced range. Overload runs with the same
+call name prefer a String-first signature first so Enter chooses
+`println(String)` rather than `println()`/`println(Object)`.
+
+**Smart typing:** In `ui/editor`, typing `(`/`[`/`{`/`"`/`'` inserts the pair
+with the caret inside (or wraps a selection); typing an existing closing
+delimiter skips over it; Backspace between matching pairs removes both; Enter
+between `{}` inserts an indented blank block and caret on the inner line.
+Programmatic edits go through `rh_editor_replace_range` so undo/LSP dirty
+tracking remain consistent.
+
+**Signature hints:** `lsp_bridge` has a dedicated signature callback and the
+editor a separate overlay popup (unlike hover it stays visible while typing
+arguments). After typing `(` or `,` the app schedules a 60 ms signature-help
+request (ordered behind document change sync); results show active
+signature/parameter markers and hide on Escape, Enter, `)` or `;`; manual
+Ctrl+Shift+Space requests the same popup. Completion snippets and smart typing
+also enable postfix/smart semicolon JDT settings.
