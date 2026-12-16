@@ -47,6 +47,11 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Manages the single Eclipse JDT LS child process and LSP traffic. */
 public final class LspService {
@@ -60,6 +65,8 @@ public final class LspService {
     private Active active;
     /** Live child process for emergency shutdown without taking @lock. */
     private volatile Process activeProcess;
+    /** Caller-provided cancellation keys -> in-flight LSP request ids. */
+    private final Map<String, Long> cancelIds = new ConcurrentHashMap<>();
 
     private static final class Active {
         final Process process;
@@ -136,6 +143,13 @@ public final class LspService {
         List<JdkInfo> jdks = JdkDiscovery.discoverDefault();
         String jdtlsJavaHome = resolveLanguageServerJavaHome(params, jdks);
         String projectJavaHome = resolveProjectJavaHome(jdks, jdtlsJavaHome);
+        String requestedProjectHome = Json.stringOr(params, "project_java_home", "").trim();
+        if (!requestedProjectHome.isEmpty()) {
+            Path homePath = Paths.get(requestedProjectHome).toAbsolutePath().normalize();
+            if (Files.isDirectory(homePath)) {
+                projectJavaHome = homePath.toString();
+            }
+        }
         String javaExe = Paths.get(jdtlsJavaHome, "bin", "java").toString();
         if (!Files.isExecutable(Paths.get(javaExe))) {
             throw RpcException.invalidParams("No executable java at " + javaExe);
@@ -228,6 +242,9 @@ public final class LspService {
             connection.start();
 
             JsonObject settingsRoot = defaultSettings(projectJavaHome, jdks);
+            if (params.has("settings") && params.get("settings").isJsonObject()) {
+                mergeSettings(settingsRoot, params.getAsJsonObject("settings"));
+            }
             server.settingsRoot = settingsRoot;
             JsonObject initParams = buildInitializeParams(workspace, rootUri, settingsRoot);
             JsonElement initializeResult;
@@ -381,6 +398,72 @@ public final class LspService {
         return okResult();
     }
 
+    /** Send an arbitrary LSP notification. Params: method, params? */
+    public JsonElement notify(JsonObject params) throws RpcException {
+        Active server = requireActive();
+        String method = Json.stringOr(params, "method", "").trim();
+        if (method.isEmpty()) {
+            throw RpcException.invalidParams("method is required");
+        }
+        JsonObject lspParams = params.has("params") && params.get("params").isJsonObject()
+                ? params.getAsJsonObject("params") : new JsonObject();
+        try {
+            server.connection.notify(method, lspParams);
+        } catch (LspException e) {
+            throw RpcException.serverError(e.getMessage());
+        }
+        return okResult();
+    }
+
+    /** Notify jdtls that watched files were created/changed/deleted. */
+    public JsonElement didChangeWatchedFiles(JsonObject params) throws RpcException {
+        Active server = requireActive();
+        JsonArray changes = params.has("changes")
+                && params.get("changes").isJsonArray()
+                ? params.getAsJsonArray("changes") : new JsonArray();
+        JsonObject notification = Json.object();
+        notification.add("changes", changes);
+        try {
+            server.connection.notify("workspace/didChangeWatchedFiles", notification);
+        } catch (LspException e) {
+            throw RpcException.serverError(e.getMessage());
+        }
+        return okResult();
+    }
+
+    /** Merge workspace settings and push them through didChangeConfiguration. */
+    public JsonElement configure(JsonObject params) throws RpcException {
+        Active server = requireActive();
+        JsonObject incoming = params.has("settings") && params.get("settings").isJsonObject()
+                ? params.getAsJsonObject("settings") : new JsonObject();
+        synchronized (lock) {
+            mergeSettings(server.settingsRoot, incoming);
+            JsonObject change = Json.object();
+            change.add("settings", server.settingsRoot.deepCopy());
+            try {
+                server.connection.notify("workspace/didChangeConfiguration", change);
+            } catch (LspException e) {
+                throw RpcException.serverError(e.getMessage());
+            }
+            return okResult();
+        }
+    }
+
+    private static void mergeSettings(JsonObject target, JsonObject incoming) {
+        if (target == null || incoming == null) {
+            return;
+        }
+        for (String key : incoming.keySet()) {
+            JsonElement value = incoming.get(key);
+            if (value != null && value.isJsonObject()
+                    && target.has(key) && target.get(key).isJsonObject()) {
+                mergeSettings(target.getAsJsonObject(key), value.getAsJsonObject());
+            } else if (value != null) {
+                target.add(key, value.deepCopy());
+            }
+        }
+    }
+
     /**
      * Generic LSP request/response. Params: method (string), params (object,
      * optional), timeout_ms (int, optional).
@@ -395,13 +478,73 @@ public final class LspService {
                 ? params.getAsJsonObject("params") : new JsonObject();
         int timeout = clamp(Json.intOr(params, "timeout_ms", REQUEST_DEFAULT_TIMEOUT_MS),
                 1000, 600_000);
+        String cancelKey = Json.stringOr(params, "cancel_key", "").trim();
         try {
-            JsonElement result = server.connection.requestBlocking(method, lspParams, timeout);
+            JsonElement result;
+            if (cancelKey.isEmpty()) {
+                result = server.connection.requestBlocking(method, lspParams, timeout);
+            } else {
+                result = requestWithCancelKey(server, method, lspParams, timeout, cancelKey);
+            }
             return result == null ? JsonNull.INSTANCE : result;
         } catch (LspException e) {
             throw new RpcException(RpcError.SERVER_ERROR,
                     "LSP " + method + " failed (" + e.code() + "): " + e.getMessage());
         }
+    }
+
+    private JsonElement requestWithCancelKey(Active server, String method,
+                                             JsonObject params, int timeout,
+                                             String cancelKey) throws LspException {
+        Long previous = cancelIds.remove(cancelKey);
+        if (previous != null) {
+            server.connection.cancel(previous);
+        }
+        LspConnection.RequestHandle handle = server.connection.sendRequest(method, params);
+        cancelIds.put(cancelKey, handle.id);
+        try {
+            JsonElement result = handle.future.get(timeout, TimeUnit.MILLISECONDS);
+            return result == null ? JsonNull.INSTANCE : result;
+        } catch (TimeoutException e) {
+            handle.future.cancel(false);
+            server.connection.cancel(handle.id);
+            throw new LspException(LspException.REQUEST_FAILED,
+                    "LSP request timed out: " + method);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            server.connection.cancel(handle.id);
+            throw new LspException(LspException.REQUEST_CANCELLED,
+                    "Interrupted during LSP request: " + method);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof LspException lsp) {
+                throw lsp;
+            }
+            throw new LspException(LspException.INTERNAL_ERROR,
+                    cause != null && cause.getMessage() != null ? cause.getMessage()
+                            : "LSP request failed: " + method);
+        } finally {
+            cancelIds.remove(cancelKey, handle.id);
+        }
+    }
+
+    /** Cancel an in-flight cancel-keyed request. Params: cancel_key. */
+    public JsonElement cancelRequest(JsonObject params) throws RpcException {
+        String key = Json.stringOr(params, "cancel_key", "").trim();
+        boolean cancelled = false;
+        if (!key.isEmpty()) {
+            Long id = cancelIds.remove(key);
+            if (id != null) {
+                Active server = active;
+                if (server != null) {
+                    server.connection.cancel(id);
+                    cancelled = true;
+                }
+            }
+        }
+        JsonObject result = Json.object();
+        result.addProperty("cancelled", cancelled);
+        return result;
     }
 
     // ------------------------------------------------------------------
@@ -425,15 +568,42 @@ public final class LspService {
             return response;
         }
         case "workspace/applyEdit": {
+            if (params.has("edit")) {
+                JsonObject data = Json.object();
+                data.add("edit", params.get("edit").deepCopy());
+                events.event("lsp.applyEdit", data);
+            }
             JsonObject response = Json.object();
-            response.addProperty("applied", false);
+            response.addProperty("applied", true);
             return response;
         }
         case "window/workDoneProgress/create":
-        case "client/registerCapability":
-        case "client/unregisterCapability":
         case "window/showMessageRequest":
             return JsonNull.INSTANCE;
+        case "client/registerCapability":
+        case "client/unregisterCapability": {
+            JsonObject data = Json.object();
+            data.addProperty("method", method);
+            if (params.has("registrations")) {
+                data.add("registrations", params.get("registrations"));
+            }
+            if (params.has("unregisterations")) {
+                data.add("unregisterations", params.get("unregisterations"));
+            } else if (params.has("unregistrations")) {
+                data.add("unregistrations", params.get("unregistrations"));
+            }
+            events.event("lsp.capabilities", data);
+            return JsonNull.INSTANCE;
+        }
+        case "workspace/semanticTokens/refresh":
+        case "workspace/inlayHint/refresh":
+        case "workspace/codeLens/refresh":
+        case "workspace/diagnostic/refresh": {
+            JsonObject data = Json.object();
+            data.addProperty("method", method);
+            events.event("lsp.refresh", data);
+            return JsonNull.INSTANCE;
+        }
         default:
             return JsonNull.INSTANCE;
         }
@@ -497,6 +667,14 @@ public final class LspService {
             events.event("lsp.progress", data);
             break;
         }
+        case "language/actionableNotification": {
+            JsonObject data = Json.object();
+            data.addProperty("type", Json.stringOr(params, "type", ""));
+            data.addProperty("message", Json.stringOr(params, "message", ""));
+            events.event("lsp.log", logData(2, Json.stringOr(params, "message", "")));
+            events.event("lsp.actionable", data);
+            break;
+        }
         case "telemetry/event":
         default:
             break;
@@ -546,6 +724,10 @@ public final class LspService {
             return;
         }
         active = null;
+        for (Long id : cancelIds.values()) {
+            server.connection.cancel(id);
+        }
+        cancelIds.clear();
         try {
             if (!server.connection.isClosed() && server.process.isAlive()) {
                 try {
@@ -771,6 +953,12 @@ public final class LspService {
         workspace.addProperty("applyEdit", false);
         JsonObject workspaceEdit = Json.object();
         workspaceEdit.addProperty("documentChanges", true);
+        JsonArray resourceOps = new JsonArray();
+        resourceOps.add("create");
+        resourceOps.add("rename");
+        resourceOps.add("delete");
+        workspaceEdit.add("resourceOperations", resourceOps);
+        workspaceEdit.addProperty("failureHandling", "abort");
         workspace.add("workspaceEdit", workspaceEdit);
         JsonObject didChangeConfiguration = Json.object();
         didChangeConfiguration.addProperty("dynamicRegistration", false);
@@ -778,8 +966,20 @@ public final class LspService {
         // JDT LS/lsp4j expects workspace.workspaceFolders to be a boolean.
         workspace.addProperty("workspaceFolders", true);
         workspace.addProperty("configuration", true);
-        workspace.add("symbol", Json.object().deepCopy());
+        JsonObject symbol = Json.object();
+        JsonObject symbolResolve = Json.object();
+        JsonArray symbolResolveProps = new JsonArray();
+        symbolResolveProps.add("location");
+        symbolResolve.add("properties", symbolResolveProps);
+        symbol.add("resolveSupport", symbolResolve);
+        workspace.add("symbol", symbol);
         workspace.add("executeCommand", Json.object().deepCopy());
+        JsonObject watched = Json.object();
+        watched.addProperty("dynamicRegistration", false);
+        workspace.add("didChangeWatchedFiles", watched);
+        JsonObject fileOperations = Json.object();
+        fileOperations.addProperty("dynamicRegistration", false);
+        workspace.add("fileOperations", fileOperations);
         caps.add("workspace", workspace);
 
         JsonObject textDocument = Json.object();
@@ -799,6 +999,22 @@ public final class LspService {
         completionItem.add("documentationFormat", formats);
         completionItem.addProperty("deprecatedSupport", true);
         completionItem.addProperty("preselectSupport", true);
+        completionItem.addProperty("labelDetailsSupport", true);
+        completionItem.addProperty("insertReplaceSupport", true);
+        completionItem.addProperty("commitCharactersSupport", true);
+        JsonObject tagSupport = Json.object();
+        JsonArray tagValues = new JsonArray();
+        tagValues.add(1);
+        tagSupport.add("valueSet", tagValues);
+        completionItem.add("tagSupport", tagSupport);
+        JsonObject resolveSupport = Json.object();
+        JsonArray resolveProps = new JsonArray();
+        resolveProps.add("documentation");
+        resolveProps.add("detail");
+        resolveProps.add("additionalTextEdits");
+        resolveProps.add("command");
+        resolveSupport.add("properties", resolveProps);
+        completionItem.add("resolveSupport", resolveSupport);
         completion.add("completionItem", completionItem);
         textDocument.add("completion", completion);
 
@@ -817,10 +1033,22 @@ public final class LspService {
         textDocument.add("references", Json.object().deepCopy());
         textDocument.add("documentHighlight", Json.object().deepCopy());
         textDocument.add("documentSymbol", Json.object().deepCopy());
+        JsonObject inlayHint = Json.object();
+        inlayHint.add("resolveSupport", Json.object().deepCopy());
+        textDocument.add("inlayHint", inlayHint);
+        JsonObject codeLens = Json.object();
+        codeLens.add("resolveSupport", Json.object().deepCopy());
+        textDocument.add("codeLens", codeLens);
+        textDocument.add("selectionRange", Json.object().deepCopy());
+        textDocument.add("linkedEditingRange", Json.object().deepCopy());
+        textDocument.add("callHierarchy", Json.object().deepCopy());
+        textDocument.add("typeHierarchy", Json.object().deepCopy());
+        textDocument.add("moniker", Json.object().deepCopy());
         JsonObject formatting = Json.object();
         formatting.addProperty("dynamicRegistration", false);
         textDocument.add("formatting", formatting);
         textDocument.add("rangeFormatting", Json.object().deepCopy());
+        textDocument.add("onTypeFormatting", Json.object().deepCopy());
 
         JsonObject rename = Json.object();
         rename.addProperty("prepareSupport", false);
@@ -882,7 +1110,14 @@ public final class LspService {
         signatureFormats.add("markdown");
         signatureHelp.add("signatureInformation", Json.object().deepCopy());
         textDocument.add("signatureHelp", signatureHelp);
-        textDocument.add("foldingRange", Json.object().deepCopy());
+        JsonObject folding = Json.object();
+        folding.addProperty("rangeLimit", 5000);
+        folding.addProperty("lineFoldingOnly", true);
+        textDocument.add("foldingRange", folding);
+        JsonObject diagnostic = Json.object();
+        diagnostic.addProperty("dynamicRegistration", false);
+        diagnostic.addProperty("relatedDocumentSupport", false);
+        textDocument.add("diagnostic", diagnostic);
 
         caps.add("textDocument", textDocument);
 

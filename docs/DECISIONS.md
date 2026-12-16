@@ -489,3 +489,34 @@ visibility changes, cached width/height skip repeated size requests, and
 `mark-set` only repositions an already-filtered popup. This removes per-keystroke
 LSP/didChange traffic and layout churn while preserving tabstop/snippet
 behavior.
+
+## ADR-029: Diagnostic/task/source analysis stays available without jdtls (2026-12-16)
+
+**Decision:** UI features that must work during jdtls startup/failures use
+pure C modules instead of duplicating parser logic in GTK code:
+`core/javasource` (heuristic token/brace scanner for outline, breadcrumbs,
+main-class detection, JUnit discovery, package rewriting), `core/javagen`
+(wizard templates), `core/tasks` (TODO/FIXME workspace scan), `core/cleanup`
+(save-action whitespace/EOL transforms), `core/diff` (LCS line diff for
+Compare/local history), `core/session` (open tab/cursor persistence),
+`core/history` (bounded per-file snapshots), `core/markdown` (safe
+markdown/Javadoc → Pango markup) and `core/word_completion` (fuzzy fallback
+completion over open buffers). jdtls remains authoritative whenever ready;
+these modules preserve usability while it starts and are covered by standalone
+C tests.
+
+## ADR-030: JDI debugger in the Java engine with a dedicated Debug panel (2026-12-16)
+
+**Decision:** Debugging lives in the engine as `debug/DebugService` using the
+JDK's `jdk.jdi` (`com.sun.jdi`) and the JDI `CommandLineLaunch` connector.
+This keeps JDWP transport/socket handling out of the C UI, avoids adding a
+separate DAP runtime, and gives exact access to JDI `EventRequest`s. Breakpoints
+are installed eagerly when classes are loaded (`ClassPrepareRequest`), may
+carry simple comparison conditions checked against visible variables before
+suspending, and `debug.suspended` carries reason/location/stack/locals.
+Commands: launch, set/remove/list breakpoints, set exception breakpoint,
+resume, suspend, step (over/into/out/min), stack, variables(frame), threads,
+evaluate (locals/this fields/literals), disconnect. The C UI's Debug bottom
+panel binds those commands to toolbar/stack/variables/evaluate/breakpoint
+controls; Run Java File uses the same launcher without installing breakpoints.
+Debuggee stdout/stderr stream as `debug.output` to the Output console.

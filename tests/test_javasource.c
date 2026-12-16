@@ -1,0 +1,165 @@
+#include "reichide/core/javasource.h"
+#include "rh_test.h"
+
+static const char *SAMPLE =
+    "package com.example.app;\n"
+    "\n"
+    "// TODO outline test\n"
+    "public class Demo extends Base {\n"
+    "    private int count;\n"
+    "    private String name = \"class Fake { }\";\n"
+    "\n"
+    "    public Demo() {\n"
+    "        this.count = 0;\n"
+    "    }\n"
+    "\n"
+    "    @Override\n"
+    "    public String toString() {\n"
+    "        Runnable r = new Runnable() {\n"
+    "            public void run() { System.out.println(\"}\"); }\n"
+    "        };\n"
+    "        return name + count;\n"
+    "    }\n"
+    "\n"
+    "    public static void main(String[] args) {\n"
+    "        System.out.println(\"hi\");\n"
+    "    }\n"
+    "\n"
+    "    static class Inner {\n"
+    "        int value;\n"
+    "    }\n"
+    "}\n";
+
+static RhJavaSymbol *find_symbol(GPtrArray *symbols, const char *name,
+                                 RhJavaSymbolKind kind) {
+    for (guint i = 0; i < symbols->len; i++) {
+        RhJavaSymbol *s = g_ptr_array_index(symbols, i);
+        if (g_strcmp0(s->name, name) == 0 && s->kind == kind) {
+            return s;
+        }
+    }
+    return NULL;
+}
+
+static void test_outline(void) {
+    GPtrArray *symbols = rh_java_outline(SAMPLE);
+    RH_CHECK(symbols != NULL);
+    RH_CHECK(find_symbol(symbols, "Demo", RH_JAVA_KIND_CLASS) != NULL);
+    RH_CHECK(find_symbol(symbols, "count", RH_JAVA_KIND_FIELD) != NULL);
+    RH_CHECK(find_symbol(symbols, "name", RH_JAVA_KIND_FIELD) != NULL);
+    RH_CHECK(find_symbol(symbols, "Demo", RH_JAVA_KIND_CONSTRUCTOR) != NULL);
+    RH_CHECK(find_symbol(symbols, "toString", RH_JAVA_KIND_METHOD) != NULL);
+    RH_CHECK(find_symbol(symbols, "main", RH_JAVA_KIND_METHOD) != NULL);
+    RhJavaSymbol *inner = find_symbol(symbols, "Inner", RH_JAVA_KIND_CLASS);
+    RH_CHECK(inner != NULL);
+    RH_CHECK_STR_EQ(inner->container, "Demo");
+    RH_CHECK(find_symbol(symbols, "run", RH_JAVA_KIND_METHOD) == NULL);
+    RH_CHECK(find_symbol(symbols, "Fake", RH_JAVA_KIND_CLASS) == NULL);
+    RH_CHECK(find_symbol(symbols, "println", RH_JAVA_KIND_METHOD) == NULL);
+    rh_java_outline_free(symbols);
+}
+
+static void test_package_and_config(void) {
+    GPtrArray *symbols = rh_java_outline(SAMPLE);
+    RhJavaSymbol *demo = find_symbol(symbols, "Demo", RH_JAVA_KIND_CLASS);
+    RH_CHECK(demo != NULL);
+    int line_start = demo->line;
+    (void)line_start;
+    RhJavaSymbol *to_string =
+        find_symbol(symbols, "toString", RH_JAVA_KIND_METHOD);
+    RH_CHECK(to_string != NULL);
+    /* Count line offset by locating "return name" position. */
+    const char *ret = strstr(SAMPLE, "return name");
+    int ret_char = (int)g_utf8_pointer_to_offset(SAMPLE, ret);
+    char *path = rh_java_enclosing_path(SAMPLE, ret_char);
+    RH_CHECK_STR_EQ(path, "Demo › toString");
+    g_free(path);
+
+    char *pkg = rh_java_package_name(SAMPLE);
+    RH_CHECK_STR_EQ(pkg, "com.example.app");
+    g_free(pkg);
+
+    char *main_class = rh_java_find_main_class(SAMPLE);
+    RH_CHECK_STR_EQ(main_class, "com.example.app.Demo");
+    g_free(main_class);
+    rh_java_outline_free(symbols);
+}
+
+static void test_update_package(void) {
+    char *updated = rh_java_update_package(SAMPLE, "org.other");
+    RH_CHECK(g_str_has_prefix(updated, "package org.other;\n\n// TODO"));
+    RH_CHECK(strstr(updated, "com.example.app") == NULL);
+    g_free(updated);
+
+    char *added = rh_java_update_package("public class A {}\n", "p.q");
+    RH_CHECK_STR_EQ(added, "package p.q;\n\npublic class A {}\n");
+    g_free(added);
+
+    char *removed = rh_java_update_package("package p;\n\nclass B {}\n", "");
+    RH_CHECK_STR_EQ(removed, "class B {}\n");
+    g_free(removed);
+
+    char *pkg = rh_java_package_for_path("/proj/src/main/java",
+                                         "/proj/src/main/java/com/acme/Foo.java");
+    RH_CHECK_STR_EQ(pkg, "com.acme");
+    g_free(pkg);
+    pkg = rh_java_package_for_path("/proj/src/main/java", "/other/Foo.java");
+    RH_CHECK_STR_EQ(pkg, "");
+    g_free(pkg);
+}
+
+static void test_junit_discovery(void) {
+    const char *junit5 =
+        "package a;\n"
+        "import org.junit.jupiter.api.Test;\n"
+        "class FooTest {\n"
+        "  @Test\n"
+        "  void works() {}\n"
+        "  @org.junit.jupiter.api.BeforeEach\n"
+        "  void setup() {}\n"
+        "  @ParameterizedTest\n"
+        "  @ValueSource(ints = {1, 2})\n"
+        "  void withArgs(int x) {}\n"
+        "  class Helper { void notATest() {} }\n"
+        "}\n";
+    GPtrArray *tests = rh_java_find_tests(junit5, "a.FooTest");
+    RH_CHECK_INT_EQ(tests->len, 2);
+    RhJavaTest *t = g_ptr_array_index(tests, 0);
+    RH_CHECK_STR_EQ(t->method_name, "works");
+    RH_CHECK_STR_EQ(t->framework, "junit5");
+    RH_CHECK_STR_EQ(t->class_name, "a.FooTest");
+    t = g_ptr_array_index(tests, 1);
+    RH_CHECK_STR_EQ(t->method_name, "withArgs");
+    rh_java_tests_free(tests);
+
+    const char *junit4 =
+        "import org.junit.Test;\n"
+        "public class BarTest {\n"
+        "  @Test public void checks() {}\n"
+        "}\n";
+    tests = rh_java_find_tests(junit4, "BarTest");
+    RH_CHECK_INT_EQ(tests->len, 1);
+    t = g_ptr_array_index(tests, 0);
+    RH_CHECK_STR_EQ(t->method_name, "checks");
+    RH_CHECK_STR_EQ(t->framework, "junit4");
+    rh_java_tests_free(tests);
+
+    const char *junit3 =
+        "public class OldTest extends junit.framework.TestCase {\n"
+        "  public void testOne() {}\n"
+        "  public void helper() {}\n"
+        "}\n";
+    tests = rh_java_find_tests(junit3, "OldTest");
+    RH_CHECK_INT_EQ(tests->len, 1);
+    t = g_ptr_array_index(tests, 0);
+    RH_CHECK_STR_EQ(t->method_name, "testOne");
+    RH_CHECK_STR_EQ(t->framework, "junit3");
+    rh_java_tests_free(tests);
+}
+
+RH_TEST_MAIN("javasource", {
+    RH_RUN(test_outline);
+    RH_RUN(test_package_and_config);
+    RH_RUN(test_update_package);
+    RH_RUN(test_junit_discovery);
+})

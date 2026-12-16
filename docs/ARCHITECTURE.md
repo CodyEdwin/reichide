@@ -33,9 +33,9 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 
 | Package | Files | Responsibility |
 | --- | --- | --- |
-| `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy, argv, run_configs, fileops, project, projects, pty, snippet | pure GLib/OS modules; no GTK; unit/integration-tested |
+| `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy, argv, run_configs, fileops, project, projects, pty, snippet, markdown, word_completion, javasource, javagen, tasks, cleanup, diff, session, history | pure GLib/OS modules; no GTK; unit/integration-tested |
 | `engine` | engine.c | spawn/restart Java engine (exe-relative dev classpath, entry validation), line framing, pending response table with exit failure, event dispatch |
-| `ui` | theme, editor, project_tree, project_selector, file_chooser, workspace_launcher, new_project_dialog, import_project_dialog, terminal_panel, settings_dialog, run_configs_dialog, find_replace, search_panel, problems_panel, quick_pick, quick_open, lsp_bridge, agent_panel, app | GTK4 widgets, controller, project/workspace UI, tree actions, terminal, find/search/problems/quick-pick/run-configs/LSP/ACP glue, in-editor overlay completion/hover popups |
+| `ui` | theme, editor, project_tree, project_selector, file_chooser, workspace_launcher, new_project_dialog, new_java_dialog, import_project_dialog, terminal_panel, settings_dialog, run_configs_dialog, find_replace, search_panel, problems_panel, outline_panel, tasks_panel, tests_panel, debug_panel, diff_dialog, quick_pick, quick_open, lsp_bridge, agent_panel, app | GTK4 widgets, controller, project/workspace UI, tree actions, terminal, find/search/problems/outline/tasks/tests/debug views, compare dialog, Java wizards, quick-pick/run-configs/LSP/ACP glue, folding/inlay/code-lens overlays, in-editor completion/hover popups |
 
 All public C types are opaque structs (`Rh*`) with explicit ownership in
 headers. `ui/app.c` owns the window, tabs (`RhEditorTab`), settings, project
@@ -57,7 +57,8 @@ terminal cwd, agent workspace, file-operation containment) use it.
 | `gradle` | GradleDiscovery (pure), GradleInstallation, GradleService facade, BackendLoader, GradleBackend |
 | `gradle.tooling` | Tooling API implementation (sync/run/cancel, streaming output) |
 | `jdk` | JdkDiscovery, JdkService (`jdk.discover` RPC): full JDK vs JRE classification, Temurin preference, compiler/newest runtime selection and serialization |
-| `lsp` | jdtls discovery, Content-Length framing, LspConnection JSON-RPC, LspService lifecycle/document sync/generic request |
+| `lsp` | jdtls discovery, Content-Length framing, LspConnection JSON-RPC (including cancellable requests), LspService lifecycle/document sync/generic request/settings/refresh/capabilities |
+| `debug` | DebugService: JDI CommandLineLaunch debugger (deferred conditional breakpoints, exception requests, suspend/resume/step, stack/variables/evaluate/threads, output streaming) |
 | `agent` | OpencodeDiscovery, AcpFraming, AcpConnection (async responders), AcpService (new/list/load sessions, prompt/cancel/config/permissions/fs sandbox) |
 
 ## Data formats

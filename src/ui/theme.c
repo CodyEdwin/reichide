@@ -219,12 +219,31 @@ void rh_theme_apply_css(const RhSettings *settings) {
         "  color: #f0e6ff; }\n",
         c->panel_bg, c->fg, c->border, c->editor_bg, c->fg, c->accent,
         c->fg, c->dim);
+    char *features_css = g_strdup_printf(
+        ".rh-breadcrumb { color: %s; font-size: 11px; padding: 2px 0;"
+        "  border-bottom: 1px solid %s; background-color: %s; }\n"
+        ".rh-inlay-hint { color: %s; font-size: 10px; padding: 0 2px; }\n"
+        ".rh-code-lens { color: %s; font-size: 10px; padding: 0 4px;"
+        "  border-radius: 4px; }\n"
+        ".rh-completion-doc { color: %s; font-size: 10px;"
+        "  border-top: 1px solid %s; }\n"
+        ".rh-completion-deprecated { opacity: 0.55; }\n"
+        ".rh-problem-source, .rh-problem-code, .rh-problem-tag,"
+        ".rh-problem-related { color: %s; font-size: 10px; }\n"
+        ".rh-problem-quickfix { padding: 2px 8px; font-size: 10px;"
+        "  min-height: 0; }\n"
+        ".rh-hover-action { padding: 2px 8px; font-size: 10px;"
+        "  min-height: 0; }\n",
+        c->dim, c->border, c->editor_bg, c->dim, c->accent, c->dim, c->border,
+        c->dim);
     char *combined = g_strconcat(css, "\n", agent_css, "\n", dialog_css,
-                                 "\n", completion_css, NULL);
+                                 "\n", completion_css, "\n", features_css,
+                                 NULL);
     g_free(css);
     g_free(agent_css);
     g_free(dialog_css);
     g_free(completion_css);
+    g_free(features_css);
     css = combined;
 
     if (app_provider == NULL) {

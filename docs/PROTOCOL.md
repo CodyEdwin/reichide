@@ -36,7 +36,7 @@ Server events:
 ### Language server (jdtls, 0.2.0)
 
 - `lsp.discover` (`jdtls_path?`) → `{arch, installations:[{home,config_dir,launcher_jar,version,source}]}`
-- `lsp.start` (`workspace`, `jdtls_path?`, `java_home?`, `data_dir?`, `heap_mb?`, `restart?`)
+- `lsp.start` (`workspace`, `jdtls_path?`, `java_home?`, `project_java_home?`, `data_dir?`, `heap_mb?`, `restart?`, `settings?`)
   → `{workspace, root_uri, java_home, jdtls:{...}, data_dir, capabilities, semantic_tokens_legend}`
   Starts/reuses the single jdtls process; `restart:true` forces a restart.
 - `lsp.stop` → `{stopped:boolean}`
@@ -44,10 +44,35 @@ Server events:
 - `lsp.didChange` (`uri`, `version`, `text`) → `{ok:true}` (full-text sync)
 - `lsp.didSave` (`uri`, `text?`) → `{ok:true}`
 - `lsp.didClose` (`uri`) → `{ok:true}`
-- `lsp.request` (`method`, `params?`, `timeout_ms?`) → raw LSP result/error
+- `lsp.request` (`method`, `params?`, `timeout_ms?`, `cancel_key?`) → raw LSP result/error
+  (with `cancel_key`, a newer request using the same key cancels the previous one)
+- `lsp.cancelRequest` (`cancel_key`) → `{cancelled:boolean}` (sends `$/cancelRequest`)
+- `lsp.configure` (`settings`) → merge settings into jdtls and notify didChangeConfiguration
+- `lsp.notify` (`method`, `params?`) → forward arbitrary LSP notification (e.g. `workspace/didRenameFiles`)
+- `lsp.didChangeWatchedFiles` (`changes:[{uri,type}]`) → forward file watcher events
 - Events: `lsp.status {type,message}`, `lsp.progress {token,value}`,
   `lsp.diagnostics {uri,version?,diagnostics:[...]}`, `lsp.log {level,message}`,
+  `lsp.applyEdit {edit}` (server workspace/applyEdit), `lsp.refresh {method}`
+  (semantic tokens/inlay hints/code lens/diagnostic refresh requests),
+  `lsp.capabilities {method,registrations?}`, `lsp.actionable {type,message}`,
   `lsp.exited {message}`.
+
+### JDWP debugger (0.22.0)
+- `debug.launch` (`workspace`, `main_class`, `classpath?` array/string,
+  `args?`, `vm_args?`, `java_home?`) → `{started:true,main_class}`
+- `debug.setBreakpoint` (`class_name`, `line`, `condition?`) → `{ok,id,class_name,line}`
+- `debug.removeBreakpoint` (`id?` or `class_name`+`line`) → `{ok,removed}`
+- `debug.listBreakpoints` → `{ok,breakpoints:[{id,class_name,line,installed,hit_count}]}`
+- `debug.setExceptionBreakpoint` (`enabled?`, `caught?`, `uncaught?`) → `{ok}`
+- `debug.resume` / `debug.suspend` / `debug.disconnect` → `{ok,...}`
+- `debug.step` (`kind`: `over|into|out|min`) → `{ok}`
+- `debug.stack` → `{ok,stack:[{index,class_name,method,file,line}]}`
+- `debug.variables` (`frame?`) → `{ok,variables:[{name,type,value}]}`
+- `debug.threads` → `{ok,threads:[{id,name,status}]}`
+- `debug.evaluate` (`expression`, `frame?`) → `{ok,value,type}`
+- Events: `debug.started {started,main_class}`, `debug.output {stream,line}`,
+  `debug.suspended {reason,file,line,thread_id?,thread_name?,breakpoint?,stack,variables}`,
+  `debug.exception {exception,...}`, `debug.terminated {exit_code}`.
 
 jdtls runs on the newest installed runtime (Temurin 25); `JAVA_HOME`, `PATH`
 and `java.configuration.runtimes` for Gradle/projects use the best full

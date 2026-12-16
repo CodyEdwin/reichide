@@ -374,3 +374,27 @@ Append-only narrative of decisions, incidents and verified results.
   width/height so `gtk_widget_set_size_request` is skipped when unchanged, and
   `mark-set` only repositions the filtered popup instead of re-filtering.
   `make test` passes 59 C + 20 Java (79 total); smoke clean; version 0.21.1.
+
+- **2026-12-16 — 0.22.0 Eclipse features integration.** Added pure core modules
+  `markdown`, `word_completion`, `javasource`, `javagen`, `tasks`, `cleanup`,
+  `diff`, `session`, `history` with 8 new C test binaries; expanded
+  `core/settings` with Java assistance/save actions/formatter/JDK/null-analysis
+  fields and Settings dialog Java page. LSP bridge/engine gained cancelable
+  requests (`$/cancelRequest` + `lsp.cancelRequest`), generic notify,
+  richer client capabilities, restart/refresh/capabilities handling, completion
+  resolve/cancel/commit/tags/label-details/preselect, signature docs,
+  document highlight/linked editing/selection range, folding ranges, inlay
+  hints, code lens resolve+click, diagnostics pull, call/type hierarchy,
+  peek, on-type/range formatting, format/organize on save, diagnostic-targeted
+  code actions, file-operation notifications, settings forwarding. Editor now
+  has markdown hover with action buttons, breadcrumbs, fold gutter/tag-based
+  folding, overlay inlay hints/code lenses, diagnostic tags and marker rail,
+  breakpoint dots, smart Javadoc/block-comment Enter. App added sidebar
+  Outline/Tasks/Tests panels, Issues quick fix actions, context menu, new
+  navigation/code action/fold/history/compare/zoom actions and shortcuts,
+  Open Type/Resource, session save/restore, local history + Compare dialog,
+  Java wizards, Build Path dialog, Java Run/Debug and Debug bottom panel.
+  Engine added JDI `DebugService` (`debug.*`) tested with a real compiled
+  debuggee: conditional breakpoint hit, locals/evaluate, step over and
+  termination. `make test` passes 101 C + 22 Java tests (123 total); smoke
+  clean under Wayland env.

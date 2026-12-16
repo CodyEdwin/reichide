@@ -12,6 +12,7 @@
  */
 #include "reichide/ui/lsp_bridge.h"
 
+#include "reichide/core/markdown.h"
 #include "reichide/core/snippet.h"
 #include "reichide/core/textpos.h"
 #include "reichide/core/util.h"
@@ -31,7 +32,12 @@ typedef enum {
     CALL_SEMANTIC,
     CALL_HOVER,
     CALL_DEFINITION,
+    CALL_DECLARATION,
+    CALL_IMPLEMENTATION,
+    CALL_TYPE_DEFINITION,
     CALL_REFERENCES,
+    CALL_HIGHLIGHT,
+    CALL_SELECTION_RANGE,
     CALL_FORMAT,
     CALL_COMPLETE,
     CALL_RENAME,
@@ -39,7 +45,22 @@ typedef enum {
     CALL_EXECUTE_COMMAND,
     CALL_DOC_SYMBOLS,
     CALL_WORKSPACE_SYMBOLS,
-    CALL_SIGNATURE_HELP
+    CALL_SIGNATURE_HELP,
+    CALL_COMPLETION_RESOLVE,
+    CALL_INLAY_HINTS,
+    CALL_CODE_LENS,
+    CALL_CODE_LENS_RESOLVE,
+    CALL_FOLDING_RANGES,
+    CALL_LINKED_EDITING,
+    CALL_PULL_DIAGNOSTICS,
+    CALL_PEEK_DEFINITION,
+    CALL_PEEK_REFERENCES,
+    CALL_CALL_HIERARCHY_PREPARE,
+    CALL_CALL_HIERARCHY_ITEM,
+    CALL_TYPE_HIERARCHY_PREPARE,
+    CALL_TYPE_HIERARCHY_ITEM,
+    CALL_WILL_RENAME_FILES,
+    CALL_ON_TYPE_FORMAT
 } LspCallKind;
 
 typedef struct {
@@ -47,6 +68,7 @@ typedef struct {
     RhEditor *editor; /* pointer identity only; never dereferenced unless found in docs */
     LspCallKind kind;
     guint aux_id;
+    int aux_flag;
 } LspCallCtx;
 
 typedef struct {
@@ -89,6 +111,12 @@ struct _RhLspBridge {
     GPtrArray *docs;      /* LspDoc* */
     GHashTable *inflight; /* LspCallCtx* keyed by itself */
     GList *deferred;      /* DeferredRequest*, behind an in-flight didChange */
+    char *completion_cancel_key;
+    guint64 request_seq;
+    gboolean supports_inlay_hints;
+    gboolean supports_code_lens;
+    gboolean supports_folding_range;
+    gboolean supports_pull_diagnostics;
 };
 
 /* ---- JSON helpers ---------------------------------------------------- */
@@ -234,6 +262,11 @@ static void flush_doc_change(RhLspBridge *self, LspDoc *doc);
 static gboolean send_did_change_now(RhLspBridge *self, LspDoc *doc);
 static void flush_deferred_requests(RhLspBridge *self, LspDoc *doc);
 static void clear_deferred_requests(RhLspBridge *self);
+static JsonObject *settings_object_from_settings(const RhSettings *settings);
+static void cancel_key_call(RhLspBridge *self, const char *key);
+static JsonNode *location_array_from_hierarchy(JsonNode *result,
+                                               gboolean incoming,
+                                               gboolean type_hierarchy);
 
 /* ---- engine request helper ------------------------------------------- */
 
@@ -262,6 +295,146 @@ static guint64 send_request(RhLspBridge *self, const char *method,
     return id;
 }
 
+static void cancel_key_call(RhLspBridge *self, const char *key) {
+    if (self == NULL || self->engine == NULL || key == NULL || key[0] == '\0' ||
+        !rh_engine_is_running(self->engine)) {
+        return;
+    }
+    JsonObject *params = json_object_new();
+    json_object_set_string_member(params, "cancel_key", key);
+    JsonNode *node = node_from_object(params);
+    GError *error = NULL;
+    if (rh_engine_call(self->engine, "lsp.cancelRequest", node, NULL, NULL,
+                       &error) == 0) {
+        g_clear_error(&error);
+    }
+    json_node_free(node);
+}
+
+static char *documentation_text(JsonNode *node) {
+    if (node == NULL || JSON_NODE_HOLDS_NULL(node)) {
+        return NULL;
+    }
+    if (JSON_NODE_HOLDS_VALUE(node) &&
+        json_node_get_value_type(node) == G_TYPE_STRING) {
+        return g_strdup(json_node_get_string(node));
+    }
+    if (JSON_NODE_HOLDS_OBJECT(node)) {
+        JsonObject *obj = json_node_get_object(node);
+        const char *value = json_object_get_string_member_with_default(
+            obj, "value", "");
+        if (value[0] != '\0') {
+            return g_strdup(value);
+        }
+    }
+    if (JSON_NODE_HOLDS_ARRAY(node)) {
+        JsonArray *arr = json_node_get_array(node);
+        GString *out = g_string_new(NULL);
+        guint n = json_array_get_length(arr);
+        for (guint i = 0; i < n; i++) {
+            char *part = documentation_text(json_array_get_element(arr, i));
+            if (part != NULL) {
+                if (out->len > 0) {
+                    g_string_append(out, "\n\n");
+                }
+                g_string_append(out, part);
+                g_free(part);
+            }
+        }
+        return g_string_free(out, FALSE);
+    }
+    return NULL;
+}
+
+static JsonNode *location_array_from_hierarchy(JsonNode *result,
+                                               gboolean incoming,
+                                               gboolean type_hierarchy) {
+    JsonArray *out = json_array_new();
+    if (result != NULL && JSON_NODE_HOLDS_ARRAY(result)) {
+        JsonArray *arr = json_node_get_array(result);
+        guint n = json_array_get_length(arr);
+        for (guint i = 0; i < n; i++) {
+            JsonNode *entry = json_array_get_element(arr, i);
+            if (entry == NULL || !JSON_NODE_HOLDS_OBJECT(entry)) {
+                continue;
+            }
+            JsonNode *item = entry;
+            if (!type_hierarchy) {
+                JsonObject *eo = json_node_get_object(entry);
+                const char *key = incoming ? "from" : "to";
+                if (json_object_has_member(eo, key)) {
+                    item = json_object_get_member(eo, key);
+                }
+            }
+            if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) {
+                continue;
+            }
+            JsonObject *io = json_node_get_object(item);
+            const char *uri = json_object_get_string_member_with_default(
+                io, "uri", "");
+            if (uri[0] == '\0') {
+                continue;
+            }
+            JsonNode *range = NULL;
+            if (json_object_has_member(io, "selectionRange")) {
+                range = json_object_get_member(io, "selectionRange");
+            } else if (json_object_has_member(io, "range")) {
+                range = json_object_get_member(io, "range");
+            }
+            if (range == NULL) {
+                continue;
+            }
+            JsonObject *loc = json_object_new();
+            json_object_set_string_member(loc, "uri", uri);
+            json_object_set_member(loc, "range", json_node_copy(range));
+            json_array_add_object_element(out, loc);
+        }
+    }
+    JsonNode *node = json_node_new(JSON_NODE_ARRAY);
+    json_node_init_array(node, out);
+    json_array_unref(out);
+    return node;
+}
+
+static void request_doc_visuals(RhLspBridge *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || !self->ready ||
+        find_doc(self, editor) == NULL) {
+        return;
+    }
+    rh_lsp_bridge_folding_ranges(self, editor);
+    if (rh_settings_get_inlay_hints(self->settings_snapshot) &&
+        self->supports_inlay_hints) {
+        rh_lsp_bridge_inlay_hints(self, editor);
+    }
+    if (rh_settings_get_code_lens(self->settings_snapshot) &&
+        self->supports_code_lens) {
+        rh_lsp_bridge_code_lens(self, editor);
+    }
+}
+
+static void handle_start_capabilities(RhLspBridge *self, JsonNode *result) {
+    self->supports_inlay_hints = FALSE;
+    self->supports_code_lens = FALSE;
+    self->supports_folding_range = FALSE;
+    self->supports_pull_diagnostics = FALSE;
+    if (result == NULL || !JSON_NODE_HOLDS_OBJECT(result)) {
+        return;
+    }
+    JsonObject *obj = json_node_get_object(result);
+    if (!json_object_has_member(obj, "capabilities")) {
+        return;
+    }
+    JsonNode *caps_node = json_object_get_member(obj, "capabilities");
+    if (caps_node == NULL || !JSON_NODE_HOLDS_OBJECT(caps_node)) {
+        return;
+    }
+    JsonObject *caps = json_node_get_object(caps_node);
+    self->supports_inlay_hints = json_object_has_member(caps, "inlayHintProvider");
+    self->supports_code_lens = json_object_has_member(caps, "codeLensProvider");
+    self->supports_folding_range = json_object_has_member(caps, "foldingRangeProvider");
+    self->supports_pull_diagnostics = json_object_has_member(caps, "diagnosticProvider");
+}
+
 /* Public (non-static) so the engine callback symbol exists for extern use. */
 void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result,
                                  const char *error_message, gpointer user_data) {
@@ -282,7 +455,8 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
      * the originating editor to stay open. */
     gboolean needs_doc = kind != CALL_START && kind != CALL_STOP &&
                          kind != CALL_WORKSPACE_SYMBOLS &&
-                         kind != CALL_EXECUTE_COMMAND;
+                         kind != CALL_EXECUTE_COMMAND &&
+                         kind != CALL_WILL_RENAME_FILES;
     if (needs_doc && (editor == NULL || find_doc(self, editor) == NULL)) {
         g_free(ctx);
         return;
@@ -298,6 +472,7 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
             break;
         }
         self->ready = TRUE;
+        handle_start_capabilities(self, result);
         /* Capture semantic token legend from server capabilities. */
         for (guint i = 0; i < self->legend_count; i++) {
             g_free(self->legend_types[i]);
@@ -355,6 +530,7 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
                 g_source_remove(doc->semantic_source);
             }
             rh_lsp_bridge_request_semantics(self, editor);
+            request_doc_visuals(self, editor);
         }
         break;
     }
@@ -488,9 +664,89 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
         break;
     }
     case CALL_DEFINITION:
+    case CALL_DECLARATION:
+    case CALL_IMPLEMENTATION:
+    case CALL_TYPE_DEFINITION:
     case CALL_REFERENCES: {
         if (ok && self->callbacks.locations != NULL && editor != NULL) {
             self->callbacks.locations(editor, ok ? result : NULL, self->user_data);
+        }
+        break;
+    }
+    case CALL_HIGHLIGHT: {
+        if (editor == NULL) {
+            break;
+        }
+        GArray *spans = g_array_new(FALSE, FALSE, sizeof(RhEditorHighlightSpan));
+        if (ok && result != NULL && JSON_NODE_HOLDS_ARRAY(result)) {
+            JsonArray *arr = json_node_get_array(result);
+            guint n = json_array_get_length(arr);
+            for (guint i = 0; i < n; i++) {
+                JsonNode *item = json_array_get_element(arr, i);
+                if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) {
+                    continue;
+                }
+                JsonObject *obj = json_node_get_object(item);
+                if (!json_object_has_member(obj, "range")) {
+                    continue;
+                }
+                int start = 0, end = 0;
+                if (lsp_range_to_offsets(editor,
+                        json_object_get_member(obj, "range"), &start, &end)) {
+                    RhEditorHighlightSpan span = {.start_char = start,
+                                                  .end_char = end};
+                    g_array_append_val(spans, span);
+                }
+            }
+        }
+        rh_editor_set_highlight_spans(editor,
+            (const RhEditorHighlightSpan *)spans->data, spans->len);
+        g_array_free(spans, TRUE);
+        break;
+    }
+    case CALL_SELECTION_RANGE: {
+        if (editor == NULL || !ok || result == NULL ||
+            !JSON_NODE_HOLDS_OBJECT(result)) {
+            break;
+        }
+        JsonObject *root = json_node_get_object(result);
+        if (!json_object_has_member(root, "range")) {
+            break;
+        }
+        int cur_start = 0, cur_end = 0;
+        if (!rh_editor_get_selection(editor, &cur_start, &cur_end) ||
+            cur_end < cur_start) {
+            int cursor = rh_editor_get_cursor_offset(editor);
+            cur_start = cursor;
+            cur_end = cursor;
+        }
+        int best_start = -1, best_end = -1;
+        JsonNode *node = result;
+        for (int depth = 0; node != NULL && depth < 64; depth++) {
+            if (!JSON_NODE_HOLDS_OBJECT(node)) {
+                break;
+            }
+            JsonObject *obj = json_node_get_object(node);
+            if (!json_object_has_member(obj, "range")) {
+                break;
+            }
+            int start = 0, end = 0;
+            if (lsp_range_to_offsets(editor,
+                    json_object_get_member(obj, "range"), &start, &end) &&
+                end > start && start <= cur_start && end >= cur_end &&
+                (start < cur_start || end > cur_end)) {
+                if (best_start < 0 || (end - start) < (best_end - best_start)) {
+                    best_start = start;
+                    best_end = end;
+                }
+            }
+            if (!json_object_has_member(obj, "parent")) {
+                break;
+            }
+            node = json_object_get_member(obj, "parent");
+        }
+        if (best_start >= 0) {
+            rh_editor_select_range(editor, best_start, best_end);
         }
         break;
     }
@@ -498,6 +754,10 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
         if (ok && result != NULL && JSON_NODE_HOLDS_ARRAY(result) &&
             editor != NULL) {
             apply_editor_edits(editor, result);
+            if (self->callbacks.edit_applied != NULL) {
+                self->callbacks.edit_applied(editor, "format",
+                                             self->user_data);
+            }
         }
         break;
     }
@@ -530,6 +790,10 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
             g_string_free(line, TRUE);
         } else if (result != NULL && JSON_NODE_HOLDS_OBJECT(result)) {
             apply_workspace_edit(self, result);
+            if (editor != NULL && self->callbacks.edit_applied != NULL) {
+                self->callbacks.edit_applied(editor, "command",
+                                             self->user_data);
+            }
         }
         break;
     }
@@ -610,9 +874,34 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
                                 g_string_append_printf(text, "\n    parameter: %s",
                                                        plabel);
                             }
+                            if (json_object_has_member(
+                                    json_node_get_object(pnode),
+                                    "documentation")) {
+                                char *pdoc = documentation_text(
+                                    json_object_get_member(
+                                        json_node_get_object(pnode),
+                                        "documentation"));
+                                if (pdoc != NULL && pdoc[0] != '\0') {
+                                    char *plain = rh_markdown_to_plain(pdoc);
+                                    g_string_append_printf(text, " — %s",
+                                                           plain);
+                                    g_free(plain);
+                                }
+                                g_free(pdoc);
+                            }
                         }
                     }
                 }
+            }
+            if (json_object_has_member(sig, "documentation")) {
+                char *sdoc = documentation_text(
+                    json_object_get_member(sig, "documentation"));
+                if (sdoc != NULL && sdoc[0] != '\0') {
+                    char *plain = rh_markdown_to_plain(sdoc);
+                    g_string_append_printf(text, "\n    %s", plain);
+                    g_free(plain);
+                }
+                g_free(sdoc);
             }
         }
         if (self->callbacks.signature != NULL) {
@@ -624,6 +913,161 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
                                   self->user_data);
         }
         g_string_free(text, TRUE);
+        break;
+    }
+    case CALL_COMPLETION_RESOLVE: {
+        if (editor == NULL || !ok || result == NULL ||
+            !JSON_NODE_HOLDS_OBJECT(result)) {
+            break;
+        }
+        JsonObject *item = json_node_get_object(result);
+        const char *label = json_object_get_string_member_with_default(
+            item, "label", "");
+        JsonNode *doc_node = json_object_has_member(item, "documentation")
+            ? json_object_get_member(item, "documentation") : NULL;
+        char *doc_text = documentation_text(doc_node);
+        const char *detail = json_object_get_string_member_with_default(
+            item, "detail", "");
+        GString *combined = g_string_new(NULL);
+        if (detail[0] != '\0' && (doc_text == NULL || doc_text[0] == '\0')) {
+            g_string_append(combined, detail);
+        } else if (doc_text != NULL) {
+            g_string_append(combined, doc_text);
+        }
+        g_free(doc_text);
+        if (combined->len > 0 && self->callbacks.completion_resolved != NULL) {
+            char *markup = rh_markdown_to_pango(combined->str);
+            self->callbacks.completion_resolved(editor, label, markup,
+                                                 self->user_data);
+            g_free(markup);
+        }
+        g_string_free(combined, TRUE);
+        break;
+    }
+    case CALL_INLAY_HINTS: {
+        if (editor != NULL && ok && self->callbacks.inlay_hints != NULL) {
+            self->callbacks.inlay_hints(editor, result, self->user_data);
+        }
+        break;
+    }
+    case CALL_CODE_LENS: {
+        if (editor != NULL && ok && self->callbacks.code_lens != NULL) {
+            self->callbacks.code_lens(editor, result, self->user_data);
+        }
+        break;
+    }
+    case CALL_CODE_LENS_RESOLVE: {
+        if (editor != NULL && ok && result != NULL &&
+            self->callbacks.code_lens_resolved != NULL) {
+            self->callbacks.code_lens_resolved(editor, result, self->user_data);
+        }
+        break;
+    }
+    case CALL_FOLDING_RANGES: {
+        if (editor != NULL && ok && self->callbacks.folding_ranges != NULL) {
+            self->callbacks.folding_ranges(editor, result, self->user_data);
+        }
+        break;
+    }
+    case CALL_LINKED_EDITING: {
+        if (editor != NULL && ok && self->callbacks.linked_editing != NULL) {
+            self->callbacks.linked_editing(editor, result, self->user_data);
+        }
+        break;
+    }
+    case CALL_PULL_DIAGNOSTICS: {
+        if (!ok || result == NULL || !JSON_NODE_HOLDS_OBJECT(result)) {
+            break;
+        }
+        JsonObject *obj = json_node_get_object(result);
+        const char *kind = json_object_get_string_member_with_default(
+            obj, "kind", "");
+        if (g_strcmp0(kind, "unchanged") == 0) {
+            break;
+        }
+        JsonNode *items = json_object_has_member(obj, "items")
+            ? json_object_get_member(obj, "items") : NULL;
+        if (items == NULL || !JSON_NODE_HOLDS_ARRAY(items)) {
+            break;
+        }
+        LspDoc *doc = editor != NULL ? find_doc(self, editor) : NULL;
+        if (doc != NULL && self->callbacks.diagnostics != NULL) {
+            self->callbacks.diagnostics(doc->uri, items, self->user_data);
+        }
+        break;
+    }
+    case CALL_PEEK_DEFINITION:
+    case CALL_PEEK_REFERENCES: {
+        if (editor != NULL && self->callbacks.peek != NULL) {
+            self->callbacks.peek(editor, ok ? result : NULL,
+                                 kind == CALL_PEEK_REFERENCES,
+                                 self->user_data);
+        }
+        break;
+    }
+    case CALL_CALL_HIERARCHY_PREPARE:
+    case CALL_TYPE_HIERARCHY_PREPARE: {
+        gboolean is_call = kind == CALL_CALL_HIERARCHY_PREPARE;
+        gboolean flag = ctx->aux_id == 1; /* incoming or supertypes */
+        if (!ok || result == NULL || !JSON_NODE_HOLDS_ARRAY(result)) {
+            break;
+        }
+        JsonArray *arr = json_node_get_array(result);
+        if (json_array_get_length(arr) == 0) {
+            break;
+        }
+        JsonNode *first = json_array_get_element(arr, 0);
+        if (first == NULL || !JSON_NODE_HOLDS_OBJECT(first)) {
+            break;
+        }
+        LspDoc *doc = find_doc(self, editor);
+        if (doc == NULL) {
+            break;
+        }
+        const char *method;
+        if (is_call) {
+            method = flag ? "callHierarchy/incomingCalls"
+                          : "callHierarchy/outgoingCalls";
+        } else {
+            method = flag ? "typeHierarchy/supertypes"
+                          : "typeHierarchy/subtypes";
+        }
+        JsonObject *lsp_params = json_object_new();
+        json_object_set_member(lsp_params, "item", json_node_copy(first));
+        JsonObject *wrapper = json_object_new();
+        json_object_set_string_member(wrapper, "method", method);
+        json_object_set_object_member(wrapper, "params", lsp_params);
+        LspCallKind follow = is_call ? CALL_CALL_HIERARCHY_ITEM
+                                     : CALL_TYPE_HIERARCHY_ITEM;
+        send_request(self, "lsp.request", wrapper, follow, editor,
+                     flag ? 1 : 0);
+        break;
+    }
+    case CALL_CALL_HIERARCHY_ITEM:
+    case CALL_TYPE_HIERARCHY_ITEM: {
+        if (editor == NULL) {
+            break;
+        }
+        gboolean is_call = kind == CALL_CALL_HIERARCHY_ITEM;
+        JsonNode *locations = location_array_from_hierarchy(
+            ok ? result : NULL, ctx->aux_id != 0, !is_call);
+        if (self->callbacks.locations != NULL) {
+            self->callbacks.locations(editor, locations, self->user_data);
+        }
+        json_node_free(locations);
+        break;
+    }
+    case CALL_ON_TYPE_FORMAT: {
+        if (ok && result != NULL && JSON_NODE_HOLDS_ARRAY(result) &&
+            editor != NULL) {
+            apply_editor_edits(editor, result);
+        }
+        break;
+    }
+    case CALL_WILL_RENAME_FILES: {
+        if (ok && result != NULL && JSON_NODE_HOLDS_OBJECT(result)) {
+            apply_workspace_edit(self, result);
+        }
         break;
     }
     case CALL_STOP:
@@ -1172,6 +1616,7 @@ void rh_lsp_bridge_free(RhLspBridge *self) {
     if (self->settings_snapshot != NULL) {
         rh_settings_free(self->settings_snapshot);
     }
+    g_free(self->completion_cancel_key);
     g_free(self->workspace);
     g_free(self->root_uri);
     g_free(self);
@@ -1213,6 +1658,14 @@ static void lsp_start_internal(RhLspBridge *self, const char *workspace,
     if (jdtls_path != NULL && jdtls_path[0] != '\0') {
         json_object_set_string_member(params, "jdtls_path", jdtls_path);
     }
+    const char *project_jdk = rh_settings_get_project_jdk(self->settings_snapshot);
+    if (project_jdk != NULL && project_jdk[0] != '\0') {
+        json_object_set_string_member(params, "project_java_home", project_jdk);
+    }
+    JsonObject *settings_obj = settings_object_from_settings(self->settings_snapshot);
+    if (settings_obj != NULL) {
+        json_object_set_object_member(params, "settings", settings_obj);
+    }
     send_request(self, "lsp.start", params, CALL_START, NULL, 0);
 }
 
@@ -1247,6 +1700,11 @@ static void lsp_reset_local(RhLspBridge *self) {
     self->started = FALSE;
     self->starting = FALSE;
     self->ready = FALSE;
+    g_clear_pointer(&self->completion_cancel_key, g_free);
+    self->supports_inlay_hints = FALSE;
+    self->supports_code_lens = FALSE;
+    self->supports_folding_range = FALSE;
+    self->supports_pull_diagnostics = FALSE;
 }
 
 void rh_lsp_bridge_stop(RhLspBridge *self) {
@@ -1454,7 +1912,41 @@ void rh_lsp_bridge_handle_event(RhLspBridge *self, const char *event,
     if (self == NULL || event == NULL) {
         return;
     }
-    if (g_strcmp0(event, "lsp.diagnostics") == 0 && data != NULL &&
+    if (g_strcmp0(event, "lsp.applyEdit") == 0 && data != NULL &&
+        JSON_NODE_HOLDS_OBJECT(data)) {
+        JsonObject *obj = json_node_get_object(data);
+        if (json_object_has_member(obj, "edit")) {
+            apply_workspace_edit(self, json_object_get_member(obj, "edit"));
+        }
+    } else if (g_strcmp0(event, "lsp.refresh") == 0 && data != NULL &&
+               JSON_NODE_HOLDS_OBJECT(data)) {
+        const char *method = json_object_get_string_member_with_default(
+            json_node_get_object(data), "method", "");
+        for (guint i = 0; i < self->docs->len; i++) {
+            LspDoc *doc = g_ptr_array_index(self->docs, i);
+            if (g_strcmp0(method, "workspace/semanticTokens/refresh") == 0) {
+                rh_lsp_bridge_request_semantics(self, doc->editor);
+            } else if (g_strcmp0(method, "workspace/inlayHint/refresh") == 0) {
+                if (rh_settings_get_inlay_hints(self->settings_snapshot)) {
+                    rh_lsp_bridge_inlay_hints(self, doc->editor);
+                }
+            } else if (g_strcmp0(method, "workspace/codeLens/refresh") == 0) {
+                if (rh_settings_get_code_lens(self->settings_snapshot)) {
+                    rh_lsp_bridge_code_lens(self, doc->editor);
+                }
+            } else if (g_strcmp0(method, "workspace/diagnostic/refresh") == 0) {
+                rh_lsp_bridge_pull_diagnostics(self, doc->editor);
+            }
+        }
+    } else if (g_strcmp0(event, "lsp.capabilities") == 0 && data != NULL &&
+               JSON_NODE_HOLDS_OBJECT(data)) {
+        JsonObject *obj = json_node_get_object(data);
+        const char *method = json_object_get_string_member_with_default(
+            obj, "method", "");
+        log_emit(self, g_strcmp0(method, "client/registerCapability") == 0
+                            ? "[jdtls] client/registerCapability"
+                            : "[jdtls] client/unregisterCapability");
+    } else if (g_strcmp0(event, "lsp.diagnostics") == 0 && data != NULL &&
         JSON_NODE_HOLDS_OBJECT(data)) {
         apply_diagnostics(self, json_node_get_object(data));
     } else if (g_strcmp0(event, "lsp.status") == 0 && data != NULL &&
@@ -1467,6 +1959,10 @@ void rh_lsp_bridge_handle_event(RhLspBridge *self, const char *event,
             for (guint i = 0; i < self->docs->len; i++) {
                 LspDoc *doc = g_ptr_array_index(self->docs, i);
                 rh_lsp_bridge_request_semantics(self, doc->editor);
+                request_doc_visuals(self, doc->editor);
+                if (self->supports_pull_diagnostics) {
+                    rh_lsp_bridge_pull_diagnostics(self, doc->editor);
+                }
             }
         }
         if (message[0] != '\0') {
@@ -1497,11 +1993,13 @@ void rh_lsp_bridge_handle_event(RhLspBridge *self, const char *event,
 
 /* ---- language feature requests --------------------------------------- */
 
-static gboolean request_with_position_at(RhLspBridge *self, RhEditor *editor,
-                                         const char *lsp_method,
-                                         LspCallKind kind,
-                                         JsonObject *extra_params,
-                                         int forced_offset) {
+static gboolean request_with_position_at_aux(RhLspBridge *self,
+                                             RhEditor *editor,
+                                             const char *lsp_method,
+                                             LspCallKind kind,
+                                             JsonObject *extra_params,
+                                             int forced_offset,
+                                             guint aux_id) {
     if (self == NULL || editor == NULL || !self->ready) {
         if (extra_params != NULL) {
             json_object_unref(extra_params);
@@ -1533,7 +2031,16 @@ static gboolean request_with_position_at(RhLspBridge *self, RhEditor *editor,
     json_object_set_string_member(wrapper, "method", lsp_method);
     json_object_set_object_member(wrapper, "params", lsp_params);
     return send_doc_request(self, doc, wrapper, kind, editor,
-                            (guint)MAX(0, offset)) != 0;
+                            aux_id != 0 ? aux_id : (guint)MAX(0, offset)) != 0;
+}
+
+static gboolean request_with_position_at(RhLspBridge *self, RhEditor *editor,
+                                         const char *lsp_method,
+                                         LspCallKind kind,
+                                         JsonObject *extra_params,
+                                         int forced_offset) {
+    return request_with_position_at_aux(self, editor, lsp_method, kind,
+                                        extra_params, forced_offset, 0);
 }
 
 static gboolean request_with_position(RhLspBridge *self, RhEditor *editor,
@@ -1556,6 +2063,31 @@ void rh_lsp_bridge_hover_at(RhLspBridge *self, RhEditor *editor,
 void rh_lsp_bridge_definition(RhLspBridge *self, RhEditor *editor) {
     request_with_position(self, editor, "textDocument/definition",
                           CALL_DEFINITION, NULL);
+}
+
+void rh_lsp_bridge_declaration(RhLspBridge *self, RhEditor *editor) {
+    request_with_position(self, editor, "textDocument/declaration",
+                          CALL_DECLARATION, NULL);
+}
+
+void rh_lsp_bridge_implementation(RhLspBridge *self, RhEditor *editor) {
+    request_with_position(self, editor, "textDocument/implementation",
+                          CALL_IMPLEMENTATION, NULL);
+}
+
+void rh_lsp_bridge_type_definition(RhLspBridge *self, RhEditor *editor) {
+    request_with_position(self, editor, "textDocument/typeDefinition",
+                          CALL_TYPE_DEFINITION, NULL);
+}
+
+void rh_lsp_bridge_document_highlights(RhLspBridge *self, RhEditor *editor) {
+    request_with_position(self, editor, "textDocument/documentHighlight",
+                          CALL_HIGHLIGHT, NULL);
+}
+
+void rh_lsp_bridge_selection_range(RhLspBridge *self, RhEditor *editor) {
+    request_with_position(self, editor, "textDocument/selectionRange",
+                          CALL_SELECTION_RANGE, NULL);
 }
 
 void rh_lsp_bridge_references(RhLspBridge *self, RhEditor *editor) {
@@ -1595,18 +2127,125 @@ void rh_lsp_bridge_format(RhLspBridge *self, RhEditor *editor) {
     send_doc_request(self, doc, wrapper, CALL_FORMAT, editor, 0);
 }
 
+void rh_lsp_bridge_format_range_offsets(RhLspBridge *self, RhEditor *editor,
+                                        int start, int end) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    char *text = rh_editor_get_text(editor, NULL);
+    int count = text != NULL ? (int)g_utf8_strlen(text, -1) : 0;
+    g_free(text);
+    start = MAX(0, MIN(start, count));
+    end = MAX(start, MIN(end, count));
+    int sl = 0, sc = 0, el = 0, ec = 0;
+    rh_editor_lsp_from_offset(editor, start, &sl, &sc);
+    rh_editor_lsp_from_offset(editor, end, &el, &ec);
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *range = json_object_new();
+    JsonObject *spos = json_object_new();
+    json_object_set_int_member(spos, "line", sl);
+    json_object_set_int_member(spos, "character", sc);
+    JsonObject *epos = json_object_new();
+    json_object_set_int_member(epos, "line", el);
+    json_object_set_int_member(epos, "character", ec);
+    json_object_set_object_member(range, "start", spos);
+    json_object_set_object_member(range, "end", epos);
+    json_object_set_object_member(lsp_params, "range", range);
+    JsonObject *options = json_object_new();
+    int tab_width = self->settings_snapshot != NULL
+                        ? rh_settings_get_tab_width(self->settings_snapshot) : 4;
+    gboolean spaces = self->settings_snapshot != NULL
+                          ? rh_settings_get_insert_spaces(self->settings_snapshot)
+                          : TRUE;
+    json_object_set_int_member(options, "tabSize", tab_width);
+    json_object_set_boolean_member(options, "insertSpaces", spaces);
+    json_object_set_object_member(lsp_params, "options", options);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method",
+                                  "textDocument/rangeFormatting");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_doc_request(self, doc, wrapper, CALL_FORMAT, editor, 0);
+}
+
+void rh_lsp_bridge_format_range(RhLspBridge *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    int start = 0, end = 0;
+    gboolean has_sel = rh_editor_get_selection(editor, &start, &end) && end > start;
+    int cursor = rh_editor_get_cursor_offset(editor);
+    if (!has_sel) {
+        int line = 0, character = 0;
+        rh_editor_lsp_from_offset(editor, cursor, &line, &character);
+        char *text = rh_editor_get_text(editor, NULL);
+        int count = text != NULL ? (int)g_utf8_strlen(text, -1) : cursor;
+        g_free(text);
+        start = rh_editor_offset_from_lsp(editor, line, 0);
+        if (start < 0) {
+            start = cursor;
+        }
+        end = rh_editor_offset_from_lsp(editor, line + 1, 0);
+        if (end < 0 || end > count) {
+            end = count;
+        }
+    }
+    rh_lsp_bridge_format_range_offsets(self, editor, start, end);
+}
+
+void rh_lsp_bridge_cancel_completion(RhLspBridge *self) {
+    if (self == NULL) {
+        return;
+    }
+    if (self->completion_cancel_key != NULL) {
+        cancel_key_call(self, self->completion_cancel_key);
+        g_clear_pointer(&self->completion_cancel_key, g_free);
+    }
+}
+
 void rh_lsp_bridge_complete_with_context(RhLspBridge *self, RhEditor *editor,
                                          int trigger_kind,
                                          const char *trigger_char) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    rh_lsp_bridge_cancel_completion(self);
+    int offset = rh_editor_get_cursor_offset(editor);
+    int line = 0, character = 0;
+    rh_editor_lsp_from_offset(editor, offset, &line, &character);
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *pos = json_object_new();
+    json_object_set_int_member(pos, "line", line);
+    json_object_set_int_member(pos, "character", character);
+    json_object_set_object_member(lsp_params, "position", pos);
     JsonObject *ctx = json_object_new();
     json_object_set_int_member(ctx, "triggerKind", trigger_kind);
     if (trigger_char != NULL && trigger_char[0] != '\0') {
         json_object_set_string_member(ctx, "triggerCharacter", trigger_char);
     }
-    JsonObject *extra = json_object_new();
-    json_object_set_object_member(extra, "context", ctx);
-    request_with_position(self, editor, "textDocument/completion",
-                          CALL_COMPLETE, extra);
+    json_object_set_object_member(lsp_params, "context", ctx);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "textDocument/completion");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    self->completion_cancel_key = g_strdup_printf(
+        "completion-%" G_GUINT64_FORMAT, ++self->request_seq);
+    json_object_set_string_member(wrapper, "cancel_key",
+                                  self->completion_cancel_key);
+    send_doc_request(self, doc, wrapper, CALL_COMPLETE, editor,
+                     (guint)MAX(0, offset));
 }
 
 void rh_lsp_bridge_complete(RhLspBridge *self, RhEditor *editor) {
@@ -1654,7 +2293,8 @@ void rh_lsp_bridge_signature_help(RhLspBridge *self, RhEditor *editor) {
                           CALL_SIGNATURE_HELP, NULL);
 }
 
-void rh_lsp_bridge_code_actions(RhLspBridge *self, RhEditor *editor) {
+void rh_lsp_bridge_code_actions_filtered(RhLspBridge *self, RhEditor *editor,
+                                         const char *only_kind) {
     if (self == NULL || editor == NULL || !self->ready) {
         return;
     }
@@ -1683,11 +2323,22 @@ void rh_lsp_bridge_code_actions(RhLspBridge *self, RhEditor *editor) {
     JsonObject *context = json_object_new();
     json_object_set_array_member(context, "diagnostics", json_array_new());
     json_object_set_int_member(context, "triggerKind", 1);
+    if (only_kind != NULL && only_kind[0] != '\0') {
+        JsonArray *only = json_array_new();
+        JsonNode *kind_node = json_node_new(JSON_NODE_VALUE);
+        json_node_set_string(kind_node, only_kind);
+        json_array_add_element(only, kind_node);
+        json_object_set_array_member(context, "only", only);
+    }
     json_object_set_object_member(lsp_params, "context", context);
     JsonObject *wrapper = json_object_new();
     json_object_set_string_member(wrapper, "method", "textDocument/codeAction");
     json_object_set_object_member(wrapper, "params", lsp_params);
     send_doc_request(self, doc, wrapper, CALL_CODE_ACTIONS, editor, 0);
+}
+
+void rh_lsp_bridge_code_actions(RhLspBridge *self, RhEditor *editor) {
+    rh_lsp_bridge_code_actions_filtered(self, editor, NULL);
 }
 
 void rh_lsp_bridge_apply_code_action(RhLspBridge *self, RhEditor *editor,
@@ -1756,6 +2407,37 @@ void rh_lsp_bridge_organize_imports(RhLspBridge *self, RhEditor *editor) {
     json_node_set_string(uri_node, doc->uri);
     json_array_add_element(args, uri_node);
     send_execute_command(self, editor, "java.edit.organizeImports", args);
+}
+
+void rh_lsp_bridge_notify_file_changed(RhLspBridge *self, const char *path,
+                                       int change_type) {
+    if (self == NULL || path == NULL || path[0] == '\0' || self->engine == NULL ||
+        !rh_engine_is_running(self->engine) || !self->ready) {
+        return;
+    }
+    char *canonical = g_canonicalize_filename(path, NULL);
+    char *uri = node_to_uri(canonical);
+    g_free(canonical);
+    if (uri == NULL) {
+        return;
+    }
+    JsonObject *change = json_object_new();
+    json_object_set_string_member(change, "uri", uri);
+    JsonObject *params = json_object_new();
+    JsonArray *changes = json_array_new();
+    json_object_set_int_member(change, "type", change_type);
+    json_array_add_object_element(changes, change);
+    json_object_set_array_member(params, "changes", changes);
+    JsonNode *node = node_from_object(params);
+    GError *error = NULL;
+    if (rh_engine_call(self->engine, "lsp.didChangeWatchedFiles", node, NULL,
+                       NULL, &error) == 0) {
+        log_emit(self, error != NULL ? error->message
+                                     : "lsp.didChangeWatchedFiles failed");
+    }
+    g_clear_error(&error);
+    json_node_free(node);
+    g_free(uri);
 }
 
 void rh_lsp_bridge_document_symbols(RhLspBridge *self, RhEditor *editor) {
@@ -2039,4 +2721,416 @@ gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
         g_array_unref(snippet_stops);
     }
     return TRUE;
+}
+
+/* ---- extended language features -------------------------------------- */
+
+void rh_lsp_bridge_resolve_completion(RhLspBridge *self, RhEditor *editor,
+                                      JsonNode *item) {
+    if (self == NULL || editor == NULL || item == NULL || !self->ready ||
+        find_doc(self, editor) == NULL) {
+        return;
+    }
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "completionItem/resolve");
+    json_object_set_member(wrapper, "params", json_node_copy(item));
+    send_request(self, "lsp.request", wrapper, CALL_COMPLETION_RESOLVE,
+                 editor, 0);
+}
+
+void rh_lsp_bridge_inlay_hints(RhLspBridge *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    char *text = rh_editor_get_text(editor, NULL);
+    int count = text != NULL ? (int)g_utf8_strlen(text, -1) : 0;
+    g_free(text);
+    int eline = 0, echar = 0;
+    rh_editor_lsp_from_offset(editor, MAX(0, count), &eline, &echar);
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *range = json_object_new();
+    JsonObject *spos = json_object_new();
+    json_object_set_int_member(spos, "line", 0);
+    json_object_set_int_member(spos, "character", 0);
+    JsonObject *epos = json_object_new();
+    json_object_set_int_member(epos, "line", eline);
+    json_object_set_int_member(epos, "character", echar);
+    json_object_set_object_member(range, "start", spos);
+    json_object_set_object_member(range, "end", epos);
+    json_object_set_object_member(lsp_params, "range", range);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "textDocument/inlayHint");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_doc_request(self, doc, wrapper, CALL_INLAY_HINTS, editor, 0);
+}
+
+void rh_lsp_bridge_code_lens(RhLspBridge *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "textDocument/codeLens");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_doc_request(self, doc, wrapper, CALL_CODE_LENS, editor, 0);
+}
+
+void rh_lsp_bridge_resolve_code_lens(RhLspBridge *self, RhEditor *editor,
+                                     JsonNode *lens) {
+    if (self == NULL || editor == NULL || lens == NULL || !self->ready ||
+        find_doc(self, editor) == NULL) {
+        return;
+    }
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "codeLens/resolve");
+    json_object_set_member(wrapper, "params", json_node_copy(lens));
+    send_request(self, "lsp.request", wrapper, CALL_CODE_LENS_RESOLVE, editor,
+                 0);
+}
+
+void rh_lsp_bridge_folding_ranges(RhLspBridge *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method",
+                                  "textDocument/foldingRange");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_doc_request(self, doc, wrapper, CALL_FOLDING_RANGES, editor, 0);
+}
+
+void rh_lsp_bridge_linked_editing(RhLspBridge *self, RhEditor *editor) {
+    request_with_position(self, editor, "textDocument/linkedEditingRange",
+                          CALL_LINKED_EDITING, NULL);
+}
+
+void rh_lsp_bridge_pull_diagnostics(RhLspBridge *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "textDocument/diagnostic");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_doc_request(self, doc, wrapper, CALL_PULL_DIAGNOSTICS, editor, 0);
+}
+
+void rh_lsp_bridge_peek(RhLspBridge *self, RhEditor *editor,
+                        gboolean references) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    if (references) {
+        JsonObject *ctx = json_object_new();
+        json_object_set_boolean_member(ctx, "includeDeclaration", TRUE);
+        JsonObject *extra = json_object_new();
+        json_object_set_object_member(extra, "context", ctx);
+        request_with_position(self, editor, "textDocument/references",
+                              CALL_PEEK_REFERENCES, extra);
+    } else {
+        request_with_position(self, editor, "textDocument/definition",
+                              CALL_PEEK_DEFINITION, NULL);
+    }
+}
+
+void rh_lsp_bridge_call_hierarchy(RhLspBridge *self, RhEditor *editor,
+                                  gboolean incoming) {
+    request_with_position_at_aux(self, editor,
+                                 "textDocument/prepareCallHierarchy",
+                                 CALL_CALL_HIERARCHY_PREPARE, NULL, -1,
+                                 incoming ? 1 : 2);
+}
+
+void rh_lsp_bridge_type_hierarchy(RhLspBridge *self, RhEditor *editor,
+                                  gboolean supertypes) {
+    request_with_position_at_aux(self, editor,
+                                 "textDocument/prepareTypeHierarchy",
+                                 CALL_TYPE_HIERARCHY_PREPARE, NULL, -1,
+                                 supertypes ? 1 : 2);
+}
+
+void rh_lsp_bridge_execute_command(RhLspBridge *self, RhEditor *editor,
+                                   const char *command, JsonNode *arguments) {
+    if (self == NULL || command == NULL || command[0] == '\0' ||
+        !self->ready) {
+        return;
+    }
+    JsonArray *copied = json_array_new();
+    if (arguments != NULL && JSON_NODE_HOLDS_ARRAY(arguments)) {
+        JsonArray *src = json_node_get_array(arguments);
+        guint n = json_array_get_length(src);
+        for (guint i = 0; i < n; i++) {
+            json_array_add_element(copied,
+                json_node_copy(json_array_get_element(src, i)));
+        }
+    }
+    send_execute_command(self, editor, command, copied);
+}
+
+static void notify_lsp(RhLspBridge *self, const char *method,
+                       JsonObject *params /* consumed */) {
+    if (self == NULL || self->engine == NULL || !rh_engine_is_running(self->engine) ||
+        method == NULL) {
+        if (params != NULL) {
+            json_object_unref(params);
+        }
+        return;
+    }
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", method);
+    json_object_set_object_member(wrapper, "params",
+                                  params != NULL ? params : json_object_new());
+    JsonNode *node = node_from_object(wrapper);
+    GError *error = NULL;
+    if (rh_engine_call(self->engine, "lsp.notify", node, NULL, NULL,
+                       &error) == 0) {
+        g_clear_error(&error);
+    }
+    json_node_free(node);
+}
+
+void rh_lsp_bridge_file_renamed(RhLspBridge *self, const char *old_path,
+                                const char *new_path) {
+    if (self == NULL || old_path == NULL || new_path == NULL || !self->ready) {
+        return;
+    }
+    char *old_uri = g_filename_to_uri(old_path, NULL, NULL);
+    char *new_uri = g_filename_to_uri(new_path, NULL, NULL);
+    if (old_uri == NULL || new_uri == NULL) {
+        g_free(old_uri);
+        g_free(new_uri);
+        return;
+    }
+    JsonObject *file = json_object_new();
+    json_object_set_string_member(file, "oldUri", old_uri);
+    json_object_set_string_member(file, "newUri", new_uri);
+    JsonArray *files = json_array_new();
+    json_array_add_object_element(files, file);
+    JsonObject *lsp_params = json_object_new();
+    json_object_set_array_member(lsp_params, "files", files);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method",
+                                  "workspace/willRenameFiles");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_request(self, "lsp.request", wrapper, CALL_WILL_RENAME_FILES, NULL, 0);
+
+    /* Also notify the server of the completed rename. */
+    JsonObject *did_file = json_object_new();
+    json_object_set_string_member(did_file, "oldUri", old_uri);
+    json_object_set_string_member(did_file, "newUri", new_uri);
+    JsonArray *did_files = json_array_new();
+    json_array_add_object_element(did_files, did_file);
+    JsonObject *did_params = json_object_new();
+    json_object_set_array_member(did_params, "files", did_files);
+    notify_lsp(self, "workspace/didRenameFiles", did_params);
+    g_free(old_uri);
+    g_free(new_uri);
+}
+
+void rh_lsp_bridge_apply_workspace_edit(RhLspBridge *self, JsonNode *edit) {
+    apply_workspace_edit(self, edit);
+}
+
+static JsonObject *settings_object_from_settings(const RhSettings *settings) {
+    if (settings == NULL) {
+        return NULL;
+    }
+    JsonObject *root = json_object_new();
+    JsonObject *java = json_object_new();
+    JsonObject *files = json_object_new();
+
+    const char *formatter_url = rh_settings_get_formatter_url(settings);
+    if (formatter_url != NULL && formatter_url[0] != '\0') {
+        json_object_set_string_member(java, "format.settings.url",
+                                      formatter_url);
+    }
+    const char *formatter_profile = rh_settings_get_formatter_profile(settings);
+    if (formatter_profile != NULL && formatter_profile[0] != '\0') {
+        json_object_set_string_member(java, "format.settings.profile",
+                                      formatter_profile);
+    }
+    const char *import_order = rh_settings_get_import_order(settings);
+    if (import_order != NULL && import_order[0] != '\0') {
+        JsonArray *orders = json_array_new();
+        char **parts = g_strsplit(import_order, ";", -1);
+        for (guint i = 0; parts[i] != NULL; i++) {
+            char *trimmed = g_strstrip(parts[i]);
+            if (trimmed[0] != '\0') {
+                JsonNode *n = json_node_new(JSON_NODE_VALUE);
+                json_node_set_string(n, trimmed);
+                json_array_add_element(orders, n);
+            }
+        }
+        g_strfreev(parts);
+        json_object_set_array_member(java, "completion.importOrder", orders);
+    }
+    json_object_set_boolean_member(java, "completion.enabled",
+                                   rh_settings_get_completion_enabled(settings));
+    json_object_set_boolean_member(java, "completion.guessMethodArguments",
+                                   rh_settings_get_guess_arguments(settings));
+    json_object_set_boolean_member(java, "signatureHelp.enabled",
+                                   rh_settings_get_signature_help(settings));
+    json_object_set_string_member(
+        java, "inlayHints.parameterNames.enabled",
+        rh_settings_get_inlay_hints(settings) ? "all" : "none");
+    json_object_set_boolean_member(java, "referencesCodeLens.enabled",
+                                   rh_settings_get_code_lens(settings));
+    json_object_set_boolean_member(java, "implementationsCodeLens.enabled",
+                                   rh_settings_get_code_lens(settings));
+    json_object_set_string_member(
+        java, "compile.nullAnalysis.mode",
+        rh_settings_get_null_analysis(settings) ? "automatic" : "disabled");
+    json_object_set_boolean_member(java, "project.annotationProcessing.enabled",
+                                   rh_settings_get_annotation_processing(settings));
+    const char *compliance = rh_settings_get_java_compliance(settings);
+    if (compliance != NULL && compliance[0] != '\0') {
+        json_object_set_string_member(java, "compiler.compliance", compliance);
+        json_object_set_string_member(java, "compiler.source", compliance);
+        json_object_set_string_member(java, "compiler.target", compliance);
+    }
+    json_object_set_boolean_member(java, "saveActions.organizeImports",
+                                   rh_settings_get_organize_imports_on_save(settings));
+    json_object_set_boolean_member(java, "saveActions.format",
+                                   rh_settings_get_format_on_save(settings));
+    json_object_set_boolean_member(files, "trimTrailingWhitespace",
+                                   rh_settings_get_trim_whitespace_on_save(settings));
+    json_object_set_boolean_member(files, "insertFinalNewline",
+                                   rh_settings_get_final_newline_on_save(settings));
+    json_object_set_object_member(root, "java", java);
+    json_object_set_object_member(root, "files", files);
+    return root;
+}
+
+void rh_lsp_bridge_configure(RhLspBridge *self, const RhSettings *settings) {
+    if (self == NULL || settings == NULL) {
+        return;
+    }
+    if (self->settings_snapshot != NULL) {
+        rh_settings_free(self->settings_snapshot);
+    }
+    self->settings_snapshot = rh_settings_clone(settings);
+    if (!self->ready || self->engine == NULL ||
+        !rh_engine_is_running(self->engine)) {
+        return;
+    }
+    JsonObject *params = json_object_new();
+    JsonObject *settings_obj = settings_object_from_settings(settings);
+    json_object_set_object_member(params, "settings", settings_obj);
+    JsonNode *node = node_from_object(params);
+    GError *error = NULL;
+    if (rh_engine_call(self->engine, "lsp.configure", node, NULL, NULL,
+                       &error) == 0) {
+        log_emit(self, error != NULL ? error->message
+                                     : "lsp.configure failed");
+    }
+    g_clear_error(&error);
+    json_node_free(node);
+}
+
+void rh_lsp_bridge_code_actions_for_diagnostic(RhLspBridge *self,
+                                               RhEditor *editor,
+                                               int start_line,
+                                               int start_char, int end_line,
+                                               int end_char,
+                                               JsonNode *diagnostic) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *range = json_object_new();
+    JsonObject *spos = json_object_new();
+    json_object_set_int_member(spos, "line", MAX(0, start_line));
+    json_object_set_int_member(spos, "character", MAX(0, start_char));
+    JsonObject *epos = json_object_new();
+    json_object_set_int_member(epos, "line", MAX(0, end_line));
+    json_object_set_int_member(epos, "character", MAX(0, end_char));
+    json_object_set_object_member(range, "start", spos);
+    json_object_set_object_member(range, "end", epos);
+    json_object_set_object_member(lsp_params, "range", range);
+    JsonObject *context = json_object_new();
+    JsonArray *diagnostics = json_array_new();
+    if (diagnostic != NULL && JSON_NODE_HOLDS_OBJECT(diagnostic)) {
+        json_array_add_element(diagnostics, json_node_copy(diagnostic));
+    }
+    json_object_set_array_member(context, "diagnostics", diagnostics);
+    json_object_set_int_member(context, "triggerKind", 1);
+    json_object_set_object_member(lsp_params, "context", context);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "textDocument/codeAction");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_doc_request(self, doc, wrapper, CALL_CODE_ACTIONS, editor, 0);
+}
+
+void rh_lsp_bridge_format_on_type(RhLspBridge *self, RhEditor *editor,
+                                  const char *ch) {
+    if (self == NULL || editor == NULL || ch == NULL || ch[0] == '\0' ||
+        !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    int offset = rh_editor_get_cursor_offset(editor);
+    int line = 0, character = 0;
+    rh_editor_lsp_from_offset(editor, offset, &line, &character);
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *pos = json_object_new();
+    json_object_set_int_member(pos, "line", line);
+    json_object_set_int_member(pos, "character", character);
+    json_object_set_object_member(lsp_params, "position", pos);
+    json_object_set_string_member(lsp_params, "ch", ch);
+    JsonObject *options = json_object_new();
+    int tab_width = self->settings_snapshot != NULL
+                        ? rh_settings_get_tab_width(self->settings_snapshot) : 4;
+    gboolean spaces = self->settings_snapshot != NULL
+                          ? rh_settings_get_insert_spaces(self->settings_snapshot)
+                          : TRUE;
+    json_object_set_int_member(options, "tabSize", tab_width);
+    json_object_set_boolean_member(options, "insertSpaces", spaces);
+    json_object_set_object_member(lsp_params, "options", options);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method",
+                                  "textDocument/onTypeFormatting");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_doc_request(self, doc, wrapper, CALL_ON_TYPE_FORMAT, editor, 0);
 }

@@ -41,8 +41,14 @@ typedef struct {
     const char *label;       /* primary completion text, e.g. "out : PrintStream" */
     const char *detail;      /* secondary detail (may be NULL) */
     const char *filter_text; /* text matched against typed prefix (may be NULL) */
+    const char *commit_chars;/* characters that accept this item (may be NULL) */
+    gboolean deprecated;     /* render with deprecation marker/style */
     int index;               /* returned verbatim via accept callback */
 } RhCompletionEntry;
+
+/* Called when the highlighted completion row changes (for lazy resolve). */
+typedef void (*RhEditorCompletionSelectFunc)(RhEditor *editor, int index,
+                                             gpointer user_data);
 
 /* Create an empty untitled editor. */
 RhEditor *rh_editor_new(const RhSettings *settings);
@@ -108,6 +114,11 @@ void rh_editor_clear_lsp_diagnostics(RhEditor *self);
 void rh_editor_add_lsp_diagnostic(RhEditor *self, int start_char,
                                   int end_char, int severity,
                                   const char *message);
+/* Diagnostic with LSP tags bitmask (1 unnecessary, 2 deprecated) for fading
+ * and strikethrough; also recorded for the gutter marker rail. */
+void rh_editor_add_lsp_diagnostic_tagged(RhEditor *self, int start_char,
+                                         int end_char, int severity,
+                                         int tags, const char *message);
 
 /* Convert between LSP (0-based line, UTF-16 character) and buffer character
  * offsets. offset_from_lsp returns -1 when line is out of range. */
@@ -147,6 +158,11 @@ void rh_editor_show_completions(RhEditor *self,
                                 gpointer user_data);
 void rh_editor_hide_completions(RhEditor *self);
 gboolean rh_editor_completion_visible(const RhEditor *self);
+void rh_editor_set_completion_select_callback(RhEditor *self,
+                                              RhEditorCompletionSelectFunc cb,
+                                              gpointer user_data);
+/* Show resolved documentation in a footer inside the completion popup. */
+void rh_editor_show_completion_doc(RhEditor *self, const char *markup);
 
 /* Snippet template navigation: after applying a completion template, Tab
  * (and Shift+Tab) cycles through the placeholder stops in order and finally
@@ -169,6 +185,70 @@ gboolean rh_editor_select_range(RhEditor *self, int start_char, int end_char);
 int rh_editor_get_line_count(const RhEditor *self);
 /* Newly allocated selected text (empty string when nothing is selected). */
 char *rh_editor_get_selection_text(const RhEditor *self);
+
+/* Hover popup actionable buttons (Go to Definition / Open Declaration). */
+typedef enum {
+    RH_EDITOR_HOVER_ACTION_DEFINITION = 1,
+    RH_EDITOR_HOVER_ACTION_DECLARATION = 2,
+} RhEditorHoverAction;
+typedef void (*RhEditorHoverActionFunc)(RhEditor *editor, int action,
+                                        int char_offset, gpointer user_data);
+void rh_editor_set_hover_action_callback(RhEditor *self,
+                                         RhEditorHoverActionFunc cb,
+                                         gpointer user_data);
+
+/* Inlay hints displayed as dim overlay labels at character offsets. */
+typedef struct {
+    int char_offset;
+    const char *label;
+} RhEditorInlayHint;
+void rh_editor_set_inlay_hints(RhEditor *self,
+                               const RhEditorInlayHint *hints, guint n_hints);
+void rh_editor_clear_inlay_hints(RhEditor *self);
+
+/* Code lens overlay labels anchored at character offsets; clicking calls the
+ * activation callback with the entry's caller-supplied index. */
+typedef struct {
+    int char_offset;
+    const char *label;
+} RhEditorCodeLens;
+typedef void (*RhEditorLensActivateFunc)(RhEditor *editor, int index,
+                                         gpointer user_data);
+void rh_editor_set_code_lenses(RhEditor *self, const RhEditorCodeLens *lenses,
+                               guint n_lenses,
+                               RhEditorLensActivateFunc on_activate,
+                               gpointer user_data);
+void rh_editor_clear_code_lenses(RhEditor *self);
+
+/* Folding ranges use 0-based inclusive line numbers. */
+typedef struct {
+    int start_line;
+    int end_line;
+    gboolean folded;
+} RhEditorFoldRange;
+void rh_editor_set_folding_ranges(RhEditor *self,
+                                  const RhEditorFoldRange *ranges,
+                                  guint n_ranges);
+void rh_editor_toggle_fold_at_cursor(RhEditor *self);
+void rh_editor_fold_all(RhEditor *self);
+void rh_editor_unfold_all(RhEditor *self);
+gboolean rh_editor_fold_at_line(RhEditor *self, int line0);
+
+/* Breakpoint markers drawn in the gutter (0-based line numbers). */
+void rh_editor_set_breakpoints(RhEditor *self, const int *lines0,
+                               guint n_lines);
+
+/* Occurrence highlighting from LSP documentHighlight (background spans). */
+typedef struct {
+    int start_char;
+    int end_char;
+} RhEditorHighlightSpan;
+void rh_editor_set_highlight_spans(RhEditor *self,
+                                   const RhEditorHighlightSpan *spans,
+                                   guint n_spans);
+void rh_editor_clear_highlight_spans(RhEditor *self);
+/* Move the caret to the matching bracket (), [], {} near it. */
+gboolean rh_editor_go_to_matching_bracket(RhEditor *self);
 
 /* ---- line editing actions (implemented via core/textedit) ------------ */
 void rh_editor_toggle_comment(RhEditor *self);

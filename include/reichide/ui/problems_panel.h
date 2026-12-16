@@ -22,9 +22,16 @@ typedef struct _RhProblemsPanel RhProblemsPanel;
 
 typedef void (*RhProblemOpenFunc)(const char *path, int line, int character,
                                   gpointer user_data);
+/* Quick Fix requested for a problem entry; @diagnostic is borrowed for the
+ * duration of the call. */
+typedef void (*RhProblemQuickFixFunc)(const char *path, int line, int character,
+                                      JsonNode *diagnostic, gpointer user_data);
 
 RhProblemsPanel *rh_problems_panel_new(RhProblemOpenFunc open_callback,
                                        gpointer user_data);
+void rh_problems_panel_set_quickfix_callback(RhProblemsPanel *self,
+                                             RhProblemQuickFixFunc cb,
+                                             gpointer user_data);
 void rh_problems_panel_free(RhProblemsPanel *self);
 GtkWidget *rh_problems_panel_get_widget(RhProblemsPanel *self);
 

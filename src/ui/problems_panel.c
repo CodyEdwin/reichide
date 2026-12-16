@@ -6,17 +6,27 @@
 #include <string.h>
 
 typedef struct {
+    char *uri;
     char *path;
     int line;      /* 0-based LSP line */
     int column;    /* 0-based UTF-16 character */
+    int end_line;
+    int end_column;
     int severity;  /* 1 error, 2 warning, 3 info, 4 hint */
+    int tags;      /* LSP DiagnosticTag bitmask */
     char *message;
     char *source;
+    char *code;    /* human-readable diagnostic code or "" */
+    JsonNode *diagnostic; /* owned deep copy for quick fixes */
+    char **related;       /* formatted related information lines */
+    guint n_related;
 } ProblemItem;
 
 struct _RhProblemsPanel {
     RhProblemOpenFunc open_callback;
     gpointer user_data;
+    RhProblemQuickFixFunc quickfix_callback;
+    gpointer quickfix_user_data;
 
     GtkWidget *root;
     GtkWidget *summary;
@@ -50,9 +60,18 @@ static void problem_item_free(gpointer data) {
     if (item == NULL) {
         return;
     }
+    g_free(item->uri);
     g_free(item->path);
     g_free(item->message);
     g_free(item->source);
+    g_free(item->code);
+    if (item->diagnostic != NULL) {
+        json_node_free(item->diagnostic);
+    }
+    for (guint i = 0; i < item->n_related; i++) {
+        g_free(item->related[i]);
+    }
+    g_free(item->related);
     g_free(item);
 }
 
@@ -106,6 +125,16 @@ static void clear_rows(RhProblemsPanel *self) {
         gtk_list_box_remove(GTK_LIST_BOX(self->list), child);
         child = next;
     }
+}
+
+static void on_problem_quickfix_clicked(GtkButton *button, gpointer user_data) {
+    RhProblemsPanel *self = user_data;
+    ProblemItem *item = g_object_get_data(G_OBJECT(button), "rh-problem");
+    if (self == NULL || item == NULL || self->quickfix_callback == NULL) {
+        return;
+    }
+    self->quickfix_callback(item->path, item->line, item->column,
+                            item->diagnostic, self->quickfix_user_data);
 }
 
 static void on_problem_activated(GtkListBox *list, GtkListBoxRow *row,
@@ -195,6 +224,25 @@ static void rebuild(RhProblemsPanel *self) {
         g_free(relative);
         gtk_box_append(GTK_BOX(head), severity);
         gtk_box_append(GTK_BOX(head), loc_label);
+        if (item->source != NULL && item->source[0] != '\0') {
+            GtkWidget *source = gtk_label_new(item->source);
+            gtk_widget_add_css_class(source, "rh-problem-source");
+            gtk_box_append(GTK_BOX(head), source);
+        }
+        if (item->code != NULL && item->code[0] != '\0') {
+            char *code_text = g_strdup_printf("[%s]", item->code);
+            GtkWidget *code = gtk_label_new(code_text);
+            g_free(code_text);
+            gtk_widget_add_css_class(code, "rh-problem-code");
+            gtk_box_append(GTK_BOX(head), code);
+        }
+        if (item->tags != 0) {
+            GtkWidget *tag_label = gtk_label_new(
+                (item->tags & 1) ? "unnecessary" :
+                ((item->tags & 2) ? "deprecated" : ""));
+            gtk_widget_add_css_class(tag_label, "rh-problem-tag");
+            gtk_box_append(GTK_BOX(head), tag_label);
+        }
         gtk_box_append(GTK_BOX(box), head);
         GtkWidget *message = gtk_label_new(item->message != NULL
                                                ? item->message : "");
@@ -209,6 +257,26 @@ static void rebuild(RhProblemsPanel *self) {
             gtk_widget_set_tooltip_text(message, item->message);
         }
         gtk_box_append(GTK_BOX(box), message);
+        for (guint r = 0; r < item->n_related; r++) {
+            char *rel = g_strdup_printf("↳ %s", item->related[r]);
+            GtkWidget *related = gtk_label_new(rel);
+            g_free(rel);
+            gtk_label_set_xalign(GTK_LABEL(related), 0.0f);
+            gtk_label_set_wrap(GTK_LABEL(related), TRUE);
+            gtk_label_set_max_width_chars(GTK_LABEL(related), 34);
+            gtk_label_set_ellipsize(GTK_LABEL(related), PANGO_ELLIPSIZE_END);
+            gtk_widget_add_css_class(related, "rh-problem-related");
+            gtk_box_append(GTK_BOX(box), related);
+        }
+        if (self->quickfix_callback != NULL) {
+            GtkWidget *fix = gtk_button_new_with_label("Quick Fix…");
+            gtk_widget_add_css_class(fix, "rh-problem-quickfix");
+            gtk_widget_set_halign(fix, GTK_ALIGN_START);
+            g_object_set_data(G_OBJECT(fix), "rh-problem", item);
+            g_signal_connect(fix, "clicked",
+                             G_CALLBACK(on_problem_quickfix_clicked), self);
+            gtk_box_append(GTK_BOX(box), fix);
+        }
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
         g_object_set_data(G_OBJECT(row), "rh-problem", item);
         gtk_list_box_append(GTK_LIST_BOX(self->list), row);
@@ -324,9 +392,76 @@ void rh_problems_panel_set_diagnostics(RhProblemsPanel *self, const char *uri,
             }
             JsonObject *diag = json_node_get_object(node);
             ProblemItem *item = g_new0(ProblemItem, 1);
+            item->uri = g_strdup(uri);
             item->path = g_strdup(path);
+            item->diagnostic = json_node_copy(node);
             item->line = 0;
             item->column = 0;
+            item->end_line = 0;
+            item->end_column = 0;
+            item->severity = (int)json_object_get_int_member_with_default(
+                diag, "severity", 1);
+            item->tags = (int)json_object_get_int_member_with_default(
+                diag, "tags", 0);
+            item->source = g_strdup(json_object_get_string_member_with_default(
+                diag, "source", ""));
+            if (json_object_has_member(diag, "code")) {
+                JsonNode *code_node = json_object_get_member(diag, "code");
+                if (JSON_NODE_HOLDS_VALUE(code_node)) {
+                    item->code = g_strdup(json_node_get_string(code_node));
+                } else if (JSON_NODE_HOLDS_OBJECT(code_node)) {
+                    item->code = g_strdup(
+                        json_object_get_string_member_with_default(
+                            json_node_get_object(code_node), "value", ""));
+                }
+            }
+            if (item->code == NULL) {
+                item->code = g_strdup("");
+            }
+            item->message = g_strdup(
+                json_object_get_string_member_with_default(diag, "message", ""));
+            if (json_object_has_member(diag, "relatedInformation")) {
+                JsonNode *rel_node = json_object_get_member(diag,
+                                                            "relatedInformation");
+                if (rel_node != NULL && JSON_NODE_HOLDS_ARRAY(rel_node)) {
+                    JsonArray *rel_arr = json_node_get_array(rel_node);
+                    guint rn = json_array_get_length(rel_arr);
+                    item->related = g_new0(char *, rn + 1);
+                    for (guint r = 0; r < rn; r++) {
+                        JsonNode *rn_node = json_array_get_element(rel_arr, r);
+                        if (rn_node == NULL || !JSON_NODE_HOLDS_OBJECT(rn_node)) {
+                            continue;
+                        }
+                        JsonObject *ro = json_node_get_object(rn_node);
+                        const char *rmsg = json_object_get_string_member_with_default(
+                            ro, "message", "");
+                        int rline = 0;
+                        int rcol = 0;
+                        if (json_object_has_member(ro, "location")) {
+                            JsonNode *loc = json_object_get_member(ro, "location");
+                            if (loc != NULL && JSON_NODE_HOLDS_OBJECT(loc)) {
+                                JsonObject *lo = json_node_get_object(loc);
+                                if (json_object_has_member(lo, "range")) {
+                                    JsonObject *lo_range =
+                                        json_object_get_object_member(lo, "range");
+                                    if (lo_range != NULL) {
+                                        JsonObject *st = json_object_get_object_member(
+                                            lo_range, "start");
+                                        if (st != NULL) {
+                                            rline = (int)json_object_get_int_member_with_default(
+                                                st, "line", 0);
+                                            rcol = (int)json_object_get_int_member_with_default(
+                                                st, "character", 0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item->related[item->n_related++] = g_strdup_printf(
+                            "%d:%d %s", rline + 1, rcol + 1, rmsg);
+                    }
+                }
+            }
             if (json_object_has_member(diag, "range")) {
                 JsonNode *range_node = json_object_get_member(diag, "range");
                 if (range_node != NULL && JSON_NODE_HOLDS_OBJECT(range_node)) {
@@ -345,15 +480,13 @@ void rh_problems_panel_set_diagnostics(RhProblemsPanel *self, const char *uri,
                     }
                 }
             }
-            item->severity = (int)json_object_get_int_member_with_default(
-                diag, "severity", 1);
             if (item->severity < 1 || item->severity > 4) {
                 item->severity = 1;
             }
-            item->message = g_strdup(json_object_get_string_member_with_default(
-                diag, "message", ""));
-            item->source = g_strdup(json_object_get_string_member_with_default(
-                diag, "source", "jdtls"));
+            if (item->source == NULL || item->source[0] == '\0') {
+                g_free(item->source);
+                item->source = g_strdup("jdtls");
+            }
             g_ptr_array_add(items, item);
         }
         g_free(path);
@@ -376,4 +509,15 @@ void rh_problems_panel_clear(RhProblemsPanel *self) {
 
 guint rh_problems_panel_count(const RhProblemsPanel *self) {
     return self != NULL ? self->total_count : 0;
+}
+
+void rh_problems_panel_set_quickfix_callback(RhProblemsPanel *self,
+                                             RhProblemQuickFixFunc cb,
+                                             gpointer user_data) {
+    if (self == NULL) {
+        return;
+    }
+    self->quickfix_callback = cb;
+    self->quickfix_user_data = user_data;
+    rebuild(self);
 }

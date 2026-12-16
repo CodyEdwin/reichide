@@ -54,6 +54,21 @@ typedef void (*RhLspCodeActionsFunc)(RhEditor *editor, JsonNode *result,
  * server stopped / all problems should be cleared. */
 typedef void (*RhLspDiagnosticsFunc)(const char *uri, JsonNode *diagnostics,
                                      gpointer user_data);
+/* Completion item documentation resolved lazily (Pango markup). */
+typedef void (*RhLspCompletionResolvedFunc)(RhEditor *editor,
+                                            const char *label,
+                                            const char *markup,
+                                            gpointer user_data);
+/* Raw LSP result callbacks for editor visual features. */
+typedef void (*RhLspRawResultFunc)(RhEditor *editor, JsonNode *result,
+                                   gpointer user_data);
+/* Peek definition/references; @result is Location/Location[]. */
+typedef void (*RhLspPeekFunc)(RhEditor *editor, JsonNode *result,
+                              gboolean references, gpointer user_data);
+/* Called after a server-triggered edit was applied to @editor; @source is
+ * "format" for formatting/rangeFormatting or "command" for executeCommand. */
+typedef void (*RhLspDocumentEditFunc)(RhEditor *editor, const char *source,
+                                      gpointer user_data);
 
 typedef struct {
     RhLspStatusFunc status;
@@ -62,9 +77,17 @@ typedef struct {
     RhLspSignatureFunc signature;
     RhLspLocationsFunc locations;
     RhLspCompletionFunc completion;
+    RhLspCompletionResolvedFunc completion_resolved;
     RhLspSymbolsFunc symbols;
     RhLspCodeActionsFunc code_actions;
     RhLspDiagnosticsFunc diagnostics;
+    RhLspRawResultFunc inlay_hints;
+    RhLspRawResultFunc code_lens;
+    RhLspRawResultFunc code_lens_resolved;
+    RhLspRawResultFunc folding_ranges;
+    RhLspRawResultFunc linked_editing;
+    RhLspPeekFunc peek;
+    RhLspDocumentEditFunc edit_applied;
 } RhLspCallbacks;
 
 RhLspBridge *rh_lsp_bridge_new(RhEngine *engine, const RhLspCallbacks *callbacks,
@@ -100,10 +123,23 @@ void rh_lsp_bridge_hover_at(RhLspBridge *self, RhEditor *editor,
                             int char_offset);
 /* F12: go to definition; calls callbacks.locations with Location/Location[]. */
 void rh_lsp_bridge_definition(RhLspBridge *self, RhEditor *editor);
+/* Go to declaration / implementation / type definition at the cursor. */
+void rh_lsp_bridge_declaration(RhLspBridge *self, RhEditor *editor);
+void rh_lsp_bridge_implementation(RhLspBridge *self, RhEditor *editor);
+void rh_lsp_bridge_type_definition(RhLspBridge *self, RhEditor *editor);
 /* Shift+F12: find references; calls callbacks.locations with Location[]. */
 void rh_lsp_bridge_references(RhLspBridge *self, RhEditor *editor);
-/* Format the whole document by applying LSP TextEdits to the editor. */
+/* Highlight occurrences of the symbol at the cursor via documentHighlight. */
+void rh_lsp_bridge_document_highlights(RhLspBridge *self, RhEditor *editor);
+/* Expand the current selection to the next enclosing selectionRange. */
+void rh_lsp_bridge_selection_range(RhLspBridge *self, RhEditor *editor);
+/* Format the whole document or current selection/line via rangeFormatting. */
 void rh_lsp_bridge_format(RhLspBridge *self, RhEditor *editor);
+void rh_lsp_bridge_format_range(RhLspBridge *self, RhEditor *editor);
+void rh_lsp_bridge_format_range_offsets(RhLspBridge *self, RhEditor *editor,
+                                        int start_char, int end_char);
+void rh_lsp_bridge_format_on_type(RhLspBridge *self, RhEditor *editor,
+                                  const char *ch);
 /* Request completion at the cursor; calls callbacks.completion with the raw
  * result. Selecting an item calls rh_lsp_bridge_apply_completion().
  * complete_with_context passes LSP triggerKind (1 invoked, 2 trigger
@@ -120,6 +156,22 @@ gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
 void rh_lsp_bridge_signature_help(RhLspBridge *self, RhEditor *editor);
 /* Code actions available at the cursor; calls callbacks.code_actions. */
 void rh_lsp_bridge_code_actions(RhLspBridge *self, RhEditor *editor);
+/* Code actions for a specific diagnostic range (Problems quick fix). */
+void rh_lsp_bridge_code_actions_for_diagnostic(RhLspBridge *self,
+                                               RhEditor *editor,
+                                               int start_line,
+                                               int start_char, int end_line,
+                                               int end_char,
+                                               JsonNode *diagnostic);
+/* Cancel a pending completion request (called on new request/stale). */
+void rh_lsp_bridge_cancel_completion(RhLspBridge *self);
+/* Filtered actions (`source`, `refactor`, `quickfix`...) for Java menus. */
+void rh_lsp_bridge_code_actions_filtered(RhLspBridge *self, RhEditor *editor,
+                                         const char *only_kind);
+/* Notify jdtls of watched file create/change/delete (LSP FileChangeType
+ * 1=created, 2=changed, 3=deleted). Safe when the server is not running. */
+void rh_lsp_bridge_notify_file_changed(RhLspBridge *self, const char *path,
+                                       int change_type);
 /* Apply a Command/CodeAction object (edit and/or executeCommand). */
 void rh_lsp_bridge_apply_code_action(RhLspBridge *self, RhEditor *editor,
                                      JsonNode *action);
@@ -133,5 +185,42 @@ void rh_lsp_bridge_workspace_symbols(RhLspBridge *self, RhEditor *editor,
 /* Rename symbol; applies returned WorkspaceEdit to open editors / files. */
 void rh_lsp_bridge_rename(RhLspBridge *self, RhEditor *editor,
                           const char *new_name);
+
+/* ---- extended language features ------------------------------------- */
+
+/* Resolve documentation/detail lazily for a completion item. */
+void rh_lsp_bridge_resolve_completion(RhLspBridge *self, RhEditor *editor,
+                                      JsonNode *item);
+/* Inlay hints, code lenses and folding ranges for the document. */
+void rh_lsp_bridge_inlay_hints(RhLspBridge *self, RhEditor *editor);
+void rh_lsp_bridge_code_lens(RhLspBridge *self, RhEditor *editor);
+void rh_lsp_bridge_resolve_code_lens(RhLspBridge *self, RhEditor *editor,
+                                     JsonNode *lens);
+void rh_lsp_bridge_folding_ranges(RhLspBridge *self, RhEditor *editor);
+/* Pull diagnostics (`textDocument/diagnostic`). */
+void rh_lsp_bridge_pull_diagnostics(RhLspBridge *self, RhEditor *editor);
+/* Call hierarchy incoming/outgoing at cursor; results via locations. */
+void rh_lsp_bridge_call_hierarchy(RhLspBridge *self, RhEditor *editor,
+                                  gboolean incoming);
+/* Type hierarchy supertypes/subtypes at cursor; results via locations. */
+void rh_lsp_bridge_type_hierarchy(RhLspBridge *self, RhEditor *editor,
+                                  gboolean supertypes);
+/* Peek definition or references at cursor; results via callbacks.peek. */
+void rh_lsp_bridge_peek(RhLspBridge *self, RhEditor *editor,
+                        gboolean references);
+/* Execute an arbitrary workspace command through jdtls. */
+void rh_lsp_bridge_execute_command(RhLspBridge *self, RhEditor *editor,
+                                   const char *command,
+                                   JsonNode *arguments);
+/* Notify jdtls after a file/folder was renamed (runs willRenameFiles and
+ * applies its WorkspaceEdit, then sends didRenameFiles). */
+void rh_lsp_bridge_file_renamed(RhLspBridge *self, const char *old_path,
+                                const char *new_path);
+/* Push configured preferences to the running language server. */
+void rh_lsp_bridge_configure(RhLspBridge *self, const RhSettings *settings);
+/* Apply a standalone WorkspaceEdit JSON object (used by tests/peek actions). */
+void rh_lsp_bridge_apply_workspace_edit(RhLspBridge *self, JsonNode *edit);
+/* Request linked editing ranges at cursor; results via linked_editing. */
+void rh_lsp_bridge_linked_editing(RhLspBridge *self, RhEditor *editor);
 
 #endif /* REICHIDE_UI_LSP_BRIDGE_H */

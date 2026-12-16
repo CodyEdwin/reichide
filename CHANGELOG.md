@@ -2,6 +2,61 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.22.0 — 2026-12-16
+
+- **Eclipse JDT/jdtls feature integration wave.** Reworked the editor, LSP
+  bridge, engine and app around the `ECLIPSE-FEATURES.md` checklist:
+  - **Navigation & symbols**: declaration/implementation/type definition,
+    call/type hierarchy, peek definition/references, smart selection range,
+    linked-editing range highlighting, cursor document highlights, matching
+    bracket jump, breadcrumbs, Outline sidebar (filter + A→Z toggle),
+    navigation back/forward/last-edit history, Open Type and Open Resource
+    pickers, workspace symbol containers. Editor context menu and full command
+    palette/menu/shortcut coverage.
+  - **Diagnostics & Problems**: related information, diagnostic tags
+    (unnecessary/deprecated rendering), source/code/quick-fix buttons from
+    Problems entries, pull diagnostics and diagnostic refresh requests,
+    diagnostics marker rail and tagged diagnostic spans.
+  - **Completion & signature help**: `completionItem/resolve` lazy docs in the
+    popup, commit characters, deprecated tags, label details, preselect
+    ordering, InsertReplaceEdit support, `$/cancelRequest` cancellation of
+    stale completions, `new ` constructor trigger, offline word completion
+    from open editors, parameter/signature documentation and `<` trigger.
+  - **Code actions & save actions**: filtered Source/Refactor/Quick Assist
+    action menus, generic `workspace/executeCommand`, watcher/rename LSP
+    notifications (`didChangeWatchedFiles`, `willRenameFiles`/`didRenameFiles`),
+    `workspace/applyEdit` handling, format/range/on-type formatting,
+    format-on-save, organize-imports-on-save, trim/final-newline/clean-up save
+    actions, formatter settings/import order/compiler compliance/JDK/null
+    analysis/annotation-processing preferences forwarded to jdtls.
+  - **Editor visual features**: LSP folding ranges with gutter markers and
+    fold/unfold, overlay inlay hints, clickable resolved code lenses, editor
+    zoom, breadcrumb bar, CRLF/LF status, session restore of tabs and cursors,
+    Javadoc/block comment Enter continuation, hover action buttons and
+    markdown/Javadoc Pango rendering, local file history snapshots + Compare
+    dialog, Trim Whitespace and Clean Up actions.
+  - **Test & debug**: Tests sidebar discovers JUnit 4/5/JUnit 3 tests from core
+    Java scanner and runs class/method tests via Gradle; sidebar Tasks panel
+    scans TODO/FIXME/XXX/HACK/NOTE markers; Outline panel; JDI-based JDWP
+    debugger in the engine (`debug.*`) with breakpoints (including simple
+    conditions), exception requests, suspend/resume, step over/into/out, stack,
+    locals, threads, expression evaluation and disconnect, wired to a Debug
+    bottom panel with call stack, variables, evaluate, breakpoints and toolbar;
+    Run/Debug Java File (`main` detection) with classpath assembly.
+  - **Wizards & project info**: New Java Type (class/interface/enum/record/
+    annotation with superclass/interfaces/main/constructor options), New Java
+    Package, New JUnit Test Case (JUnit 5/4), New Source Folder wizards; Java
+    Build Path & Dependencies dialog summarizing JRE/JDK, compliance, null
+    analysis, annotation processing, source/output folders and JAR libraries.
+- **New pure core modules with tests**: `markdown`, `word_completion`,
+  `javasource`, `javagen`, `tasks`, `cleanup`, `diff`, `session`, `history`;
+  settings schema extended with Java/save-action/editor-assistance fields.
+- **Engine**: `lsp.cancelRequest`, `lsp.notify`, cancelable LSP requests,
+  richer client capabilities, capability/registration/refresh event handling,
+  server-settings merge, and the JDI `DebugService`.
+- **Tests and verification.** `make test` passes 101 C + 22 Java tests (123
+  total); smoke clean; local history/tasks/outline/tests/debug panels wired.
+
 ## 0.21.1 — 2026-12-16
 
 - **Typing/completion responsiveness.** Once the inline completion popup is

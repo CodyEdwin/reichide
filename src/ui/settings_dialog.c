@@ -71,6 +71,31 @@ struct _RhSettingsDialog {
     GtkEntry *agent_mode;
 
     GtkEntry *jdtls_path;
+
+    /* Java editing / save actions / jdtls configuration */
+    GtkCheckButton *completion_enabled;
+    GtkCheckButton *word_completion;
+    GtkCheckButton *signature_help;
+    GtkCheckButton *inlay_hints;
+    GtkCheckButton *code_lens;
+    GtkCheckButton *code_folding;
+    GtkCheckButton *breadcrumbs;
+    GtkCheckButton *guess_arguments;
+    GtkSpinButton *hover_delay;
+    GtkCheckButton *format_on_save;
+    GtkCheckButton *organize_on_save;
+    GtkCheckButton *trim_on_save;
+    GtkCheckButton *final_newline_on_save;
+    GtkCheckButton *cleanup_on_save;
+    GtkCheckButton *format_edited;
+    GtkEntry *cleanup_profile;
+    GtkEntry *formatter_url;
+    GtkEntry *formatter_profile;
+    GtkEntry *import_order;
+    GtkEntry *java_compliance;
+    GtkEntry *project_jdk;
+    GtkCheckButton *annotation_processing;
+    GtkCheckButton *null_analysis;
 };
 
 static void gradle_choice_free(gpointer data) {
@@ -511,6 +536,122 @@ static GtkWidget *build_jdtls_page(RhSettingsDialog *self) {
     return box;
 }
 
+static GtkWidget *build_java_page(RhSettingsDialog *self) {
+    GtkWidget *box = page_box();
+    GtkWidget *grid = wrap_grid(box);
+    int row = 0;
+    self->completion_enabled = GTK_CHECK_BUTTON(make_check(
+        "Enable code completion", rh_settings_get_completion_enabled(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Completion",
+             GTK_WIDGET(self->completion_enabled));
+    self->word_completion = GTK_CHECK_BUTTON(make_check(
+        "Word completion from open editors (fallback)",
+        rh_settings_get_word_completion(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Word completion",
+             GTK_WIDGET(self->word_completion));
+    self->guess_arguments = GTK_CHECK_BUTTON(make_check(
+        "Guess method arguments in completion",
+        rh_settings_get_guess_arguments(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Guess arguments",
+             GTK_WIDGET(self->guess_arguments));
+    self->signature_help = GTK_CHECK_BUTTON(make_check(
+        "Show signature help while typing arguments",
+        rh_settings_get_signature_help(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Signature help",
+             GTK_WIDGET(self->signature_help));
+    self->hover_delay = GTK_SPIN_BUTTON(make_spin(
+        0, 2000, rh_settings_get_hover_delay_ms(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Hover delay (ms)",
+             GTK_WIDGET(self->hover_delay));
+    self->inlay_hints = GTK_CHECK_BUTTON(make_check(
+        "Show inlay hints (parameter names)",
+        rh_settings_get_inlay_hints(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Inlay hints",
+             GTK_WIDGET(self->inlay_hints));
+    self->code_lens = GTK_CHECK_BUTTON(make_check(
+        "Show code lenses (references/implementations)",
+        rh_settings_get_code_lens(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Code lens", GTK_WIDGET(self->code_lens));
+    self->code_folding = GTK_CHECK_BUTTON(make_check(
+        "Enable code folding gutter markers",
+        rh_settings_get_code_folding(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Folding", GTK_WIDGET(self->code_folding));
+    self->breadcrumbs = GTK_CHECK_BUTTON(make_check(
+        "Show breadcrumb bar above Java editors",
+        rh_settings_get_breadcrumbs(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Breadcrumbs",
+             GTK_WIDGET(self->breadcrumbs));
+
+    self->format_on_save = GTK_CHECK_BUTTON(make_check(
+        "Format Java source on save", rh_settings_get_format_on_save(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Format on save",
+             GTK_WIDGET(self->format_on_save));
+    self->organize_on_save = GTK_CHECK_BUTTON(make_check(
+        "Organize imports on save",
+        rh_settings_get_organize_imports_on_save(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Organize on save",
+             GTK_WIDGET(self->organize_on_save));
+    self->trim_on_save = GTK_CHECK_BUTTON(make_check(
+        "Trim trailing whitespace on save",
+        rh_settings_get_trim_whitespace_on_save(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Trim whitespace",
+             GTK_WIDGET(self->trim_on_save));
+    self->final_newline_on_save = GTK_CHECK_BUTTON(make_check(
+        "Ensure final newline on save",
+        rh_settings_get_final_newline_on_save(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Final newline",
+             GTK_WIDGET(self->final_newline_on_save));
+    self->cleanup_on_save = GTK_CHECK_BUTTON(make_check(
+        "Clean Up on save (whitespace cleanup profile)",
+        rh_settings_get_cleanup_on_save(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Clean Up on save",
+             GTK_WIDGET(self->cleanup_on_save));
+    self->cleanup_profile = GTK_ENTRY(make_entry(
+        rh_settings_get_cleanup_profile(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Clean Up profile",
+             GTK_WIDGET(self->cleanup_profile));
+    self->format_edited = GTK_CHECK_BUTTON(make_check(
+        "Format edited lines only",
+        rh_settings_get_format_edited_lines(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Format edited lines",
+             GTK_WIDGET(self->format_edited));
+
+    GtkWidget *formatter_row = make_path_row(
+        rh_settings_get_formatter_url(self->draft), &self->formatter_url);
+    grid_add(GTK_GRID(grid), row++, "Eclipse formatter XML",
+             formatter_row);
+    self->formatter_profile = GTK_ENTRY(make_entry(
+        rh_settings_get_formatter_profile(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Formatter profile",
+             GTK_WIDGET(self->formatter_profile));
+    self->import_order = GTK_ENTRY(make_entry(
+        rh_settings_get_import_order(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Import order (;)",
+             GTK_WIDGET(self->import_order));
+    self->java_compliance = GTK_ENTRY(make_entry(
+        rh_settings_get_java_compliance(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Java compliance",
+             GTK_WIDGET(self->java_compliance));
+    GtkWidget *jdk_row = make_path_row(
+        rh_settings_get_project_jdk(self->draft), &self->project_jdk);
+    grid_add(GTK_GRID(grid), row++, "Project JDK", jdk_row);
+    self->annotation_processing = GTK_CHECK_BUTTON(make_check(
+        "Enable annotation processing",
+        rh_settings_get_annotation_processing(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Annotation processing",
+             GTK_WIDGET(self->annotation_processing));
+    self->null_analysis = GTK_CHECK_BUTTON(make_check(
+        "Enable annotation-based null analysis",
+        rh_settings_get_null_analysis(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Null analysis",
+             GTK_WIDGET(self->null_analysis));
+    add_note(box, "Java settings are forwarded to jdtls on start/apply. "
+                  "Formatter XML/profile use Eclipse JDT formatter settings; "
+                  "import order is a semicolon-separated prefix list such as "
+                  "java;javax;org;com;.");
+    return box;
+}
+
 /* ---- apply / cancel ---------------------------------------------------- */
 
 static void apply_from_widgets(RhSettingsDialog *self) {
@@ -563,6 +704,53 @@ static void apply_from_widgets(RhSettingsDialog *self) {
 
     rh_settings_set_jdtls_path(draft,
         gtk_editable_get_text(GTK_EDITABLE(self->jdtls_path)));
+
+    rh_settings_set_completion_enabled(draft,
+        gtk_check_button_get_active(self->completion_enabled));
+    rh_settings_set_word_completion(draft,
+        gtk_check_button_get_active(self->word_completion));
+    rh_settings_set_signature_help(draft,
+        gtk_check_button_get_active(self->signature_help));
+    rh_settings_set_inlay_hints(draft,
+        gtk_check_button_get_active(self->inlay_hints));
+    rh_settings_set_code_lens(draft,
+        gtk_check_button_get_active(self->code_lens));
+    rh_settings_set_code_folding(draft,
+        gtk_check_button_get_active(self->code_folding));
+    rh_settings_set_breadcrumbs(draft,
+        gtk_check_button_get_active(self->breadcrumbs));
+    rh_settings_set_guess_arguments(draft,
+        gtk_check_button_get_active(self->guess_arguments));
+    rh_settings_set_hover_delay_ms(draft,
+        gtk_spin_button_get_value_as_int(self->hover_delay));
+    rh_settings_set_format_on_save(draft,
+        gtk_check_button_get_active(self->format_on_save));
+    rh_settings_set_organize_imports_on_save(draft,
+        gtk_check_button_get_active(self->organize_on_save));
+    rh_settings_set_trim_whitespace_on_save(draft,
+        gtk_check_button_get_active(self->trim_on_save));
+    rh_settings_set_final_newline_on_save(draft,
+        gtk_check_button_get_active(self->final_newline_on_save));
+    rh_settings_set_cleanup_on_save(draft,
+        gtk_check_button_get_active(self->cleanup_on_save));
+    rh_settings_set_format_edited_lines(draft,
+        gtk_check_button_get_active(self->format_edited));
+    rh_settings_set_cleanup_profile(draft,
+        gtk_editable_get_text(GTK_EDITABLE(self->cleanup_profile)));
+    rh_settings_set_formatter_url(draft,
+        gtk_editable_get_text(GTK_EDITABLE(self->formatter_url)));
+    rh_settings_set_formatter_profile(draft,
+        gtk_editable_get_text(GTK_EDITABLE(self->formatter_profile)));
+    rh_settings_set_import_order(draft,
+        gtk_editable_get_text(GTK_EDITABLE(self->import_order)));
+    rh_settings_set_java_compliance(draft,
+        gtk_editable_get_text(GTK_EDITABLE(self->java_compliance)));
+    rh_settings_set_project_jdk(draft,
+        gtk_editable_get_text(GTK_EDITABLE(self->project_jdk)));
+    rh_settings_set_annotation_processing(draft,
+        gtk_check_button_get_active(self->annotation_processing));
+    rh_settings_set_null_analysis(draft,
+        gtk_check_button_get_active(self->null_analysis));
 }
 
 static void on_apply_clicked(GtkButton *button, gpointer user_data) {
@@ -673,6 +861,8 @@ RhSettingsDialog *rh_settings_dialog_present(
                          "gradle", "Gradle");
     gtk_stack_add_titled(GTK_STACK(stack), build_agent_page(self),
                          "agent", "Agent");
+    gtk_stack_add_titled(GTK_STACK(stack), build_java_page(self),
+                         "java", "Java");
     gtk_stack_add_titled(GTK_STACK(stack), build_jdtls_page(self),
                          "jdtls", "Language Server");
     gtk_stack_set_visible_child_name(GTK_STACK(stack), "general");

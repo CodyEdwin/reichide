@@ -31,6 +31,7 @@ import org.reicharch.ide.engine.lsp.LspConnection;
 import org.reicharch.ide.engine.lsp.LspException;
 import org.reicharch.ide.engine.lsp.LspFraming;
 import org.reicharch.ide.engine.lsp.LspService;
+import org.reicharch.ide.engine.debug.DebugService;
 import org.reicharch.ide.engine.protocol.Dispatcher;
 import org.reicharch.ide.engine.protocol.EventSink;
 import org.reicharch.ide.engine.protocol.JsonRpcCodec;
@@ -835,6 +836,66 @@ public final class EngineTests {
         }
     }
 
+    private static void testLspConnectionCancel() throws Exception {
+        PipedOutputStream clientOut = new PipedOutputStream();
+        PipedInputStream serverIn = new PipedInputStream(clientOut, 65536);
+        PipedOutputStream serverOut = new PipedOutputStream();
+        PipedInputStream clientIn = new PipedInputStream(serverOut, 65536);
+        CountDownLatch cancelled = new CountDownLatch(1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        LspConnection conn = new LspConnection(clientIn, clientOut,
+                (method, params) -> JsonNull.INSTANCE,
+                (method, params) -> { }, msg -> { }, () -> { });
+        conn.start();
+        Thread server = new Thread(() -> {
+            try {
+                JsonObject req = readLspFrame(serverIn);
+                check(req != null && "slow".equals(req.get("method").getAsString()),
+                        "cancel server got slow request");
+                long id = req.get("id").getAsLong();
+                JsonObject cancel = readLspFrame(serverIn);
+                check(cancel != null && "$/cancelRequest".equals(
+                        cancel.get("method").getAsString()),
+                        "server got $/cancelRequest");
+                checkEq(cancel.getAsJsonObject("params").get("id").getAsLong(),
+                        id, "cancel id matches request id");
+                cancelled.countDown();
+                while (readLspFrame(serverIn) != null) {
+                    // drain
+                }
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }, "cancel-fake-server");
+        server.setDaemon(true);
+        server.start();
+        try {
+            LspConnection.RequestHandle handle = conn.sendRequest("slow",
+                    Json.object());
+            conn.cancel(handle.id);
+            check(cancelled.await(2, TimeUnit.SECONDS),
+                    "server notified of cancellation");
+            boolean threwCancel = false;
+            try {
+                handle.future.get(2, TimeUnit.SECONDS);
+            } catch (ExecutionException e) {
+                threwCancel = e.getCause() instanceof LspException lsp
+                        && lsp.code() == LspException.REQUEST_CANCELLED;
+            }
+            check(threwCancel, "cancelled future fails with REQUEST_CANCELLED");
+        } finally {
+            conn.close();
+            serverIn.close();
+            clientOut.close();
+            clientIn.close();
+            serverOut.close();
+            server.join(2000);
+        }
+        if (failure.get() != null) {
+            throw new AssertionError("cancel server failed", failure.get());
+        }
+    }
+
     // ------------------------------------------------------------------
     // jdtls discovery / JDK discovery tests
 
@@ -1328,6 +1389,86 @@ public final class EngineTests {
 
     // ------------------------------------------------------------------
     // ACP framing / connection / service tests
+
+    private static void testDebugService() throws Exception {
+        Path dir = tempDir("rh-debug-");
+        Path src = dir.resolve("DebugMain.java");
+        Path classes = dir.resolve("classes");
+        Files.createDirectories(classes);
+        Files.writeString(src,
+                "public class DebugMain {\n"
+                + "    public static void main(String[] args) {\n"
+                + "        int total = 0;\n"
+                + "        for (int i = 0; i < 3; i++) {\n"
+                + "            total += i;\n"
+                + "        }\n"
+                + "        int doubled = total * 2;\n"
+                + "        System.out.println(\"TOTAL=\" + doubled);\n"
+                + "    }\n"
+                + "}\n");
+        String javac = System.getProperty("java.home") + "/bin/javac";
+        Process compile = new ProcessBuilder(javac, "-g", "-d", classes.toString(),
+                src.toString()).redirectErrorStream(true).start();
+        String compileOut = new String(compile.getInputStream().readAllBytes(),
+                StandardCharsets.UTF_8);
+        checkEq(compile.waitFor(), 0, "test debug program compiled: " + compileOut);
+        CaptureSink sink = new CaptureSink();
+        DebugService debug = new DebugService(sink);
+        try {
+            JsonObject params = Json.object();
+            params.addProperty("workspace", dir.toString());
+            params.addProperty("main_class", "DebugMain");
+            JsonArray cp = new JsonArray();
+            cp.add(classes.toString());
+            params.add("classpath", cp);
+            debug.launch(params);
+            check(waitForEvent(sink.events, "debug.started", d -> true, 3000) != null,
+                    "debug.started emitted");
+            JsonObject bp = Json.object();
+            bp.addProperty("class_name", "DebugMain");
+            bp.addProperty("line", 5);
+            bp.addProperty("condition", "i == 1");
+            JsonObject bpResult = debug.setBreakpoint(bp).getAsJsonObject();
+            check(bpResult.get("id").getAsLong() > 0, "breakpoint id assigned");
+            JsonObject suspended = waitForEvent(sink.events, "debug.suspended",
+                    d -> "breakpoint".equals(Json.stringOr(d, "reason", "")), 15000);
+            check(suspended != null, "conditional breakpoint hit");
+            checkEq(suspended.get("line").getAsInt(), 5, "suspended at breakpoint line");
+            JsonObject frame = suspended.getAsJsonArray("stack").get(0).getAsJsonObject();
+            checkEq(Json.stringOr(frame, "class_name", ""), "DebugMain",
+                    "top frame is DebugMain");
+            boolean sawI = false;
+            for (JsonElement e : suspended.getAsJsonArray("variables")) {
+                JsonObject v = e.getAsJsonObject();
+                if ("i".equals(Json.stringOr(v, "name", ""))
+                        && "1".equals(Json.stringOr(v, "value", ""))) {
+                    sawI = true;
+                }
+            }
+            check(sawI, "local variable i=1 visible");
+            JsonObject evalParams = Json.object();
+            evalParams.addProperty("expression", "i");
+            JsonObject eval = debug.evaluate(evalParams).getAsJsonObject();
+            checkEq(Json.stringOr(eval, "value", ""), "1", "evaluate local variable");
+            evalParams.addProperty("expression", "total");
+            eval = debug.evaluate(evalParams).getAsJsonObject();
+            checkEq(Json.stringOr(eval, "value", ""), "0", "evaluate second local");
+            JsonObject stepParams = Json.object();
+            stepParams.addProperty("kind", "over");
+            debug.step(stepParams);
+            JsonObject stepped = waitForEvent(sink.events, "debug.suspended",
+                    d -> "step".equals(Json.stringOr(d, "reason", "")), 10000);
+            check(stepped != null, "step over suspends");
+            check(stepped.get("line").getAsInt() != 5, "stepped to a new line");
+            debug.resume(Json.object());
+            JsonObject terminated = waitForEvent(sink.events, "debug.terminated",
+                    d -> true, 15000);
+            check(terminated != null, "debuggee terminated");
+        } finally {
+            debug.close();
+            cleanup(dir);
+        }
+    }
 
     private static void testAcpFraming() throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -2488,11 +2629,13 @@ public final class EngineTests {
         test("gradle sync and run", EngineTests::testGradleSyncAndRun);
         test("lsp framing", EngineTests::testLspFraming);
         test("lsp connection", EngineTests::testLspConnection);
+        test("lsp connection cancel", EngineTests::testLspConnectionCancel);
         test("jdtls discovery", EngineTests::testJdtlsDiscovery);
         test("jdk discovery", EngineTests::testJdkDiscovery);
         test("jdk service", EngineTests::testJdkService);
         test("lsp service basics", EngineTests::testLspServiceBasics);
         test("lsp service with jdtls", EngineTests::testLspServiceWithJdtls);
+        test("debug service", EngineTests::testDebugService);
         test("acp framing", EngineTests::testAcpFraming);
         test("acp connection", EngineTests::testAcpConnection);
         test("acp service", EngineTests::testAcpService);

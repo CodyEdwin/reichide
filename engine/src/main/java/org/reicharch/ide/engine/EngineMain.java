@@ -17,6 +17,7 @@ import org.reicharch.ide.engine.gradle.GradleService;
 import org.reicharch.ide.engine.jdk.JdkService;
 import org.reicharch.ide.engine.lsp.JdtlsDiscovery;
 import org.reicharch.ide.engine.lsp.LspService;
+import org.reicharch.ide.engine.debug.DebugService;
 import org.reicharch.ide.engine.protocol.Dispatcher;
 import org.reicharch.ide.engine.protocol.EventSink;
 import org.reicharch.ide.engine.protocol.StdioEventSink;
@@ -38,7 +39,7 @@ public final class EngineMain {
      * Without this, quitting the UI during startup would orphan child
      * processes.
      */
-    private static void closeChildrenWithWatchdog(LspService lsp, AcpService agent) {
+    private static void closeChildrenWithWatchdog(LspService lsp, DebugService debug, AcpService agent) {
         Thread watchdog = new Thread(() -> {
             try {
                 Thread.sleep(800);
@@ -47,6 +48,7 @@ public final class EngineMain {
                 return;
             }
             lsp.abort();
+            debug.close();
             agent.abort();
         }, "reichide-child-watchdog");
         watchdog.setDaemon(true);
@@ -54,7 +56,11 @@ public final class EngineMain {
         try {
             agent.close();
         } finally {
-            lsp.close();
+            try {
+                debug.close();
+            } finally {
+                lsp.close();
+            }
         }
         watchdog.interrupt();
     }
@@ -66,9 +72,10 @@ public final class EngineMain {
         GradleService gradle = new GradleService(discovery, sink);
         JdkService jdk = new JdkService();
         LspService lsp = new LspService(JdtlsDiscovery.fromEnvironment(), sink);
+        DebugService debug = new DebugService(sink);
         AcpService agent = new AcpService(OpencodeDiscovery.fromEnvironment(), sink);
         Runtime.getRuntime().addShutdownHook(new Thread(
-                () -> closeChildrenWithWatchdog(lsp, agent),
+                () -> closeChildrenWithWatchdog(lsp, debug, agent),
                 "reichide-children-shutdown"));
 
         dispatcher.register("ping", params -> {
@@ -91,7 +98,24 @@ public final class EngineMain {
         dispatcher.register("lsp.didChange", lsp::didChange);
         dispatcher.register("lsp.didSave", lsp::didSave);
         dispatcher.register("lsp.didClose", lsp::didClose);
+        dispatcher.register("lsp.didChangeWatchedFiles", lsp::didChangeWatchedFiles);
+        dispatcher.register("lsp.configure", lsp::configure);
+        dispatcher.register("lsp.notify", lsp::notify);
         dispatcher.register("lsp.request", lsp::request);
+        dispatcher.register("lsp.cancelRequest", lsp::cancelRequest);
+        dispatcher.register("debug.launch", debug::launch);
+        dispatcher.register("debug.setBreakpoint", debug::setBreakpoint);
+        dispatcher.register("debug.removeBreakpoint", debug::removeBreakpoint);
+        dispatcher.register("debug.listBreakpoints", debug::listBreakpoints);
+        dispatcher.register("debug.setExceptionBreakpoint", debug::setExceptionBreakpoint);
+        dispatcher.register("debug.resume", debug::resume);
+        dispatcher.register("debug.suspend", debug::suspend);
+        dispatcher.register("debug.step", debug::step);
+        dispatcher.register("debug.stack", debug::stack);
+        dispatcher.register("debug.variables", debug::variables);
+        dispatcher.register("debug.threads", debug::threads);
+        dispatcher.register("debug.evaluate", debug::evaluate);
+        dispatcher.register("debug.disconnect", debug::disconnect);
         dispatcher.register("agent.discover", agent::discover);
         dispatcher.register("agent.start", agent::start);
         dispatcher.register("agent.stop", agent::stop);
@@ -110,7 +134,7 @@ public final class EngineMain {
                 dispatcher.handleLine(line);
             }
         } finally {
-            closeChildrenWithWatchdog(lsp, agent);
+            closeChildrenWithWatchdog(lsp, debug, agent);
             dispatcher.close();
         }
     }

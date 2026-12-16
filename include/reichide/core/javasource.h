@@ -1,0 +1,82 @@
+/*
+ * reichide/core/javasource.h — lightweight Java source analysis.
+ *
+ * Responsibility: fast, dependency-free structural analysis of Java source
+ * for UI features that must work even while jdtls is starting: outline and
+ * breadcrumb trees, enclosing-scope lookup, main-class detection, JUnit test
+ * discovery, and package declaration rewriting when files move.
+ *
+ * This is intentionally a heuristic scanner (comments and literals stripped,
+ * brace matching and token lookahead), not a full parser; jdtls remains the
+ * authoritative semantic model. All returned text/arrays are newly allocated.
+ */
+#ifndef REICHIDE_CORE_JAVASOURCE_H
+#define REICHIDE_CORE_JAVASOURCE_H
+
+#include <glib.h>
+
+typedef enum {
+    RH_JAVA_KIND_PACKAGE = 0,
+    RH_JAVA_KIND_CLASS,
+    RH_JAVA_KIND_INTERFACE,
+    RH_JAVA_KIND_ENUM,
+    RH_JAVA_KIND_RECORD,
+    RH_JAVA_KIND_ANNOTATION,
+    RH_JAVA_KIND_METHOD,
+    RH_JAVA_KIND_CONSTRUCTOR,
+    RH_JAVA_KIND_FIELD,
+} RhJavaSymbolKind;
+
+typedef struct {
+    char *name;
+    char *container;   /* enclosing type or empty */
+    char *detail;      /* signature/detail or empty */
+    RhJavaSymbolKind kind;
+    int line;          /* 1-based */
+    int start_char;    /* 0-based codepoint offset of declaration */
+    int end_char;      /* exclusive codepoint offset of declaration body */
+    int depth;
+} RhJavaSymbol;
+
+/* Free one symbol (used as GPtrArray free func); rh_java_outline_free frees
+ * the whole array. */
+void rh_java_symbol_free(gpointer data);
+void rh_java_outline_free(GPtrArray *symbols);
+
+/* Parse @text into RhJavaSymbol* (ordered by start offset). */
+GPtrArray *rh_java_outline(const char *text);
+
+/* "Type › method" path of the declarations enclosing @cursor_char (codepoint
+ * offset), or an empty string when none. Caller frees. */
+char *rh_java_enclosing_path(const char *text, int cursor_char);
+
+/* Package statement of @text ("" when absent/default). Caller frees. */
+char *rh_java_package_name(const char *text);
+
+/* Find a class carrying `public static void main(String[] ...)`; returns the
+ * fully-qualified class name or NULL when absent. Caller frees. */
+char *rh_java_find_main_class(const char *text);
+
+typedef struct {
+    char *class_name;  /* simple or fully-qualified name supplied by caller */
+    char *method_name;
+    char *framework;   /* "junit4", "junit5", or "junit3" */
+    int line;          /* 1-based line of the method declaration */
+} RhJavaTest;
+
+void rh_java_test_free(gpointer data);
+void rh_java_tests_free(GPtrArray *tests);
+
+/* Discover JUnit 4/5 annotated test methods and JUnit 3 TestCase methods.
+ * @class_name is recorded on each test (pass NULL to omit). */
+GPtrArray *rh_java_find_tests(const char *text, const char *class_name);
+
+/* Rewrite/insert/remove the package declaration for a moved file. Returns a
+ * newly allocated text; @new_package may be NULL/empty to remove it. */
+char *rh_java_update_package(const char *text, const char *new_package);
+
+/* Guess the package for a file at @path given @source_root (the directory
+ * containing the package hierarchy). Returns "" when not under source_root. */
+char *rh_java_package_for_path(const char *source_root, const char *path);
+
+#endif /* REICHIDE_CORE_JAVASOURCE_H */

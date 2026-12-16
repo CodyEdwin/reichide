@@ -21,6 +21,8 @@
 #define GROUP_GRADLE "gradle"
 #define GROUP_AGENT "agent"
 #define GROUP_JDTLS "jdtls"
+#define GROUP_JAVA "java"
+#define GROUP_SAVE "save_actions"
 #define GROUP_WINDOW "window"
 
 struct _RhSettings {
@@ -53,6 +55,32 @@ struct _RhSettings {
     char *agent_mode;
     /* jdtls */
     char *jdtls_path;
+    /* editor assistance */
+    int hover_delay_ms;
+    gboolean completion_enabled;
+    gboolean word_completion;
+    gboolean signature_help;
+    gboolean inlay_hints;
+    gboolean code_lens;
+    gboolean code_folding;
+    gboolean breadcrumbs;
+    /* save actions */
+    gboolean format_on_save;
+    gboolean organize_imports_on_save;
+    gboolean trim_whitespace_on_save;
+    gboolean final_newline_on_save;
+    gboolean cleanup_on_save;
+    char *cleanup_profile;
+    gboolean format_edited_lines;
+    /* java configuration */
+    char *formatter_url;
+    char *formatter_profile;
+    char *import_order;
+    char *java_compliance;
+    gboolean annotation_processing;
+    char *project_jdk;
+    gboolean null_analysis;
+    gboolean guess_arguments;
     /* window */
     int window_width;
     int window_height;
@@ -111,6 +139,29 @@ RhSettings *rh_settings_new(void) {
     self->agent_mode = g_strdup("");
 
     self->jdtls_path = g_strdup("");
+    self->hover_delay_ms = 450;
+    self->completion_enabled = TRUE;
+    self->word_completion = TRUE;
+    self->signature_help = TRUE;
+    self->inlay_hints = TRUE;
+    self->code_lens = FALSE;
+    self->code_folding = TRUE;
+    self->breadcrumbs = TRUE;
+    self->format_on_save = FALSE;
+    self->organize_imports_on_save = FALSE;
+    self->trim_whitespace_on_save = FALSE;
+    self->final_newline_on_save = FALSE;
+    self->cleanup_on_save = FALSE;
+    self->cleanup_profile = g_strdup("");
+    self->format_edited_lines = FALSE;
+    self->formatter_url = g_strdup("");
+    self->formatter_profile = g_strdup("");
+    self->import_order = g_strdup("java;javax;org;com;");
+    self->java_compliance = g_strdup("17");
+    self->annotation_processing = FALSE;
+    self->project_jdk = g_strdup("");
+    self->null_analysis = FALSE;
+    self->guess_arguments = TRUE;
 
     self->window_width = 1200;
     self->window_height = 780;
@@ -146,6 +197,29 @@ RhSettings *rh_settings_clone(const RhSettings *self) {
     copy->agent_model = g_strdup(self->agent_model);
     copy->agent_mode = g_strdup(self->agent_mode);
     copy->jdtls_path = g_strdup(self->jdtls_path);
+    copy->hover_delay_ms = self->hover_delay_ms;
+    copy->completion_enabled = self->completion_enabled;
+    copy->word_completion = self->word_completion;
+    copy->signature_help = self->signature_help;
+    copy->inlay_hints = self->inlay_hints;
+    copy->code_lens = self->code_lens;
+    copy->code_folding = self->code_folding;
+    copy->breadcrumbs = self->breadcrumbs;
+    copy->format_on_save = self->format_on_save;
+    copy->organize_imports_on_save = self->organize_imports_on_save;
+    copy->trim_whitespace_on_save = self->trim_whitespace_on_save;
+    copy->final_newline_on_save = self->final_newline_on_save;
+    copy->cleanup_on_save = self->cleanup_on_save;
+    copy->cleanup_profile = g_strdup(self->cleanup_profile);
+    copy->format_edited_lines = self->format_edited_lines;
+    copy->formatter_url = g_strdup(self->formatter_url);
+    copy->formatter_profile = g_strdup(self->formatter_profile);
+    copy->import_order = g_strdup(self->import_order);
+    copy->java_compliance = g_strdup(self->java_compliance);
+    copy->annotation_processing = self->annotation_processing;
+    copy->project_jdk = g_strdup(self->project_jdk);
+    copy->null_analysis = self->null_analysis;
+    copy->guess_arguments = self->guess_arguments;
     copy->window_width = self->window_width;
     copy->window_height = self->window_height;
     copy->window_maximized = self->window_maximized;
@@ -167,6 +241,12 @@ void rh_settings_free(RhSettings *self) {
     g_free(self->agent_model);
     g_free(self->agent_mode);
     g_free(self->jdtls_path);
+    g_free(self->cleanup_profile);
+    g_free(self->formatter_url);
+    g_free(self->formatter_profile);
+    g_free(self->import_order);
+    g_free(self->java_compliance);
+    g_free(self->project_jdk);
     g_free(self->last_workspace);
     g_free(self);
 }
@@ -266,6 +346,38 @@ gboolean rh_settings_load(RhSettings *self, const char *path, GError **error) {
 
     load_string(kf, GROUP_JDTLS, "path", &self->jdtls_path);
 
+    load_int(kf, GROUP_JAVA, "hover_delay_ms", 0, 2000,
+             &self->hover_delay_ms);
+    load_bool(kf, GROUP_JAVA, "completion_enabled",
+              &self->completion_enabled);
+    load_bool(kf, GROUP_JAVA, "word_completion", &self->word_completion);
+    load_bool(kf, GROUP_JAVA, "signature_help", &self->signature_help);
+    load_bool(kf, GROUP_JAVA, "inlay_hints", &self->inlay_hints);
+    load_bool(kf, GROUP_JAVA, "code_lens", &self->code_lens);
+    load_bool(kf, GROUP_JAVA, "code_folding", &self->code_folding);
+    load_bool(kf, GROUP_JAVA, "breadcrumbs", &self->breadcrumbs);
+    load_bool(kf, GROUP_SAVE, "format_on_save", &self->format_on_save);
+    load_bool(kf, GROUP_SAVE, "organize_imports_on_save",
+              &self->organize_imports_on_save);
+    load_bool(kf, GROUP_SAVE, "trim_whitespace_on_save",
+              &self->trim_whitespace_on_save);
+    load_bool(kf, GROUP_SAVE, "final_newline_on_save",
+              &self->final_newline_on_save);
+    load_bool(kf, GROUP_SAVE, "cleanup_on_save", &self->cleanup_on_save);
+    load_string(kf, GROUP_SAVE, "cleanup_profile", &self->cleanup_profile);
+    load_bool(kf, GROUP_SAVE, "format_edited_lines",
+              &self->format_edited_lines);
+    load_string(kf, GROUP_JDTLS, "formatter_url", &self->formatter_url);
+    load_string(kf, GROUP_JDTLS, "formatter_profile",
+                &self->formatter_profile);
+    load_string(kf, GROUP_JDTLS, "import_order", &self->import_order);
+    load_string(kf, GROUP_JDTLS, "java_compliance", &self->java_compliance);
+    load_bool(kf, GROUP_JDTLS, "annotation_processing",
+              &self->annotation_processing);
+    load_string(kf, GROUP_JDTLS, "project_jdk", &self->project_jdk);
+    load_bool(kf, GROUP_JDTLS, "null_analysis", &self->null_analysis);
+    load_bool(kf, GROUP_JDTLS, "guess_arguments", &self->guess_arguments);
+
     load_int(kf, GROUP_WINDOW, "width", 400, 10000, &self->window_width);
     load_int(kf, GROUP_WINDOW, "height", 300, 10000, &self->window_height);
     load_bool(kf, GROUP_WINDOW, "maximized", &self->window_maximized);
@@ -332,6 +444,47 @@ gboolean rh_settings_save(const RhSettings *self, const char *path,
     g_key_file_set_string(kf, GROUP_AGENT, "mode", self->agent_mode);
 
     g_key_file_set_string(kf, GROUP_JDTLS, "path", self->jdtls_path);
+
+    g_key_file_set_integer(kf, GROUP_JAVA, "hover_delay_ms",
+                           self->hover_delay_ms);
+    g_key_file_set_boolean(kf, GROUP_JAVA, "completion_enabled",
+                           self->completion_enabled);
+    g_key_file_set_boolean(kf, GROUP_JAVA, "word_completion",
+                           self->word_completion);
+    g_key_file_set_boolean(kf, GROUP_JAVA, "signature_help",
+                           self->signature_help);
+    g_key_file_set_boolean(kf, GROUP_JAVA, "inlay_hints", self->inlay_hints);
+    g_key_file_set_boolean(kf, GROUP_JAVA, "code_lens", self->code_lens);
+    g_key_file_set_boolean(kf, GROUP_JAVA, "code_folding", self->code_folding);
+    g_key_file_set_boolean(kf, GROUP_JAVA, "breadcrumbs", self->breadcrumbs);
+    g_key_file_set_boolean(kf, GROUP_SAVE, "format_on_save",
+                           self->format_on_save);
+    g_key_file_set_boolean(kf, GROUP_SAVE, "organize_imports_on_save",
+                           self->organize_imports_on_save);
+    g_key_file_set_boolean(kf, GROUP_SAVE, "trim_whitespace_on_save",
+                           self->trim_whitespace_on_save);
+    g_key_file_set_boolean(kf, GROUP_SAVE, "final_newline_on_save",
+                           self->final_newline_on_save);
+    g_key_file_set_boolean(kf, GROUP_SAVE, "cleanup_on_save",
+                           self->cleanup_on_save);
+    g_key_file_set_string(kf, GROUP_SAVE, "cleanup_profile",
+                          self->cleanup_profile);
+    g_key_file_set_boolean(kf, GROUP_SAVE, "format_edited_lines",
+                           self->format_edited_lines);
+    g_key_file_set_string(kf, GROUP_JDTLS, "formatter_url",
+                          self->formatter_url);
+    g_key_file_set_string(kf, GROUP_JDTLS, "formatter_profile",
+                          self->formatter_profile);
+    g_key_file_set_string(kf, GROUP_JDTLS, "import_order", self->import_order);
+    g_key_file_set_string(kf, GROUP_JDTLS, "java_compliance",
+                          self->java_compliance);
+    g_key_file_set_boolean(kf, GROUP_JDTLS, "annotation_processing",
+                           self->annotation_processing);
+    g_key_file_set_string(kf, GROUP_JDTLS, "project_jdk", self->project_jdk);
+    g_key_file_set_boolean(kf, GROUP_JDTLS, "null_analysis",
+                           self->null_analysis);
+    g_key_file_set_boolean(kf, GROUP_JDTLS, "guess_arguments",
+                           self->guess_arguments);
 
     g_key_file_set_integer(kf, GROUP_WINDOW, "width", self->window_width);
     g_key_file_set_integer(kf, GROUP_WINDOW, "height", self->window_height);
@@ -544,3 +697,85 @@ const char *rh_settings_get_last_workspace(const RhSettings *self) {
 void rh_settings_set_last_workspace(RhSettings *self, const char *value) {
     set_string(&self->last_workspace, value);
 }
+
+/* ---- Java editor assistance / save actions --------------------------- */
+
+#define DEFINE_ACCESSORS(name, field)                                          \
+    const char *rh_settings_get_##name(const RhSettings *self) {               \
+        return self->field;                                                    \
+    }                                                                          \
+    void rh_settings_set_##name(RhSettings *self, const char *value) {         \
+        set_string(&self->field, value);                                       \
+    }
+
+const char *rh_settings_get_cleanup_profile(const RhSettings *self) {
+    return self->cleanup_profile;
+}
+void rh_settings_set_cleanup_profile(RhSettings *self, const char *value) {
+    set_string(&self->cleanup_profile, value);
+}
+const char *rh_settings_get_formatter_url(const RhSettings *self) {
+    return self->formatter_url;
+}
+void rh_settings_set_formatter_url(RhSettings *self, const char *value) {
+    set_string(&self->formatter_url, value);
+}
+const char *rh_settings_get_formatter_profile(const RhSettings *self) {
+    return self->formatter_profile;
+}
+void rh_settings_set_formatter_profile(RhSettings *self, const char *value) {
+    set_string(&self->formatter_profile, value);
+}
+const char *rh_settings_get_import_order(const RhSettings *self) {
+    return self->import_order;
+}
+void rh_settings_set_import_order(RhSettings *self, const char *value) {
+    set_string(&self->import_order, value);
+}
+const char *rh_settings_get_java_compliance(const RhSettings *self) {
+    return self->java_compliance;
+}
+void rh_settings_set_java_compliance(RhSettings *self, const char *value) {
+    set_string(&self->java_compliance, value);
+    if (self->java_compliance[0] == '\0') {
+        set_string(&self->java_compliance, "17");
+    }
+}
+const char *rh_settings_get_project_jdk(const RhSettings *self) {
+    return self->project_jdk;
+}
+void rh_settings_set_project_jdk(RhSettings *self, const char *value) {
+    set_string(&self->project_jdk, value);
+}
+
+int rh_settings_get_hover_delay_ms(const RhSettings *self) {
+    return self->hover_delay_ms;
+}
+void rh_settings_set_hover_delay_ms(RhSettings *self, int value) {
+    self->hover_delay_ms = clamp_int(value, 0, 2000);
+}
+
+#define DEFINE_BOOL_ACCESSORS(name, field)                                     \
+    gboolean rh_settings_get_##name(const RhSettings *self) {                  \
+        return self->field;                                                    \
+    }                                                                          \
+    void rh_settings_set_##name(RhSettings *self, gboolean value) {            \
+        self->field = value != FALSE;                                          \
+    }
+
+DEFINE_BOOL_ACCESSORS(completion_enabled, completion_enabled)
+DEFINE_BOOL_ACCESSORS(word_completion, word_completion)
+DEFINE_BOOL_ACCESSORS(signature_help, signature_help)
+DEFINE_BOOL_ACCESSORS(inlay_hints, inlay_hints)
+DEFINE_BOOL_ACCESSORS(code_lens, code_lens)
+DEFINE_BOOL_ACCESSORS(code_folding, code_folding)
+DEFINE_BOOL_ACCESSORS(breadcrumbs, breadcrumbs)
+DEFINE_BOOL_ACCESSORS(format_on_save, format_on_save)
+DEFINE_BOOL_ACCESSORS(organize_imports_on_save, organize_imports_on_save)
+DEFINE_BOOL_ACCESSORS(trim_whitespace_on_save, trim_whitespace_on_save)
+DEFINE_BOOL_ACCESSORS(final_newline_on_save, final_newline_on_save)
+DEFINE_BOOL_ACCESSORS(cleanup_on_save, cleanup_on_save)
+DEFINE_BOOL_ACCESSORS(format_edited_lines, format_edited_lines)
+DEFINE_BOOL_ACCESSORS(annotation_processing, annotation_processing)
+DEFINE_BOOL_ACCESSORS(null_analysis, null_analysis)
+DEFINE_BOOL_ACCESSORS(guess_arguments, guess_arguments)

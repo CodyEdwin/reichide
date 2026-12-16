@@ -57,10 +57,31 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   (Alt+Shift+F), rename (F2), restart server; Java menu and status-bar
   indicator; fallback regex highlighting when jdtls is absent.
 - **Settings**: all preferences persisted atomically in
-  `~/.config/reichide/settings.ini` (General, Editor, Gradle, Agent,
-  Language Server pages). The Gradle page asynchronously detects installed
-  Gradle distributions and JDK/JRE runtimes into compact selectors (with
-  recommended JDK marker) while still allowing custom typed/browsed paths.
+  `~/.config/reichide/settings.ini` (General, Editor, Java, Gradle, Agent,
+  Language Server pages). The Java page configures completion/word completion,
+  signature hints, hover delay, inlay hints, code lens, folding, breadcrumbs,
+  save actions (format/organize imports/trim/final newline/clean up), Eclipse
+  formatter XML/profile, import order, Java compliance, project JDK,
+  annotation processing and null analysis. The Gradle page asynchronously
+  detects installed Gradle distributions and JDK/JRE runtimes into compact
+  selectors (with recommended JDK marker) while still allowing custom
+  typed/browsed paths.
+- **Eclipse/JDT feature surface**: go to declaration/implementation/type
+  definition, call/type hierarchy, peek definition/references, document
+  highlights, selection range expansion, linked-editing highlights, matching
+  bracket, breadcrumbs, Outline/Tasks/Tests sidebar panels, navigation
+  history, Open Type/Resource, lazy completion resolve docs with commit
+  characters/deprecated tags/label details/preselect, completion cancellation,
+  constructor `new ` trigger, offline word completion, signature parameter
+  docs and generic `<` trigger, diagnostic related info/tags/quick fixes from
+  Problems, pull diagnostics, filtered Source/Refactor/Quick Assist actions,
+  generic `workspace/executeCommand`, range/on-type formatting, format/
+  organize-imports on save, local file history + Compare dialog, session
+  restore of tabs/cursors, New Java Type/Package/JUnit/Source Folder wizards,
+  JUnit discovery + run via Gradle, Java Build Path dialog, folding/inlay
+  hints/code lenses, and a JDI JDWP debugger (breakpoints with conditions,
+  step/resume/suspend, stack, locals, evaluate, threads) with a Debug bottom
+  panel plus Run/Debug Java File (`main` detection).
 - **Engine**: newline-delimited JSON-RPC over stdio; Gradle installation
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader

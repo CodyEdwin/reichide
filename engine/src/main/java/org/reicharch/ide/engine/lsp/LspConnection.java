@@ -202,14 +202,25 @@ public final class LspConnection {
         }
     }
 
-    /** Send a request and return a future completed with the result value. */
-    public CompletableFuture<JsonElement> request(String method, JsonObject params) {
+    /** Handle for a sent request that can be cancelled by protocol id. */
+    public static final class RequestHandle {
+        public final long id;
+        public final CompletableFuture<JsonElement> future;
+
+        RequestHandle(long id, CompletableFuture<JsonElement> future) {
+            this.id = id;
+            this.future = future;
+        }
+    }
+
+    /** Send a request and return its protocol id plus completion future. */
+    public RequestHandle sendRequest(String method, JsonObject params) {
         long id = nextId.getAndIncrement();
         CompletableFuture<JsonElement> future = new CompletableFuture<>();
         if (closed.get()) {
             future.completeExceptionally(new LspException(
                     LspException.SERVER_CANCELLED, "LSP connection is closed"));
-            return future;
+            return new RequestHandle(id, future);
         }
         pending.put(id, future);
         JsonObject message = new JsonObject();
@@ -222,7 +233,33 @@ public final class LspConnection {
             future.completeExceptionally(new LspException(
                     LspException.SERVER_CANCELLED, "LSP connection is closed"));
         }
-        return future;
+        return new RequestHandle(id, future);
+    }
+
+    /** Send a request and return a future completed with the result value. */
+    public CompletableFuture<JsonElement> request(String method, JsonObject params) {
+        return sendRequest(method, params).future;
+    }
+
+    /**
+     * Cancel an in-flight request: notify the server with `$/cancelRequest`
+     * and fail the local future immediately with REQUEST_CANCELLED so callers
+     * never wait for a server that ignores cancellation. Late responses for
+     * the removed pending entry are ignored on the reader thread.
+     */
+    public void cancel(long id) {
+        CompletableFuture<JsonElement> future = pending.remove(id);
+        JsonObject params = new JsonObject();
+        params.addProperty("id", id);
+        try {
+            notify("$/cancelRequest", params);
+        } catch (LspException ignored) {
+            // transport already closed; pending futures were completed by close()
+        }
+        if (future != null) {
+            future.completeExceptionally(new LspException(
+                    LspException.REQUEST_CANCELLED, "LSP request cancelled"));
+        }
     }
 
     /** Blocking request with a timeout, throwing LspException on failure. */

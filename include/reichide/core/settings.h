@@ -113,4 +113,56 @@ void rh_settings_set_window_maximized(RhSettings *self, gboolean value);
 const char *rh_settings_get_last_workspace(const RhSettings *self);
 void rh_settings_set_last_workspace(RhSettings *self, const char *value);
 
+
+/* ---- Java editor assistance / save actions --------------------------- */
+int rh_settings_get_hover_delay_ms(const RhSettings *self);
+void rh_settings_set_hover_delay_ms(RhSettings *self, int value);
+gboolean rh_settings_get_completion_enabled(const RhSettings *self);
+void rh_settings_set_completion_enabled(RhSettings *self, gboolean value);
+gboolean rh_settings_get_word_completion(const RhSettings *self);
+void rh_settings_set_word_completion(RhSettings *self, gboolean value);
+gboolean rh_settings_get_signature_help(const RhSettings *self);
+void rh_settings_set_signature_help(RhSettings *self, gboolean value);
+gboolean rh_settings_get_inlay_hints(const RhSettings *self);
+void rh_settings_set_inlay_hints(RhSettings *self, gboolean value);
+gboolean rh_settings_get_code_lens(const RhSettings *self);
+void rh_settings_set_code_lens(RhSettings *self, gboolean value);
+gboolean rh_settings_get_code_folding(const RhSettings *self);
+void rh_settings_set_code_folding(RhSettings *self, gboolean value);
+gboolean rh_settings_get_breadcrumbs(const RhSettings *self);
+void rh_settings_set_breadcrumbs(RhSettings *self, gboolean value);
+
+gboolean rh_settings_get_format_on_save(const RhSettings *self);
+void rh_settings_set_format_on_save(RhSettings *self, gboolean value);
+gboolean rh_settings_get_organize_imports_on_save(const RhSettings *self);
+void rh_settings_set_organize_imports_on_save(RhSettings *self, gboolean value);
+gboolean rh_settings_get_trim_whitespace_on_save(const RhSettings *self);
+void rh_settings_set_trim_whitespace_on_save(RhSettings *self, gboolean value);
+gboolean rh_settings_get_final_newline_on_save(const RhSettings *self);
+void rh_settings_set_final_newline_on_save(RhSettings *self, gboolean value);
+gboolean rh_settings_get_cleanup_on_save(const RhSettings *self);
+void rh_settings_set_cleanup_on_save(RhSettings *self, gboolean value);
+const char *rh_settings_get_cleanup_profile(const RhSettings *self);
+void rh_settings_set_cleanup_profile(RhSettings *self, const char *value);
+gboolean rh_settings_get_format_edited_lines(const RhSettings *self);
+void rh_settings_set_format_edited_lines(RhSettings *self, gboolean value);
+
+/* ---- Java project / jdtls configuration ------------------------------ */
+const char *rh_settings_get_formatter_url(const RhSettings *self);
+void rh_settings_set_formatter_url(RhSettings *self, const char *value);
+const char *rh_settings_get_formatter_profile(const RhSettings *self);
+void rh_settings_set_formatter_profile(RhSettings *self, const char *value);
+const char *rh_settings_get_import_order(const RhSettings *self);
+void rh_settings_set_import_order(RhSettings *self, const char *value);
+const char *rh_settings_get_java_compliance(const RhSettings *self);
+void rh_settings_set_java_compliance(RhSettings *self, const char *value);
+gboolean rh_settings_get_annotation_processing(const RhSettings *self);
+void rh_settings_set_annotation_processing(RhSettings *self, gboolean value);
+const char *rh_settings_get_project_jdk(const RhSettings *self);
+void rh_settings_set_project_jdk(RhSettings *self, const char *value);
+gboolean rh_settings_get_null_analysis(const RhSettings *self);
+void rh_settings_set_null_analysis(RhSettings *self, gboolean value);
+gboolean rh_settings_get_guess_arguments(const RhSettings *self);
+void rh_settings_set_guess_arguments(RhSettings *self, gboolean value);
+
 #endif /* REICHIDE_CORE_SETTINGS_H */
