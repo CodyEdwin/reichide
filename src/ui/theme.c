@@ -203,10 +203,28 @@ void rh_theme_apply_css(const RhSettings *settings) {
         "  padding: 4px 6px; font-size: 11px; min-height: 0; }\n",
         c->editor_bg, c->fg, c->accent, c->fg, c->dim, c->dim, c->panel_bg,
         c->border, c->dim, c->editor_bg, c->fg, c->dim, c->dim);
-    char *combined = g_strconcat(css, "\n", agent_css, "\n", dialog_css, NULL);
+    char *completion_css = g_strdup_printf(
+        "popover.rh-completion-popover { background-color: %s; color: %s;"
+        "  border: 1px solid %s; padding: 0; }\n"
+        ".rh-completion-list { background-color: %s; color: %s; }\n"
+        ".rh-completion-row { padding: 0; }\n"
+        ".rh-completion-row.rh-completion-selected { background-color: %s;"
+        "  color: #ffffff; }\n"
+        ".rh-completion-label { color: %s; font-family: monospace;"
+        "  font-size: 12px; }\n"
+        ".rh-completion-row.rh-completion-selected .rh-completion-label {"
+        "  color: #ffffff; }\n"
+        ".rh-completion-detail { color: %s; font-size: 10px; }\n"
+        ".rh-completion-row.rh-completion-selected .rh-completion-detail {"
+        "  color: #f0e6ff; }\n",
+        c->panel_bg, c->fg, c->border, c->editor_bg, c->fg, c->accent,
+        c->fg, c->dim);
+    char *combined = g_strconcat(css, "\n", agent_css, "\n", dialog_css,
+                                 "\n", completion_css, NULL);
     g_free(css);
     g_free(agent_css);
     g_free(dialog_css);
+    g_free(completion_css);
     css = combined;
 
     if (app_provider == NULL) {

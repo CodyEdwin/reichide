@@ -125,6 +125,15 @@ struct _RhApp {
     char *pending_agent_text;
     gboolean pending_agent_attach;
 
+    /* Java editor inline completion / mouse hover */
+    guint completion_trigger_source;
+    int completion_pending_offset;
+    RhEditor *completion_pending_editor;
+    gboolean completion_manual_request;
+    JsonNode *completion_result;
+    GPtrArray *completion_items;
+    gboolean hover_from_mouse;
+
     RhSettingsDialog *settings_dialog;
     RhRunConfigs *run_configs;
     gboolean settings_gradle_done;
@@ -212,6 +221,11 @@ static void on_agent_load_session_response(RhEngine *engine, gboolean ok,
                                            JsonNode *result,
                                            const char *error_message,
                                            gpointer user_data);
+static void on_editor_edit(RhEditor *editor, gpointer user_data);
+static void on_editor_hover(RhEditor *editor, int char_offset,
+                            gpointer user_data);
+static void app_dismiss_editor_popups(RhApp *self);
+static void app_clear_completion_result(RhApp *self);
 
 static const char *const APP_ACCELS[][2] = {
     {"app.open-workspace", "<Control>o"},
@@ -832,6 +846,16 @@ static void destroy_tab(RhApp *self, RhEditorTab *tab, gboolean free_editor) {
     if (tab == NULL) {
         return;
     }
+    if (self->completion_trigger_source != 0) {
+        g_source_remove(self->completion_trigger_source);
+        self->completion_trigger_source = 0;
+    }
+    if (self->completion_pending_editor == tab->editor) {
+        self->completion_pending_editor = NULL;
+        self->completion_pending_offset = -1;
+        self->completion_manual_request = FALSE;
+    }
+    app_clear_completion_result(self);
     rh_lsp_bridge_close_document(self->lsp, tab->editor);
     int index = gtk_notebook_page_num(GTK_NOTEBOOK(self->notebook), tab->page);
     if (index >= 0) {
@@ -945,7 +969,9 @@ static RhEditorTab *add_editor_tab(RhApp *self, RhEditor *editor) {
     g_ptr_array_add(self->tabs, tab);
 
     rh_editor_set_changed_callback(editor, on_editor_changed, tab);
+    rh_editor_set_edit_callback(editor, on_editor_edit, tab);
     rh_editor_set_cursor_callback(editor, on_editor_cursor, tab);
+    rh_editor_set_hover_callback(editor, on_editor_hover, tab);
     refresh_tab_label(self, tab);
     update_empty_state(self);
     rh_editor_focus(editor);
@@ -2499,6 +2525,171 @@ static RhEditor *active_editor(RhApp *self) {
     return tab != NULL ? tab->editor : NULL;
 }
 
+static gboolean editor_is_java_source(RhEditor *editor) {
+    const char *path = editor != NULL ? rh_editor_get_path(editor) : NULL;
+    return path != NULL && g_str_has_suffix(path, ".java");
+}
+
+static gboolean editor_char_before_cursor(RhEditor *editor, gunichar *out) {
+    char *text = rh_editor_get_text(editor, NULL);
+    if (text == NULL) {
+        return FALSE;
+    }
+    int cursor = rh_editor_get_cursor_offset(editor);
+    int count = (int)g_utf8_strlen(text, -1);
+    cursor = MAX(0, MIN(cursor, count));
+    if (cursor == 0) {
+        g_free(text);
+        return FALSE;
+    }
+    const char *p = g_utf8_offset_to_pointer(text, cursor - 1);
+    gunichar ch = g_utf8_get_char(p);
+    g_free(text);
+    if (out != NULL) {
+        *out = ch;
+    }
+    return TRUE;
+}
+
+static gboolean editor_completion_context(RhEditor *editor,
+                                          gunichar *prev_out) {
+    gunichar prev = 0;
+    if (!editor_char_before_cursor(editor, &prev)) {
+        return FALSE;
+    }
+    if (prev_out != NULL) {
+        *prev_out = prev;
+    }
+    return prev == '.' || g_unichar_isalnum(prev) || prev == '_' || prev == '$';
+}
+
+static void app_cancel_completion_timer(RhApp *self) {
+    if (self->completion_trigger_source != 0) {
+        g_source_remove(self->completion_trigger_source);
+        self->completion_trigger_source = 0;
+    }
+}
+
+static void app_clear_completion_result(RhApp *self) {
+    if (self == NULL) {
+        return;
+    }
+    if (self->completion_items != NULL) {
+        g_ptr_array_unref(self->completion_items);
+        self->completion_items = NULL;
+    }
+    if (self->completion_result != NULL) {
+        json_node_free(self->completion_result);
+        self->completion_result = NULL;
+    }
+}
+
+static void app_dismiss_editor_popups(RhApp *self) {
+    app_cancel_completion_timer(self);
+    if (self->tabs != NULL) {
+        for (guint i = 0; i < self->tabs->len; i++) {
+            RhEditorTab *tab = g_ptr_array_index(self->tabs, i);
+            if (tab != NULL && tab->editor != NULL) {
+                rh_editor_hide_completions(tab->editor);
+                rh_editor_hide_popup(tab->editor);
+            }
+        }
+    }
+    self->completion_pending_editor = NULL;
+    self->completion_pending_offset = -1;
+    self->completion_manual_request = FALSE;
+}
+
+static gboolean on_completion_trigger_timeout(gpointer user_data);
+
+static void schedule_auto_completion(RhApp *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || editor != active_editor(self)) {
+        return;
+    }
+    app_cancel_completion_timer(self);
+    if (!rh_lsp_bridge_is_ready(self->lsp) ||
+        !editor_is_java_source(editor) ||
+        !editor_completion_context(editor, NULL)) {
+        rh_editor_hide_completions(editor);
+        if (self->completion_pending_editor == editor) {
+            self->completion_pending_editor = NULL;
+            self->completion_pending_offset = -1;
+            self->completion_manual_request = FALSE;
+        }
+        return;
+    }
+    self->completion_trigger_source = g_timeout_add(
+        80, on_completion_trigger_timeout, self);
+}
+
+static void on_editor_edit(RhEditor *editor, gpointer user_data) {
+    RhEditorTab *tab = user_data;
+    if (tab == NULL || tab->app == NULL) {
+        return;
+    }
+    schedule_auto_completion(tab->app, editor);
+}
+
+static void on_editor_hover(RhEditor *editor, int char_offset,
+                            gpointer user_data) {
+    RhEditorTab *tab = user_data;
+    RhApp *self = tab != NULL ? tab->app : NULL;
+    if (self == NULL || editor == NULL || editor != active_editor(self) ||
+        !rh_lsp_bridge_is_ready(self->lsp)) {
+        return;
+    }
+    self->hover_from_mouse = TRUE;
+    rh_lsp_bridge_hover_at(self->lsp, editor, char_offset);
+}
+
+static gboolean on_completion_trigger_timeout(gpointer user_data) {
+    RhApp *self = user_data;
+    self->completion_trigger_source = 0;
+    RhEditor *editor = active_editor(self);
+    if (editor == NULL || editor != active_editor(self) ||
+        !rh_lsp_bridge_is_ready(self->lsp) ||
+        !editor_is_java_source(editor)) {
+        return G_SOURCE_REMOVE;
+    }
+    gunichar prev = 0;
+    if (!editor_completion_context(editor, &prev)) {
+        rh_editor_hide_completions(editor);
+        return G_SOURCE_REMOVE;
+    }
+    int offset = rh_editor_get_cursor_offset(editor);
+    int trigger_kind = 1;
+    const char *trigger_char = NULL;
+    if (prev == '.') {
+        trigger_kind = 2;
+        trigger_char = ".";
+    } else if (rh_editor_completion_visible(editor)) {
+        trigger_kind = 3;
+    }
+    self->completion_pending_editor = editor;
+    self->completion_pending_offset = offset;
+    self->completion_manual_request = FALSE;
+    rh_lsp_bridge_complete_with_context(self->lsp, editor, trigger_kind,
+                                        trigger_char);
+    return G_SOURCE_REMOVE;
+}
+
+static void request_manual_completion(RhApp *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || editor != active_editor(self)) {
+        return;
+    }
+    app_cancel_completion_timer(self);
+    rh_editor_hide_popup(editor);
+    if (!rh_lsp_bridge_is_ready(self->lsp) ||
+        !editor_is_java_source(editor)) {
+        return;
+    }
+    int offset = rh_editor_get_cursor_offset(editor);
+    self->completion_pending_editor = editor;
+    self->completion_pending_offset = offset;
+    self->completion_manual_request = TRUE;
+    rh_lsp_bridge_complete_with_context(self->lsp, editor, 1, NULL);
+}
+
 static void on_lsp_status(const char *message, gboolean ready,
                           gpointer user_data) {
     RhApp *self = user_data;
@@ -2535,11 +2726,19 @@ static void on_lsp_log(const char *message, gpointer user_data) {
 }
 
 static void on_lsp_hover(RhEditor *editor, const char *text,
-                         gpointer user_data) {
-    (void)user_data;
-    if (editor != NULL && text != NULL) {
-        rh_editor_show_popup(editor, text);
+                         int anchor_offset, gpointer user_data) {
+    RhApp *self = user_data;
+    if (editor == NULL || text == NULL || text[0] == '\0' ||
+        editor != active_editor(self)) {
+        return;
     }
+    if (self->hover_from_mouse &&
+        !rh_editor_hover_active_at(editor, anchor_offset)) {
+        return;
+    }
+    int offset = anchor_offset >= 0 ? anchor_offset
+                                    : rh_editor_get_cursor_offset(editor);
+    rh_editor_show_popup_at(editor, offset, text);
 }
 
 typedef struct {
@@ -2659,6 +2858,8 @@ static void action_java_hover(GSimpleAction *action, GVariant *parameter,
     RhApp *self = user_data;
     RhEditor *editor = active_editor(self);
     if (editor != NULL) {
+        self->hover_from_mouse = FALSE;
+        rh_editor_hide_popup(editor);
         rh_lsp_bridge_hover(self->lsp, editor);
     }
 }
@@ -2699,7 +2900,7 @@ static void action_java_complete(GSimpleAction *action, GVariant *parameter,
     RhApp *self = user_data;
     RhEditor *editor = active_editor(self);
     if (editor != NULL) {
-        rh_lsp_bridge_complete(self->lsp, editor);
+        request_manual_completion(self, editor);
     }
 }
 
@@ -3352,93 +3553,54 @@ static GtkWidget *chooser_dialog_shell(RhApp *self, const char *title,
     return window;
 }
 
-/* ---- completion chooser ---------------------------------------------- */
+/* ---- inline completion ------------------------------------------------- */
 
-typedef struct {
-    RhApp *app;
-    RhEditor *editor;
-    GtkWidget *window;
-    GtkWidget *list;
-    JsonNode *result; /* owned deep copy */
-    GPtrArray *items; /* borrowed nodes into @result */
-} CompletionDialog;
-
-static void completion_dialog_free(CompletionDialog *dlg) {
-    if (dlg == NULL) {
-        return;
-    }
-    if (dlg->result != NULL) {
-        json_node_free(dlg->result);
-    }
-    if (dlg->items != NULL) {
-        g_ptr_array_unref(dlg->items);
-    }
-    g_free(dlg);
-}
-
-static void on_completion_destroy(GtkWidget *widget, gpointer user_data) {
-    (void)widget;
-    completion_dialog_free(user_data);
-}
-
-static void completion_apply_row(CompletionDialog *dlg, GtkListBoxRow *row) {
-    if (dlg == NULL || row == NULL) {
-        return;
-    }
-    int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "rh-idx")) - 1;
-    if (idx < 0 || (guint)idx >= dlg->items->len) {
-        return;
-    }
-    RhEditor *editor = dlg->editor;
-    RhApp *app = dlg->app;
-    JsonNode *copy = json_node_copy(g_ptr_array_index(dlg->items, idx));
-    gtk_window_destroy(GTK_WINDOW(dlg->window));
-    rh_lsp_bridge_apply_completion(app->lsp, editor, copy);
-    json_node_free(copy);
-}
-
-static void on_completion_row_activated(GtkListBox *list, GtkListBoxRow *row,
+static void on_editor_completion_accept(RhEditor *editor, int index,
                                         gpointer user_data) {
-    (void)list;
-    completion_apply_row(user_data, row);
-}
-
-static void on_completion_filter_changed(GtkEditable *editable,
-                                         gpointer user_data) {
-    CompletionDialog *dlg = user_data;
-    filter_chooser_rows(dlg->list, gtk_editable_get_text(editable));
-}
-
-static void on_completion_filter_activate(GtkSearchEntry *entry,
-                                          gpointer user_data) {
-    (void)entry;
-    CompletionDialog *dlg = user_data;
-    for (GtkWidget *row = gtk_widget_get_first_child(dlg->list); row != NULL;
-         row = gtk_widget_get_next_sibling(row)) {
-        if (gtk_widget_get_visible(row)) {
-            completion_apply_row(dlg, GTK_LIST_BOX_ROW(row));
-            return;
-        }
+    RhApp *self = user_data;
+    if (self == NULL || editor == NULL || editor != active_editor(self) ||
+        self->completion_items == NULL || index < 0 ||
+        (guint)index >= self->completion_items->len) {
+        return;
     }
+    JsonNode *item = g_ptr_array_index(self->completion_items, (guint)index);
+    JsonNode *copy = json_node_copy(item);
+    rh_lsp_bridge_apply_completion(self->lsp, editor, copy);
+    json_node_free(copy);
+    app_clear_completion_result(self);
 }
 
 static void on_lsp_completion(RhEditor *editor, JsonNode *result,
-                              gpointer user_data) {
+                              int request_offset, gpointer user_data) {
     RhApp *self = user_data;
-    if (editor == NULL || result == NULL) {
+    if (editor == NULL || editor != active_editor(self)) {
         return;
     }
-    JsonNode *copy = json_node_copy(result);
+    if (self->completion_pending_editor != editor ||
+        self->completion_pending_offset != request_offset) {
+        return;
+    }
+    self->completion_pending_editor = NULL;
+    self->completion_pending_offset = -1;
+    gboolean manual = self->completion_manual_request;
+    self->completion_manual_request = FALSE;
+    RhEditor *active = active_editor(self);
+    if (active != editor) {
+        return;
+    }
+    JsonNode *copy = result != NULL ? json_node_copy(result) : NULL;
     GPtrArray *items = g_ptr_array_new();
     JsonArray *array = NULL;
-    if (JSON_NODE_HOLDS_ARRAY(copy)) {
-        array = json_node_get_array(copy);
-    } else if (JSON_NODE_HOLDS_OBJECT(copy)) {
-        JsonObject *obj = json_node_get_object(copy);
-        if (json_object_has_member(obj, "items")) {
-            JsonNode *in = json_object_get_member(obj, "items");
-            if (in != NULL && JSON_NODE_HOLDS_ARRAY(in)) {
-                array = json_node_get_array(in);
+    if (copy != NULL) {
+        if (JSON_NODE_HOLDS_ARRAY(copy)) {
+            array = json_node_get_array(copy);
+        } else if (JSON_NODE_HOLDS_OBJECT(copy)) {
+            JsonObject *obj = json_node_get_object(copy);
+            if (json_object_has_member(obj, "items")) {
+                JsonNode *in = json_object_get_member(obj, "items");
+                if (in != NULL && JSON_NODE_HOLDS_ARRAY(in)) {
+                    array = json_node_get_array(in);
+                }
             }
         }
     }
@@ -3452,41 +3614,38 @@ static void on_lsp_completion(RhEditor *editor, JsonNode *result,
         }
     }
     if (items->len == 0) {
-        append_output(self, "==> No completions available");
         g_ptr_array_unref(items);
-        json_node_free(copy);
+        if (copy != NULL) {
+            json_node_free(copy);
+        }
+        rh_editor_hide_completions(editor);
+        if (manual) {
+            append_output(self, "==> No completions available");
+        }
         return;
     }
-    CompletionDialog *dlg = g_new0(CompletionDialog, 1);
-    dlg->app = self;
-    dlg->editor = editor;
-    dlg->result = copy;
-    dlg->items = items;
-    GtkWidget *search = NULL;
-    dlg->window = chooser_dialog_shell(self, "Code Completion",
-                                       "Filter completions", 480, 380,
-                                       &search, &dlg->list);
-    for (guint i = 0; i < items->len; i++) {
-        JsonObject *item = json_node_get_object(g_ptr_array_index(items, i));
+    app_clear_completion_result(self);
+    self->completion_result = copy;
+    self->completion_items = items;
+    guint count = MIN(items->len, 600u);
+    RhCompletionEntry *entries = g_new0(RhCompletionEntry, count);
+    for (guint i = 0; i < count; i++) {
+        JsonObject *item = json_node_get_object(
+            g_ptr_array_index(items, i));
         const char *label = json_object_get_string_member_with_default(
             item, "label", "");
         const char *detail = json_object_get_string_member_with_default(
             item, "detail", "");
-        char *searchable = g_strdup_printf("%s %s", label, detail);
-        chooser_row(GTK_LIST_BOX(dlg->list), label, detail, 0, searchable,
-                    (int)i);
-        g_free(searchable);
+        const char *filter = json_object_get_string_member_with_default(
+            item, "filterText", "");
+        entries[i].label = label[0] != '\0' ? label : filter;
+        entries[i].detail = detail;
+        entries[i].filter_text = filter[0] != '\0' ? filter : entries[i].label;
+        entries[i].index = (int)i;
     }
-    g_signal_connect(dlg->list, "row-activated",
-                     G_CALLBACK(on_completion_row_activated), dlg);
-    g_signal_connect(search, "changed",
-                     G_CALLBACK(on_completion_filter_changed), dlg);
-    g_signal_connect(search, "activate",
-                     G_CALLBACK(on_completion_filter_activate), dlg);
-    g_signal_connect(dlg->window, "destroy",
-                     G_CALLBACK(on_completion_destroy), dlg);
-    gtk_window_present(GTK_WINDOW(dlg->window));
-    gtk_widget_grab_focus(search);
+    rh_editor_show_completions(editor, entries, count,
+                               on_editor_completion_accept, self);
+    g_free(entries);
 }
 
 /* ---- symbols chooser ------------------------------------------------- */
@@ -5078,6 +5237,7 @@ static void on_notebook_switch_page(GtkNotebook *notebook, GtkWidget *page,
     (void)notebook;
     (void)page_num;
     RhApp *self = user_data;
+    app_dismiss_editor_popups(self);
     RhEditorTab *tab = g_object_get_data(G_OBJECT(page), "rh-tab");
     if (tab != NULL) {
         rh_editor_focus(tab->editor);
@@ -5844,6 +6004,7 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
     }
     g_free(run_configs_path);
     self->projects = rh_projects_new();
+    self->completion_pending_offset = -1;
     self->agent_session_titles = g_hash_table_new_full(
         g_str_hash, g_str_equal, g_free, g_free);
     self->gradle_tasks = g_ptr_array_new_with_free_func(gradle_task_free);
@@ -5884,6 +6045,9 @@ void rh_app_free(RhApp *self) {
         rh_agent_panel_free(self->agent_panel);
         self->agent_panel = NULL;
     }
+    app_cancel_completion_timer(self);
+    app_clear_completion_result(self);
+    self->completion_pending_editor = NULL;
     g_clear_pointer(&self->agent_session_id, g_free);
     g_clear_pointer(&self->agent_pending_session_id, g_free);
     if (self->agent_session_titles != NULL) {

@@ -28,16 +28,18 @@ typedef void (*RhLspStatusFunc)(const char *message, gboolean ready,
                                 gpointer user_data);
 /* Human-readable lines for the Output panel. */
 typedef void (*RhLspLogFunc)(const char *message, gpointer user_data);
-/* Hover text result (plain/markdown-ish text); line/col anchor for popup. */
+/* Hover text result (plain/markdown-ish text); @anchor_offset is the 0-based
+ * character offset the request was made at (for popup placement). */
 typedef void (*RhLspHoverFunc)(RhEditor *editor, const char *text,
-                               gpointer user_data);
+                               int anchor_offset, gpointer user_data);
 /* Definition/reference targets: list of file paths + line/character. */
 typedef void (*RhLspLocationsFunc)(RhEditor *source, JsonNode *locations,
                                    gpointer user_data);
 /* Raw completion result (CompletionList or CompletionItem[]); the UI picks
- * an item and calls rh_lsp_bridge_apply_completion(). */
+ * an item and calls rh_lsp_bridge_apply_completion(). @request_offset is the
+ * cursor offset when the request was issued (for stale-result checks). */
 typedef void (*RhLspCompletionFunc)(RhEditor *editor, JsonNode *result,
-                                    gpointer user_data);
+                                    int request_offset, gpointer user_data);
 /* Document/workspace symbol results (SymbolInformation[] / DocumentSymbol[]). */
 typedef void (*RhLspSymbolsFunc)(RhEditor *source, JsonNode *result,
                                  gboolean workspace, gpointer user_data);
@@ -87,8 +89,11 @@ void rh_lsp_bridge_handle_event(RhLspBridge *self, const char *event,
 
 /* ---- language features (all async; results via callbacks/editor) ----- */
 
-/* Request hover at the current cursor; calls callbacks.hover with text. */
+/* Request hover at the current cursor or an explicit character offset;
+ * calls callbacks.hover with text. */
 void rh_lsp_bridge_hover(RhLspBridge *self, RhEditor *editor);
+void rh_lsp_bridge_hover_at(RhLspBridge *self, RhEditor *editor,
+                            int char_offset);
 /* F12: go to definition; calls callbacks.locations with Location/Location[]. */
 void rh_lsp_bridge_definition(RhLspBridge *self, RhEditor *editor);
 /* Shift+F12: find references; calls callbacks.locations with Location[]. */
@@ -96,8 +101,13 @@ void rh_lsp_bridge_references(RhLspBridge *self, RhEditor *editor);
 /* Format the whole document by applying LSP TextEdits to the editor. */
 void rh_lsp_bridge_format(RhLspBridge *self, RhEditor *editor);
 /* Request completion at the cursor; calls callbacks.completion with the raw
- * result. Selecting an item calls rh_lsp_bridge_apply_completion(). */
+ * result. Selecting an item calls rh_lsp_bridge_apply_completion().
+ * complete_with_context passes LSP triggerKind (1 invoked, 2 trigger
+ * character, 3 incomplete completions) and optional triggerCharacter. */
 void rh_lsp_bridge_complete(RhLspBridge *self, RhEditor *editor);
+void rh_lsp_bridge_complete_with_context(RhLspBridge *self, RhEditor *editor,
+                                         int trigger_kind,
+                                         const char *trigger_char);
 /* Insert a chosen CompletionItem (textEdit/insertText + word prefix +
  * additionalTextEdits) into @editor. */
 gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,

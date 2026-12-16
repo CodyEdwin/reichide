@@ -7,7 +7,7 @@
 #   engine/src/   Java engine packages (protocol, gradle, util)
 #   tests/        C unit/integration tests; engine/tests/ Java test suite
 #   packaging/    desktop entry and icon assets
-VERSION := 0.18.1
+VERSION := 0.19.0
 PREFIX ?= /usr/local
 DESTDIR ?=
 
@@ -37,6 +37,7 @@ ENGINE_JAR := $(BUILD)/reichide-engine.jar
 ENGINE_JAVA_SRCS := $(shell find engine/src/main/java -name '*.java')
 ENGINE_TEST_SRCS := $(shell find engine/tests -name '*.java')
 CORE_SRCS := src/core/util.c src/core/settings.c src/core/workspace.c src/core/syntax.c src/core/textpos.c src/core/search.c src/core/textedit.c src/core/fuzzy.c src/core/argv.c src/core/run_configs.c src/core/fileops.c src/core/project.c src/core/projects.c src/core/pty.c
+HEADERS := $(shell find include -name '*.h')
 APP_SRCS := $(CORE_SRCS) src/engine/engine.c \
             src/ui/theme.c src/ui/editor.c src/ui/project_tree.c \
             src/ui/project_selector.c src/ui/file_chooser.c \
@@ -54,7 +55,7 @@ all: $(BIN) $(ENGINE_JAR)
 version:
 	@echo $(VERSION)
 
-$(BUILD)/obj/%.o: src/%.c Makefile
+$(BUILD)/obj/%.o: src/%.c Makefile $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(WARNINGS) $(CPPFLAGS) -c $< -o $@
 

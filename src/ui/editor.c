@@ -17,6 +17,7 @@
 #include <pango/pango.h>
 #include <string.h>
 
+#include "reichide/core/fuzzy.h"
 #include "reichide/core/syntax.h"
 #include "reichide/core/textedit.h"
 #include "reichide/core/textpos.h"
@@ -26,6 +27,15 @@
 #define GUTTER_PADDING 10
 #define GUTTER_MIN_WIDTH 42
 #define HIGHLIGHT_DELAY_MS 70
+#define HOVER_DELAY_MS 450
+
+typedef struct {
+    char *label;
+    char *detail;
+    char *filter_text;
+    char *folded_filter;
+    int source_index;
+} CompletionEntry;
 
 struct _RhEditor {
     GtkWidget *root;
@@ -42,6 +52,25 @@ struct _RhEditor {
     guint highlight_source;
     guint gutter_source;
     GtkWidget *popup;
+    gboolean programmatic;
+
+    /* inline completion popup */
+    GtkWidget *completion_popup;
+    GtkWidget *completion_scroll;
+    GtkWidget *completion_list;
+    int completion_popup_height;
+    GPtrArray *completion_entries; /* CompletionEntry* */
+    GPtrArray *completion_rows;    /* GtkListBoxRow*, aligned with entries */
+    int completion_selected;
+    gboolean completion_showing;
+    RhEditorCompletionAcceptFunc completion_accept_cb;
+    gpointer completion_user_data;
+
+    /* mouse hover dwell */
+    guint hover_timer;
+    int hover_target_offset;
+    RhEditorHoverFunc hover_cb;
+    gpointer hover_user_data;
 
     /* copied preferences */
     int tab_width;
@@ -54,6 +83,8 @@ struct _RhEditor {
 
     RhEditorChangedFunc changed_cb;
     gpointer changed_user_data;
+    RhEditorEditFunc edit_cb;
+    gpointer edit_user_data;
     RhEditorCursorFunc cursor_cb;
     gpointer cursor_user_data;
 };
@@ -574,6 +605,593 @@ void rh_editor_add_lsp_diagnostic(RhEditor *self, int start_char,
     gtk_text_buffer_apply_tag(self->buffer, tag, &it_start, &it_end);
 }
 
+/* ---- hover popup and inline completion popup ------------------------- */
+static void completion_update_position(RhEditor *self);
+
+static gboolean is_ident_gunichar(gunichar ch) {
+    return g_unichar_isalnum(ch) || ch == '_' || ch == '$';
+}
+
+static gboolean char_before_cursor(RhEditor *self, int cursor,
+                                   gunichar *out) {
+    char *text = rh_editor_get_text(self, NULL);
+    if (text == NULL) {
+        return FALSE;
+    }
+    int count = (int)g_utf8_strlen(text, -1);
+    if (cursor < 0) {
+        cursor = 0;
+    }
+    if (cursor > count) {
+        cursor = count;
+    }
+    if (cursor == 0) {
+        g_free(text);
+        return FALSE;
+    }
+    const char *p = g_utf8_offset_to_pointer(text, cursor - 1);
+    gunichar ch = g_utf8_get_char(p);
+    g_free(text);
+    if (out != NULL) {
+        *out = ch;
+    }
+    return TRUE;
+}
+
+static char *completion_prefix(RhEditor *self, int cursor) {
+    char *text = rh_editor_get_text(self, NULL);
+    if (text == NULL) {
+        return g_strdup("");
+    }
+    int count = (int)g_utf8_strlen(text, -1);
+    if (cursor < 0) {
+        cursor = 0;
+    }
+    if (cursor > count) {
+        cursor = count;
+    }
+    const char *end = g_utf8_offset_to_pointer(text, cursor);
+    const char *start = end;
+    while (start > text) {
+        const char *prev = g_utf8_find_prev_char(text, start);
+        if (prev == NULL) {
+            break;
+        }
+        gunichar ch = g_utf8_get_char(prev);
+        if (!is_ident_gunichar(ch)) {
+            break;
+        }
+        start = prev;
+    }
+    char *prefix = g_strndup(start, (gsize)(end - start));
+    g_free(text);
+    return prefix;
+}
+
+static gboolean completion_context_valid(RhEditor *self) {
+    int cursor = rh_editor_get_cursor_offset(self);
+    gunichar prev = 0;
+    if (!char_before_cursor(self, cursor, &prev)) {
+        return FALSE;
+    }
+    return prev == '.' || is_ident_gunichar(prev);
+}
+
+static void completion_entry_free(gpointer data) {
+    CompletionEntry *e = data;
+    if (e == NULL) {
+        return;
+    }
+    g_free(e->label);
+    g_free(e->detail);
+    g_free(e->filter_text);
+    g_free(e->folded_filter);
+    g_free(e);
+}
+
+static void completion_clear_data(RhEditor *self) {
+    if (self->completion_list != NULL) {
+        gtk_list_box_remove_all(GTK_LIST_BOX(self->completion_list));
+    }
+    if (self->completion_entries != NULL) {
+        g_ptr_array_unref(self->completion_entries);
+        self->completion_entries = NULL;
+    }
+    if (self->completion_rows != NULL) {
+        g_ptr_array_unref(self->completion_rows);
+        self->completion_rows = NULL;
+    }
+    self->completion_selected = -1;
+}
+
+static void completion_scroll_selected(RhEditor *self) {
+    if (self == NULL || self->completion_scroll == NULL ||
+        self->completion_list == NULL || self->completion_rows == NULL ||
+        self->completion_selected < 0 ||
+        (guint)self->completion_selected >= self->completion_rows->len) {
+        return;
+    }
+    GtkWidget *row = g_ptr_array_index(self->completion_rows,
+                                       (guint)self->completion_selected);
+    if (row == NULL || !gtk_widget_get_visible(row)) {
+        return;
+    }
+    graphene_rect_t bounds;
+    if (!gtk_widget_compute_bounds(row, self->completion_list, &bounds)) {
+        return;
+    }
+    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(
+        GTK_SCROLLED_WINDOW(self->completion_scroll));
+    if (adj == NULL) {
+        return;
+    }
+    double value = gtk_adjustment_get_value(adj);
+    double page = gtk_adjustment_get_page_size(adj);
+    double upper = gtk_adjustment_get_upper(adj);
+    double top = bounds.origin.y;
+    double bottom = top + bounds.size.height;
+    if (top < value) {
+        gtk_adjustment_set_value(adj, top);
+    } else if (bottom > value + page) {
+        double target = MIN(bottom - page, MAX(0.0, upper - page));
+        gtk_adjustment_set_value(adj, target);
+    }
+}
+
+static void completion_set_selected(RhEditor *self, int index,
+                                    gboolean do_scroll) {
+    if (self->completion_rows == NULL || self->completion_entries == NULL) {
+        return;
+    }
+    if (self->completion_selected >= 0 &&
+        (guint)self->completion_selected < self->completion_rows->len) {
+        GtkWidget *old = g_ptr_array_index(
+            self->completion_rows, (guint)self->completion_selected);
+        if (old != NULL) {
+            gtk_widget_remove_css_class(old, "rh-completion-selected");
+        }
+    }
+    if (index < 0 || (guint)index >= self->completion_rows->len) {
+        self->completion_selected = -1;
+        return;
+    }
+    self->completion_selected = index;
+    GtkWidget *row = g_ptr_array_index(self->completion_rows, (guint)index);
+    if (row != NULL) {
+        gtk_widget_add_css_class(row, "rh-completion-selected");
+        if (do_scroll) {
+            completion_scroll_selected(self);
+        }
+    }
+}
+
+void rh_editor_hide_completions(RhEditor *self) {
+    if (self == NULL) {
+        return;
+    }
+    self->completion_showing = FALSE;
+    self->completion_selected = -1;
+    if (self->completion_popup != NULL) {
+        gtk_widget_set_visible(self->completion_popup, FALSE);
+    }
+    completion_clear_data(self);
+}
+
+static void completion_filter_update(RhEditor *self) {
+    if (self == NULL || !self->completion_showing ||
+        self->completion_entries == NULL || self->completion_rows == NULL) {
+        return;
+    }
+    if (!completion_context_valid(self)) {
+        rh_editor_hide_completions(self);
+        return;
+    }
+    int cursor = rh_editor_get_cursor_offset(self);
+    char *prefix = completion_prefix(self, cursor);
+    char *folded = g_utf8_casefold(prefix, -1);
+    g_free(prefix);
+    guint visible = 0;
+    int first = -1;
+    int selected = -1;
+    guint n = self->completion_entries->len;
+    for (guint i = 0; i < n; i++) {
+        CompletionEntry *entry = g_ptr_array_index(self->completion_entries, i);
+        GtkWidget *row = i < self->completion_rows->len
+                             ? g_ptr_array_index(self->completion_rows, i)
+                             : NULL;
+        if (row == NULL) {
+            continue;
+        }
+        gboolean show = folded[0] == '\0' ||
+            rh_fuzzy_score(folded, entry->folded_filter) >= 0;
+        gtk_widget_set_visible(row, show);
+        if (show) {
+            if (first < 0) {
+                first = (int)i;
+            }
+            if ((int)i == self->completion_selected) {
+                selected = (int)i;
+            }
+            visible++;
+        }
+    }
+    g_free(folded);
+    if (visible == 0) {
+        rh_editor_hide_completions(self);
+        return;
+    }
+    if (selected < 0) {
+        completion_set_selected(self, first, FALSE);
+    } else {
+        completion_set_selected(self, selected, FALSE);
+    }
+    guint shown_rows = MIN(visible, 10u);
+    int root_w = gtk_widget_get_width(self->root);
+    int width = root_w > 0 ? MIN(460, MAX(240, root_w - 8)) : 460;
+    int height = (int)shown_rows * 24 + 4;
+    self->completion_popup_height = height;
+    gtk_widget_set_size_request(self->completion_scroll, width, height);
+    completion_update_position(self);
+}
+
+/* Convert a buffer character offset to root-overlay widget coordinates. */
+static void editor_offset_to_overlay(RhEditor *self, int char_offset,
+                                     int *out_x, int *out_y, int *out_h) {
+    *out_x = 0;
+    *out_y = 0;
+    *out_h = 18;
+    if (self == NULL || self->root == NULL || self->buffer == NULL ||
+        self->text_view == NULL) {
+        return;
+    }
+    int count = gtk_text_buffer_get_char_count(self->buffer);
+    int offset = MAX(0, MIN(char_offset, count));
+    GtkTextIter iter;
+    gtk_text_buffer_get_iter_at_offset(self->buffer, &iter, offset);
+    GdkRectangle rect;
+    gtk_text_view_get_iter_location(GTK_TEXT_VIEW(self->text_view), &iter,
+                                    &rect);
+    int wx = 0;
+    int wy = 0;
+    gtk_text_view_buffer_to_window_coords(GTK_TEXT_VIEW(self->text_view),
+                                          GTK_TEXT_WINDOW_WIDGET, rect.x,
+                                          rect.y, &wx, &wy);
+    graphene_point_t point = GRAPHENE_POINT_INIT((float)wx, (float)wy);
+    graphene_point_t local = point;
+    if (!gtk_widget_compute_point(self->text_view, self->root, &point,
+                                  &local)) {
+        local = point;
+    }
+    *out_x = (int)local.x;
+    *out_y = (int)local.y;
+    *out_h = MAX(rect.height, 16);
+}
+
+static void completion_update_position(RhEditor *self) {
+    if (self == NULL || self->completion_popup == NULL ||
+        self->buffer == NULL || self->text_view == NULL) {
+        return;
+    }
+    int cursor = rh_editor_get_cursor_offset(self);
+    int x = 0;
+    int y = 0;
+    int line_height = 18;
+    editor_offset_to_overlay(self, cursor, &x, &y, &line_height);
+    int popup_w = 460;
+    int root_w = gtk_widget_get_width(self->root);
+    if (root_w > 0) {
+        popup_w = MIN(460, MAX(240, root_w - 8));
+        if (x + popup_w > root_w - 4) {
+            x = MAX(4, root_w - popup_w - 4);
+        }
+    }
+    int popup_h = self->completion_popup_height > 0
+                      ? self->completion_popup_height : 120;
+    int top = y + line_height + 2;
+    int root_h = gtk_widget_get_height(self->root);
+    if (root_h > 0 && top + popup_h > root_h - 4 &&
+        y - popup_h - 2 >= 4) {
+        top = y - popup_h - 2;
+    }
+    gtk_widget_set_margin_start(self->completion_popup, MAX(0, x));
+    gtk_widget_set_margin_top(self->completion_popup, MAX(0, top));
+}
+
+static void on_completion_row_clicked(GtkGestureClick *gesture, int n_press,
+                                      double x, double y, gpointer user_data) {
+    (void)n_press;
+    (void)x;
+    (void)y;
+    RhEditor *self = user_data;
+    GtkWidget *row = gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(gesture));
+    if (self == NULL || row == NULL || !self->completion_showing) {
+        return;
+    }
+    int index = GPOINTER_TO_INT(
+        g_object_get_data(G_OBJECT(row), "rh-completion-index")) - 1;
+    if (index < 0 || self->completion_entries == NULL ||
+        (guint)index >= self->completion_entries->len) {
+        return;
+    }
+    CompletionEntry *entry = g_ptr_array_index(self->completion_entries,
+                                               (guint)index);
+    int source_index = entry->source_index;
+    RhEditorCompletionAcceptFunc cb = self->completion_accept_cb;
+    gpointer cb_data = self->completion_user_data;
+    rh_editor_hide_completions(self);
+    if (cb != NULL) {
+        cb(self, source_index, cb_data);
+    }
+    gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+}
+
+static void ensure_completion_popup(RhEditor *self) {
+    if (self->completion_popup != NULL) {
+        return;
+    }
+    self->completion_scroll = gtk_scrolled_window_new();
+    self->completion_popup = self->completion_scroll;
+    gtk_widget_add_css_class(self->completion_popup,
+                             "rh-completion-popover");
+    gtk_widget_set_halign(self->completion_popup, GTK_ALIGN_START);
+    gtk_widget_set_valign(self->completion_popup, GTK_ALIGN_START);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->completion_scroll),
+                                   GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_size_request(self->completion_scroll, 460, 120);
+    self->completion_list = gtk_list_box_new();
+    gtk_widget_add_css_class(self->completion_list, "rh-completion-list");
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(self->completion_list),
+                                    GTK_SELECTION_NONE);
+    gtk_widget_set_can_focus(self->completion_list, FALSE);
+    gtk_widget_set_can_focus(self->completion_scroll, FALSE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->completion_scroll),
+                                  self->completion_list);
+    gtk_overlay_add_overlay(GTK_OVERLAY(self->root), self->completion_popup);
+    gtk_widget_set_visible(self->completion_popup, FALSE);
+}
+
+static void completion_move_selection(RhEditor *self, int direction,
+                                      int steps) {
+    if (!self->completion_showing || self->completion_rows == NULL ||
+        self->completion_entries == NULL || self->completion_rows->len == 0) {
+        return;
+    }
+    int n = (int)self->completion_rows->len;
+    int idx = self->completion_selected;
+    if (idx < 0) {
+        idx = direction > 0 ? -1 : n;
+    }
+    for (int step = 0; step < steps; step++) {
+        int scan = idx;
+        int found = -1;
+        for (int i = 0; i < n; i++) {
+            scan = (scan + direction + n) % n;
+            GtkWidget *row = g_ptr_array_index(self->completion_rows,
+                                               (guint)scan);
+            if (row != NULL && gtk_widget_get_visible(row)) {
+                found = scan;
+                break;
+            }
+        }
+        if (found < 0) {
+            break;
+        }
+        idx = found;
+    }
+    if (idx >= 0 && idx < n) {
+        completion_set_selected(self, idx, TRUE);
+    }
+}
+
+static void completion_accept_selected(RhEditor *self) {
+    if (self == NULL || self->completion_entries == NULL) {
+        return;
+    }
+    int index = self->completion_selected;
+    if (index < 0 || (guint)index >= self->completion_entries->len) {
+        return;
+    }
+    CompletionEntry *entry = g_ptr_array_index(self->completion_entries,
+                                               (guint)index);
+    int source_index = entry->source_index;
+    RhEditorCompletionAcceptFunc cb = self->completion_accept_cb;
+    gpointer cb_data = self->completion_user_data;
+    rh_editor_hide_completions(self);
+    if (cb != NULL) {
+        cb(self, source_index, cb_data);
+    }
+}
+
+void rh_editor_show_completions(RhEditor *self,
+                                const RhCompletionEntry *entries,
+                                guint n_entries,
+                                RhEditorCompletionAcceptFunc on_accept,
+                                gpointer user_data) {
+    if (self == NULL || self->text_view == NULL || entries == NULL ||
+        n_entries == 0) {
+        rh_editor_hide_completions(self);
+        return;
+    }
+    rh_editor_hide_popup(self);
+    ensure_completion_popup(self);
+    rh_editor_hide_completions(self);
+    self->completion_accept_cb = on_accept;
+    self->completion_user_data = user_data;
+    self->completion_entries = g_ptr_array_new_with_free_func(
+        completion_entry_free);
+    self->completion_rows = g_ptr_array_new();
+    for (guint i = 0; i < n_entries; i++) {
+        const char *label = entries[i].label != NULL ? entries[i].label : "";
+        const char *detail = entries[i].detail != NULL ? entries[i].detail : "";
+        const char *filter = entries[i].filter_text != NULL &&
+                                     entries[i].filter_text[0] != '\0'
+                                 ? entries[i].filter_text
+                                 : label;
+        CompletionEntry *entry = g_new0(CompletionEntry, 1);
+        entry->label = g_strdup(label);
+        entry->detail = g_strdup(detail);
+        entry->filter_text = g_strdup(filter);
+        entry->folded_filter = g_utf8_casefold(filter, -1);
+        entry->source_index = entries[i].index;
+        g_ptr_array_add(self->completion_entries, entry);
+
+        GtkWidget *row = gtk_list_box_row_new();
+        gtk_widget_set_can_focus(row, FALSE);
+        gtk_widget_add_css_class(row, "rh-completion-row");
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+        gtk_widget_set_margin_start(box, 8);
+        gtk_widget_set_margin_end(box, 8);
+        gtk_widget_set_margin_top(box, 4);
+        gtk_widget_set_margin_bottom(box, 4);
+        GtkWidget *label_widget = gtk_label_new(label);
+        gtk_label_set_xalign(GTK_LABEL(label_widget), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(label_widget), PANGO_ELLIPSIZE_END);
+        gtk_widget_set_hexpand(label_widget, TRUE);
+        gtk_widget_add_css_class(label_widget, "rh-completion-label");
+        gtk_box_append(GTK_BOX(box), label_widget);
+        if (detail[0] != '\0' && g_strcmp0(detail, label) != 0) {
+            GtkWidget *detail_widget = gtk_label_new(detail);
+            gtk_label_set_xalign(GTK_LABEL(detail_widget), 1.0f);
+            gtk_label_set_ellipsize(GTK_LABEL(detail_widget),
+                                    PANGO_ELLIPSIZE_END);
+            gtk_label_set_max_width_chars(GTK_LABEL(detail_widget), 26);
+            gtk_widget_add_css_class(detail_widget, "rh-completion-detail");
+            gtk_box_append(GTK_BOX(box), detail_widget);
+        }
+        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+        g_object_set_data(G_OBJECT(row), "rh-completion-index",
+                          GINT_TO_POINTER((int)i + 1));
+        GtkGesture *click = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click),
+                                      GDK_BUTTON_PRIMARY);
+        g_signal_connect(click, "released",
+                         G_CALLBACK(on_completion_row_clicked), self);
+        gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(click));
+        gtk_list_box_append(GTK_LIST_BOX(self->completion_list), row);
+        g_ptr_array_add(self->completion_rows, row);
+    }
+    self->completion_selected = -1;
+    self->completion_showing = TRUE;
+    completion_filter_update(self);
+    if (!self->completion_showing) {
+        return;
+    }
+    completion_update_position(self);
+    gtk_widget_set_visible(self->completion_popup, TRUE);
+    gtk_widget_grab_focus(self->text_view);
+}
+
+gboolean rh_editor_completion_visible(const RhEditor *self) {
+    return self != NULL && self->completion_showing;
+}
+
+static void cancel_hover_timer(RhEditor *self) {
+    if (self->hover_timer != 0) {
+        g_source_remove(self->hover_timer);
+        self->hover_timer = 0;
+    }
+}
+
+static gboolean on_hover_timeout(gpointer user_data) {
+    RhEditor *self = user_data;
+    self->hover_timer = 0;
+    if (self->hover_target_offset >= 0 && self->hover_cb != NULL) {
+        self->hover_cb(self, self->hover_target_offset,
+                       self->hover_user_data);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static int word_offset_at_pointer(RhEditor *self, double x, double y) {
+    GtkTextView *tv = GTK_TEXT_VIEW(self->text_view);
+    int bx = 0;
+    int by = 0;
+    gtk_text_view_window_to_buffer_coords(tv, GTK_TEXT_WINDOW_WIDGET,
+                                          (int)x, (int)y, &bx, &by);
+    GtkTextIter iter;
+    if (!gtk_text_view_get_iter_at_location(tv, &iter, bx, by)) {
+        return -1;
+    }
+    int offset = gtk_text_iter_get_offset(&iter);
+    int count = gtk_text_buffer_get_char_count(self->buffer);
+    GtkTextIter probe = iter;
+    gunichar ch = gtk_text_iter_get_char(&probe);
+    if (is_ident_gunichar(ch)) {
+        return offset;
+    }
+    if (offset > 0) {
+        GtkTextIter prev;
+        gtk_text_buffer_get_iter_at_offset(self->buffer, &prev, offset - 1);
+        ch = gtk_text_iter_get_char(&prev);
+        if (is_ident_gunichar(ch)) {
+            return offset - 1;
+        }
+    }
+    if (offset < count) {
+        GtkTextIter next;
+        gtk_text_buffer_get_iter_at_offset(self->buffer, &next, offset);
+        ch = gtk_text_iter_get_char(&next);
+        if (is_ident_gunichar(ch)) {
+            return offset;
+        }
+    }
+    return -1;
+}
+
+static void on_text_motion(GtkEventControllerMotion *controller,
+                           double x, double y, gpointer user_data) {
+    (void)controller;
+    RhEditor *self = user_data;
+    int offset = word_offset_at_pointer(self, x, y);
+    if (offset < 0) {
+        cancel_hover_timer(self);
+        self->hover_target_offset = -1;
+        rh_editor_hide_popup(self);
+        return;
+    }
+    if (offset == self->hover_target_offset) {
+        return;
+    }
+    cancel_hover_timer(self);
+    self->hover_target_offset = offset;
+    rh_editor_hide_popup(self);
+    if (self->hover_cb != NULL) {
+        self->hover_timer = g_timeout_add(HOVER_DELAY_MS, on_hover_timeout,
+                                          self);
+    }
+}
+
+static void on_text_leave(GtkEventControllerMotion *controller,
+                          gpointer user_data) {
+    (void)controller;
+    RhEditor *self = user_data;
+    cancel_hover_timer(self);
+    self->hover_target_offset = -1;
+    rh_editor_hide_popup(self);
+}
+
+static void on_text_clicked(GtkGestureClick *gesture, int n_press,
+                            double x, double y, gpointer user_data) {
+    (void)gesture;
+    (void)n_press;
+    (void)x;
+    (void)y;
+    RhEditor *self = user_data;
+    cancel_hover_timer(self);
+    self->hover_target_offset = -1;
+    rh_editor_hide_popup(self);
+    if (self->completion_showing) {
+        rh_editor_hide_completions(self);
+    }
+}
+
+static void hide_hover_on_edit(RhEditor *self) {
+    cancel_hover_timer(self);
+    self->hover_target_offset = -1;
+    rh_editor_hide_popup(self);
+}
+
 /* ---- buffer signal handlers ------------------------------------------ */
 
 static void on_buffer_changed(GtkTextBuffer *buffer, gpointer user_data) {
@@ -588,6 +1206,11 @@ static void on_buffer_changed(GtkTextBuffer *buffer, gpointer user_data) {
     schedule_gutter_redraw(self);
     update_current_line_tag(self);
     update_bracket_highlight(self);
+    hide_hover_on_edit(self);
+    completion_filter_update(self);
+    if (!self->programmatic && self->edit_cb != NULL) {
+        self->edit_cb(self, self->edit_user_data);
+    }
     notify_changed(self);
 }
 
@@ -601,6 +1224,12 @@ static void on_mark_set(GtkTextBuffer *buffer, GtkTextIter *iter,
     update_current_line_tag(self);
     update_bracket_highlight(self);
     schedule_gutter_redraw(self);
+    if (self->completion_showing) {
+        completion_filter_update(self);
+        if (self->completion_showing) {
+            completion_update_position(self);
+        }
+    }
     notify_cursor(self);
 }
 
@@ -612,6 +1241,35 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller,
     (void)controller;
     (void)keycode;
     RhEditor *self = user_data;
+    if (self->completion_showing) {
+        if (keyval == GDK_KEY_Escape) {
+            rh_editor_hide_completions(self);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_Down || keyval == GDK_KEY_Up) {
+            completion_move_selection(self, keyval == GDK_KEY_Down ? 1 : -1, 1);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_Page_Down || keyval == GDK_KEY_Page_Up) {
+            completion_move_selection(self, keyval == GDK_KEY_Page_Down ? 1 : -1,
+                                      8);
+            return TRUE;
+        }
+        if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) &&
+            (state & GDK_ALT_MASK) == 0) {
+            completion_accept_selected(self);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_Tab && (state & GDK_SHIFT_MASK) == 0) {
+            completion_accept_selected(self);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_Left || keyval == GDK_KEY_Right ||
+            keyval == GDK_KEY_Home || keyval == GDK_KEY_End) {
+            rh_editor_hide_completions(self);
+        }
+    }
+    hide_hover_on_edit(self);
     if (keyval == GDK_KEY_ISO_Left_Tab ||
         ((state & GDK_SHIFT_MASK) != 0 && keyval == GDK_KEY_Tab)) {
         rh_editor_indent_lines(self, TRUE);
@@ -730,12 +1388,31 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
         g_source_remove(self->gutter_source);
         self->gutter_source = 0;
     }
+    cancel_hover_timer(self);
+    self->hover_target_offset = -1;
+    self->completion_showing = FALSE;
+    // Widgets are being destroyed with the root; only release our metadata.
+    if (self->completion_entries != NULL) {
+        g_ptr_array_unref(self->completion_entries);
+        self->completion_entries = NULL;
+    }
+    if (self->completion_rows != NULL) {
+        g_ptr_array_unref(self->completion_rows);
+        self->completion_rows = NULL;
+    }
+    self->completion_popup = NULL;
+    self->completion_scroll = NULL;
+    self->completion_list = NULL;
+    self->popup = NULL;
 }
 
 RhEditor *rh_editor_new(const RhSettings *settings) {
     RhEditor *self = g_new0(RhEditor, 1);
-    self->root = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    self->root = gtk_overlay_new();
     gtk_widget_add_css_class(self->root, "rh-editor");
+    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(content, TRUE);
+    gtk_widget_set_vexpand(content, TRUE);
 
     self->gutter = gtk_drawing_area_new();
     gtk_widget_set_size_request(self->gutter, GUTTER_MIN_WIDTH, -1);
@@ -768,10 +1445,21 @@ RhEditor *rh_editor_new(const RhSettings *settings) {
     g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), self);
     gtk_widget_add_controller(self->text_view, keys);
 
+    GtkEventController *motion = gtk_event_controller_motion_new();
+    g_signal_connect(motion, "motion", G_CALLBACK(on_text_motion), self);
+    g_signal_connect(motion, "leave", G_CALLBACK(on_text_leave), self);
+    gtk_widget_add_controller(self->text_view, motion);
+
+    GtkGesture *text_click = gtk_gesture_click_new();
+    g_signal_connect(text_click, "pressed", G_CALLBACK(on_text_clicked), self);
+    gtk_widget_add_controller(self->text_view,
+                              GTK_EVENT_CONTROLLER(text_click));
+
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->scrolled),
                                   self->text_view);
-    gtk_box_append(GTK_BOX(self->root), self->gutter);
-    gtk_box_append(GTK_BOX(self->root), self->scrolled);
+    gtk_box_append(GTK_BOX(content), self->gutter);
+    gtk_box_append(GTK_BOX(content), self->scrolled);
+    gtk_overlay_set_child(GTK_OVERLAY(self->root), content);
 
     GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(
         GTK_SCROLLED_WINDOW(self->scrolled));
@@ -803,6 +1491,15 @@ void rh_editor_free(RhEditor *self) {
     if (self->gutter_source != 0) {
         g_source_remove(self->gutter_source);
     }
+    cancel_hover_timer(self);
+    if (self->completion_entries != NULL) {
+        g_ptr_array_unref(self->completion_entries);
+        self->completion_entries = NULL;
+    }
+    if (self->completion_rows != NULL) {
+        g_ptr_array_unref(self->completion_rows);
+        self->completion_rows = NULL;
+    }
     g_free(self->path);
     g_free(self);
 }
@@ -817,10 +1514,34 @@ void rh_editor_set_changed_callback(RhEditor *self, RhEditorChangedFunc cb,
     self->changed_user_data = user_data;
 }
 
+void rh_editor_set_edit_callback(RhEditor *self, RhEditorEditFunc cb,
+                                 gpointer user_data) {
+    self->edit_cb = cb;
+    self->edit_user_data = user_data;
+}
+
 void rh_editor_set_cursor_callback(RhEditor *self, RhEditorCursorFunc cb,
                                    gpointer user_data) {
     self->cursor_cb = cb;
     self->cursor_user_data = user_data;
+}
+
+void rh_editor_set_hover_callback(RhEditor *self, RhEditorHoverFunc cb,
+                                  gpointer user_data) {
+    self->hover_cb = cb;
+    self->hover_user_data = user_data;
+    if (cb == NULL) {
+        cancel_hover_timer(self);
+        self->hover_target_offset = -1;
+    }
+}
+
+gboolean rh_editor_hover_active_at(const RhEditor *self, int char_offset) {
+    return self != NULL && self->hover_target_offset == char_offset;
+}
+
+gboolean rh_editor_is_programmatic_edit(const RhEditor *self) {
+    return self != NULL && self->programmatic;
 }
 
 void rh_editor_apply_settings(RhEditor *self, const RhSettings *settings) {
@@ -1108,6 +1829,8 @@ gboolean rh_editor_replace_range(RhEditor *self, int start_char, int end_char,
     if (start == end && text[0] == '\0') {
         return TRUE;
     }
+    gboolean old_programmatic = self->programmatic;
+    self->programmatic = TRUE;
     gtk_text_buffer_begin_user_action(self->buffer);
     if (end > start) {
         GtkTextIter it_start;
@@ -1122,16 +1845,42 @@ gboolean rh_editor_replace_range(RhEditor *self, int start_char, int end_char,
         gtk_text_buffer_insert(self->buffer, &where, text, -1);
     }
     gtk_text_buffer_end_user_action(self->buffer);
+    self->programmatic = old_programmatic;
     return TRUE;
 }
 
-void rh_editor_show_popup(RhEditor *self, const char *text) {
-    if (self == NULL || self->text_view == NULL || text == NULL) {
+/* Bound hover content to a UTF-8 boundary so popovers stay readable inside
+ * small editor panes. */
+static char *truncate_utf8_bytes(const char *text, gsize max_bytes) {
+    if (text == NULL) {
+        return g_strdup("");
+    }
+    gsize len = strlen(text);
+    if (len <= max_bytes) {
+        return g_strdup(text);
+    }
+    gsize cut = max_bytes;
+    while (cut > 0 && ((unsigned char)text[cut] & 0xC0) == 0x80) {
+        cut--;
+    }
+    char *prefix = g_strndup(text, cut);
+    char *result = g_strconcat(prefix, "\xE2\x80\xA6", NULL);
+    g_free(prefix);
+    return result;
+}
+
+static void show_hover_popup_internal(RhEditor *self, int char_offset,
+                                      const char *text) {
+    if (self == NULL || self->text_view == NULL || self->buffer == NULL ||
+        self->root == NULL || text == NULL) {
         return;
     }
     if (self->popup == NULL) {
-        self->popup = gtk_popover_new();
+        self->popup = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         gtk_widget_add_css_class(self->popup, "rh-hover");
+        gtk_widget_set_halign(self->popup, GTK_ALIGN_START);
+        gtk_widget_set_valign(self->popup, GTK_ALIGN_START);
+        gtk_widget_set_can_target(self->popup, FALSE);
         GtkWidget *label = gtk_label_new("");
         gtk_label_set_wrap(GTK_LABEL(label), TRUE);
         gtk_label_set_max_width_chars(GTK_LABEL(label), 80);
@@ -1140,29 +1889,64 @@ void rh_editor_show_popup(RhEditor *self, const char *text) {
         gtk_widget_set_margin_bottom(label, 8);
         gtk_widget_set_margin_start(label, 10);
         gtk_widget_set_margin_end(label, 10);
-        gtk_popover_set_child(GTK_POPOVER(self->popup), label);
-        gtk_widget_set_parent(self->popup, self->text_view);
+        gtk_widget_set_can_target(label, FALSE);
+        gtk_box_append(GTK_BOX(self->popup), label);
+        gtk_overlay_add_overlay(GTK_OVERLAY(self->root), self->popup);
+        gtk_widget_set_visible(self->popup, FALSE);
     }
-    GtkWidget *label = gtk_popover_get_child(GTK_POPOVER(self->popup));
-    gtk_label_set_text(GTK_LABEL(label), text);
-    GtkTextIter cursor;
-    gtk_text_buffer_get_iter_at_mark(self->buffer, &cursor,
-                                     gtk_text_buffer_get_insert(self->buffer));
-    GdkRectangle rect;
-    gtk_text_view_get_iter_location(GTK_TEXT_VIEW(self->text_view), &cursor,
-                                    &rect);
-    int wx = 0;
-    int wy = 0;
-    gtk_text_view_buffer_to_window_coords(GTK_TEXT_VIEW(self->text_view),
-                                          GTK_TEXT_WINDOW_WIDGET, rect.x,
-                                          rect.y, &wx, &wy);
-    rect.x = wx;
-    rect.y = wy;
-    if (rect.height < 18) {
-        rect.height = 18;
+    GtkWidget *label = gtk_widget_get_first_child(self->popup);
+    char *shown = truncate_utf8_bytes(text, 520);
+    gtk_label_set_text(GTK_LABEL(label), shown);
+    g_free(shown);
+    int root_w = gtk_widget_get_width(self->root);
+    int root_h = gtk_widget_get_height(self->root);
+    int max_w = root_w > 0 ? MAX(180, MIN(560, root_w - 12)) : 560;
+    gtk_label_set_max_width_chars(GTK_LABEL(label), MAX(20, max_w / 7));
+    gtk_widget_set_visible(self->popup, TRUE);
+    int min_w = 0, nat_w = 0, min_h = 0, nat_h = 0;
+    gtk_widget_measure(self->popup, GTK_ORIENTATION_HORIZONTAL, -1,
+                       &min_w, &nat_w, NULL, NULL);
+    gtk_widget_measure(self->popup, GTK_ORIENTATION_VERTICAL, nat_w,
+                       &min_h, &nat_h, NULL, NULL);
+    if (root_w > 0 && nat_w > root_w - 8) {
+        nat_w = MAX(160, root_w - 8);
     }
-    gtk_popover_set_pointing_to(GTK_POPOVER(self->popup), &rect);
-    gtk_popover_popup(GTK_POPOVER(self->popup));
+    int count = gtk_text_buffer_get_char_count(self->buffer);
+    int offset = char_offset >= 0 ? MIN(char_offset, count)
+                                  : rh_editor_get_cursor_offset(self);
+    int x = 0;
+    int y = 0;
+    int h = 18;
+    editor_offset_to_overlay(self, offset, &x, &y, &h);
+    int left = x;
+    if (root_w > 0 && left + nat_w > root_w - 4) {
+        left = MAX(4, root_w - nat_w - 4);
+    }
+    int top = y + h + 2;
+    if (root_h > 0 && top + nat_h > root_h - 4) {
+        if (y - nat_h - 2 >= 4) {
+            top = y - nat_h - 2;
+        } else {
+            top = MAX(4, root_h - nat_h - 4);
+        }
+    }
+    gtk_widget_set_margin_start(self->popup, MAX(0, left));
+    gtk_widget_set_margin_top(self->popup, MAX(0, top));
+}
+
+void rh_editor_show_popup(RhEditor *self, const char *text) {
+    show_hover_popup_internal(self, -1, text);
+}
+
+void rh_editor_show_popup_at(RhEditor *self, int char_offset,
+                             const char *text) {
+    show_hover_popup_internal(self, char_offset, text);
+}
+
+void rh_editor_hide_popup(RhEditor *self) {
+    if (self != NULL && self->popup != NULL) {
+        gtk_widget_set_visible(self->popup, FALSE);
+    }
 }
 
 gboolean rh_editor_select_range(RhEditor *self, int start_char, int end_char) {

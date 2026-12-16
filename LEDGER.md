@@ -305,3 +305,25 @@ Append-only narrative of decisions, incidents and verified results.
   clicking Sessions started real `opencode acp` and listed the existing
   session. `make test` passes 55 C + 20 Java tests (75 total); smoke clean;
   version 0.18.1.
+
+- **2026-12-16 — 0.19.0 Eclipse-style inline completion + mouse hover.**
+  Added automatic inline LSP completion popup in `ui/editor` + `ui/app`:
+  editor root is now a `GtkOverlay` hosting completion/hover panels so
+  keyboard focus stays in `GtkTextView`; typing `.`/identifier characters
+  schedules `textDocument/completion` (trigger kind 2 for `.`, 3 while open),
+  popup filters rows via `core/fuzzy`, Up/Down/PageUp/PageDown/Enter/Tab/Esc
+  and row clicks work, `Ctrl+Space` reuses inline popup, stale responses/tabs
+  are ignored, and `rh_lsp_bridge_apply_completion` extends/shrinks textEdit
+  range over the current word prefix. Added mouse dwell hover (`GtkEventControllerMotion`
+  450 ms) in editor -> `rh_lsp_bridge_hover_at`, in-editor bounded hover panel
+  positioned at offset; hover hides on leave/whitespace/click/edit/key and F1
+  still uses cursor offset. `lsp_bridge` now flushes debounced didChange
+  immediately and queues dependent requests behind its response (`DeferredRequest`
+  queue per doc), fixing stale completions while the 220 ms debounce was pending;
+  applies to hover/completion/format/code actions/doc symbols/position requests.
+  Theme CSS for completion rows; Makefile object dependencies include headers.
+  Live-verified real jdtls (isolated Wayland/X11 app): `System.` showed members
+  (class/err/in/out/...), typing `o` filtered/selected `out`, Enter accepted to
+  `System.out` without duplication, hovering `out` after ready showed
+  `PrintStream out` docs, manual Ctrl+Space worked, focus stayed in editor.
+  `make test` passes 55 C + 20 Java tests (75 total); smoke clean; version 0.19.0.

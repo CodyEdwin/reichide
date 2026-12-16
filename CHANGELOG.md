@@ -2,6 +2,40 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.19.0 — 2026-12-16
+
+- **Eclipse-style inline Java completion.** Typing `.` or identifier characters
+  automatically opens a focused-free completion popup directly under the caret
+  (no separate modal window, keyboard stays in the editor). Type `System.` to
+  see members such as `out`, `err`, `in`, `println(...)`, `currentTimeMillis()`;
+  keep typing `o` to filter to `out`; `Up`/`Down`/`PageUp`/`PageDown` move the
+  highlighted row, `Enter`/`Tab` accept, `Escape` closes, and clicking a row
+  accepts it. Filtering uses `core/fuzzy` over LSP `filterText`, completion
+  ranges are adjusted to the current word prefix on acceptance, and stale
+  responses/other tabs are ignored. `Ctrl+Space` still opens the same inline
+  popup manually. Replaced the old separate completion chooser dialog.
+- **Automatic hover on types/members.** Dwelling 450 ms over an identifier with
+  the mouse requests `textDocument/hover` and shows the result in an in-editor
+  popup (F1 still works at the caret). Hover is dismissed on pointer leave,
+  whitespace movement, click, edit or key press; hover text is bounded to keep
+  small panes readable. Both hover and completion popups live in a
+  `GtkOverlay` inside the editor, so they never steal keyboard focus.
+- **Ordered document sync for language features.** `lsp_bridge` now flushes
+  pending debounced `textDocument/didChange` edits immediately and defers
+  hover/completion/position requests behind the didChange response, so jdtls
+  never answers completion or hover from a stale document snapshot. This fixes
+  `System.` returning unrelated completions while the change debounce was still
+  pending. Request ordering also applies to formatting, code actions, document
+  symbols, rename, definition and references.
+- **Plan/architecture.** New `RhEditorHoverFunc`/edit callbacks, completion
+  overlay API, and theme classes for completion rows; build objects now depend
+  on headers in `include/`. Live-verified under Wayland/X11 against real jdtls:
+  typing `System.` popped the member list, typing `o` filtered to `out`,
+  `Enter` accepted to `System.out` (no duplicate prefix), hovering `out` after
+  jdtls ready displayed `PrintStream out` documentation, and dialogs/keyboard
+  focus stayed in the editor. `make test` passes 55 C + 20 Java tests (75
+  total); smoke clean; version 0.19.0.
+
 ## 0.18.1 — 2026-12-16
 
 - **Engine startup from any working directory.** `rh_engine_default_classpath`

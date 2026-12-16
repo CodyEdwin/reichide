@@ -35,7 +35,7 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 | --- | --- | --- |
 | `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy, argv, run_configs, fileops, project, projects, pty | pure GLib/OS modules; no GTK; unit/integration-tested |
 | `engine` | engine.c | spawn/restart Java engine (exe-relative dev classpath, entry validation), line framing, pending response table with exit failure, event dispatch |
-| `ui` | theme, editor, project_tree, project_selector, file_chooser, workspace_launcher, new_project_dialog, import_project_dialog, terminal_panel, settings_dialog, run_configs_dialog, find_replace, search_panel, problems_panel, quick_pick, quick_open, lsp_bridge, agent_panel, app | GTK4 widgets, controller, project/workspace UI, tree actions, terminal, find/search/problems/quick-pick/run-configs/LSP/ACP glue |
+| `ui` | theme, editor, project_tree, project_selector, file_chooser, workspace_launcher, new_project_dialog, import_project_dialog, terminal_panel, settings_dialog, run_configs_dialog, find_replace, search_panel, problems_panel, quick_pick, quick_open, lsp_bridge, agent_panel, app | GTK4 widgets, controller, project/workspace UI, tree actions, terminal, find/search/problems/quick-pick/run-configs/LSP/ACP glue, in-editor overlay completion/hover popups |
 
 All public C types are opaque structs (`Rh*`) with explicit ownership in
 headers. `ui/app.c` owns the window, tabs (`RhEditorTab`), settings, project
@@ -82,6 +82,12 @@ terminal cwd, agent workspace, file-operation containment) use it.
   no xdg-desktop-portal FileChooser dependency (the custom chooser handles
   folder/open/save modes, navigation, path entry, hidden toggle, right-click
   New Folder creation with inline validation, and replace confirmation).
+- Editor language UI: `ui/editor` wraps its gutter + scrolled text view in a
+  `GtkOverlay`; inline completion rows and hover cards are plain overlay
+  children (keyboard focus never leaves the text view). Completion requests
+  are debounced/auto-triggered on `.` or identifier characters, filtered with
+  `core/fuzzy`, and `lsp_bridge` flushes debounced `didChange` edits immediately
+  and queues dependent LSP requests behind the didChange response.
 - Agent: `opencode acp` child owned by `AcpService`; saved sessions are listed
   with ACP `session/list` (cursor pages merged in the engine) and resumed with
   `session/load`, whose replayed updates render into a cleared UI transcript;

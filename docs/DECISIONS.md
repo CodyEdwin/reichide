@@ -395,3 +395,35 @@ GSubprocess as stale and clears its watch, channel, reaped child and partial
 read buffer before spawning; a live process still returns "Engine already
 started". This lets the UI and agent retry automatically instead of looping on
 `Agent start failed: engine unavailable`.
+
+
+## ADR-025: In-editor overlay completion/hover and ordered didChange requests (2026-12-16)
+
+**Decision:** Java completion and hover are in-editor `GtkOverlay` children,
+not separate windows or focus-grabbing popovers. The editor root is a
+`GtkOverlay` containing the gutter/text-view box; completion is a scrolled
+`GtkListBox` positioned by overlay margins relative to the caret, hover is a
+wrapped label box positioned by the hovered character offset. Keyboard focus
+stays on `GtkTextView` (typing filters rows live, Up/Down/PageUp/PageDown move
+selection, Enter/Tab accept, Escape closes; clicks on rows use a `GtkGestureClick`).
+Typing `.` or identifier characters triggers a debounced `textDocument/completion`
+request with LSP trigger context (kind 2 with `.` for dot, kind 1/3 otherwise);
+results are filtered against the current word prefix with `core/fuzzy`.
+Completion edit ranges are extended/shrunk over the current identifier run so
+accepting after extra typing never duplicates/removes surrounding text. Stale
+responses are rejected by pending editor/cursor-offset matching and generation.
+
+Mouse hover uses `GtkEventControllerMotion` dwell (450 ms) over identifier
+characters -> `rh_lsp_bridge_hover_at`; results render an offset-anchored hover
+panel (bounded to a readable UTF-8 excerpt), while F1 keeps cursor hover.
+Hover hides on pointer leave/whitespace/click/edit/key.
+
+`lsp_bridge` keeps per-document change state (`change_dirty`, `change_source`,
+`change_inflight`, `change_pending`). Any content-dependent request first calls
+`flush_doc_change` (cancelling the debounce and sending current text if dirty)
+and, if a didChange is in flight, queues the prepared request in a per-bridge
+deferred list; the didChange response flushes queued requests in order. This
+prevents jdtls answering completion/hover from the stale pre-edit document when
+the 220 ms debounce has not yet fired, and applies to position features,
+formatting, code actions and document symbols. Clearing the bridge frees
+deferred request snapshots.

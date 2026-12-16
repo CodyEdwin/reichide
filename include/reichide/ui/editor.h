@@ -25,6 +25,24 @@ typedef void (*RhEditorChangedFunc)(RhEditor *editor, gpointer user_data);
 /* Called when the cursor line/column changes (1-based line, 1-based column). */
 typedef void (*RhEditorCursorFunc)(RhEditor *editor, int line, int column,
                                    gpointer user_data);
+/* Called after a user-originated buffer edit (not load/programmatic edits). */
+typedef void (*RhEditorEditFunc)(RhEditor *editor, gpointer user_data);
+/* Called after the pointer dwells over a word (mouse hover); @char_offset is
+ * the 0-based character offset under the pointer. */
+typedef void (*RhEditorHoverFunc)(RhEditor *editor, int char_offset,
+                                  gpointer user_data);
+/* Called when the user accepts an inline completion row. @index is the
+ * caller-provided RhCompletionEntry.index. */
+typedef void (*RhEditorCompletionAcceptFunc)(RhEditor *editor, int index,
+                                             gpointer user_data);
+
+/* One row offered to the inline completion popup. Strings are copied. */
+typedef struct {
+    const char *label;       /* primary completion text, e.g. "out : PrintStream" */
+    const char *detail;      /* secondary detail (may be NULL) */
+    const char *filter_text; /* text matched against typed prefix (may be NULL) */
+    int index;               /* returned verbatim via accept callback */
+} RhCompletionEntry;
 
 /* Create an empty untitled editor. */
 RhEditor *rh_editor_new(const RhSettings *settings);
@@ -57,9 +75,17 @@ void rh_editor_focus(RhEditor *self);
  * callback kind; pass NULL to clear. */
 void rh_editor_set_changed_callback(RhEditor *self, RhEditorChangedFunc cb,
                                     gpointer user_data);
+void rh_editor_set_edit_callback(RhEditor *self, RhEditorEditFunc cb,
+                                 gpointer user_data);
 void rh_editor_set_cursor_callback(RhEditor *self, RhEditorCursorFunc cb,
                                    gpointer user_data);
+void rh_editor_set_hover_callback(RhEditor *self, RhEditorHoverFunc cb,
+                                  gpointer user_data);
 void rh_editor_get_cursor(const RhEditor *self, int *line, int *column);
+/* TRUE when @char_offset is still the word currently under the pointer. */
+gboolean rh_editor_hover_active_at(const RhEditor *self, int char_offset);
+/* TRUE while a replace_range() programmatic edit is being applied. */
+gboolean rh_editor_is_programmatic_edit(const RhEditor *self);
 
 /* ---- LSP integration hooks ------------------------------------------- */
 
@@ -100,8 +126,22 @@ gboolean rh_editor_get_selection(const RhEditor *self, int *start_char,
 gboolean rh_editor_replace_range(RhEditor *self, int start_char, int end_char,
                                  const char *text);
 
-/* Show a dismissible popover near the cursor (hover/completion text). */
+/* Show a dismissible hover popover near the cursor or at @char_offset. */
 void rh_editor_show_popup(RhEditor *self, const char *text);
+void rh_editor_show_popup_at(RhEditor *self, int char_offset,
+                             const char *text);
+void rh_editor_hide_popup(RhEditor *self);
+
+/* Inline LSP completion popup anchored under the cursor. The popup filters
+ * rows against the identifier prefix before the cursor as the user types;
+ * Up/Down/PageUp/PageDown choose, Enter/Tab accept, Escape closes, and
+ * clicking a row accepts it. The text view keeps keyboard focus. */
+void rh_editor_show_completions(RhEditor *self,
+                                const RhCompletionEntry *entries, guint n_entries,
+                                RhEditorCompletionAcceptFunc on_accept,
+                                gpointer user_data);
+void rh_editor_hide_completions(RhEditor *self);
+gboolean rh_editor_completion_visible(const RhEditor *self);
 
 /* Select [start_char, end_char) (clamped; reversed bounds accepted) and
  * scroll it into view. Returns FALSE for NULL/invalid editor. */

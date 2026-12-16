@@ -182,3 +182,8 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
 - 0.18.1 — engine client exe-relative dev classpath discovery, classpath entry
   validation before spawn, pending callback failure on engine exit, and clean
   restart of the Java engine after an exit.
+- 0.19.0 — Eclipse-style inline Java completion popup (auto `.`/identifier
+  trigger, fuzzy filtering, keyboard/mouse accept, word-prefix edit adjustment,
+  stale response guards), automatic 450 ms mouse-dwell hover popup, in-editor
+  overlay popups that keep focus in the text view, ordered didChange flushing
+  before dependent LSP requests, header-aware incremental builds.
