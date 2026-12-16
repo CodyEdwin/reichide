@@ -2,6 +2,26 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.27.0 — 2026-12-16
+
+- **Run/Debug JUnit test at cursor.** New `rh_java_test_method_at()` in
+  `core/javasource` resolves the enclosing JUnit test method for a cursor
+  offset (using test discovery + method symbol ranges). Run → **Run JUnit Test
+  at Cursor** / **Debug JUnit Test at Cursor**, command palette entries, and
+  editor context-menu items launch Gradle `test --tests Class.method` (or
+  `--debug-jvm` with the existing JDWP auto-attach flow).
+- **Run Tests from the project tree.** Right-click a Java test file, a test
+  package folder under `src/main/java` or `src/test/java`, or the project root
+  and choose **Run Tests** to launch class-, package- or project-wide Gradle
+  tests with clear output feedback.
+- **Selectable Clean Up profiles.** `core/cleanup` now provides named profiles
+  (Eclipse [built-in], Whitespace only, Whitespace + LF, Whitespace + CRLF,
+  Compact blank lines, No automatic cleanup) via `rh_cleanup_apply_profile`.
+  Settings → Java exposes a profile dropdown; Clean Up Document and Clean Up on
+  Save apply the selected profile, then existing trim/final-newline save flags.
+- **Tests.** Added cleanup-profile and JUnit-at-cursor unit tests. `make test`
+  passes 93 C + 23 Java = 116 test cases (0 failed); smoke clean.
+
 ## 0.26.1 — 2026-12-16
 
 - **Diagnostic hover Quick Fix is now a clickable Eclipse-style text link.**

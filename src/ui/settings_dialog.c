@@ -8,6 +8,7 @@
  */
 #include "reichide/ui/settings_dialog.h"
 
+#include "reichide/core/cleanup.h"
 #include "reichide/core/util.h"
 #include "reichide/ui/file_chooser.h"
 #include "reichide/ui/theme.h"
@@ -88,7 +89,7 @@ struct _RhSettingsDialog {
     GtkCheckButton *final_newline_on_save;
     GtkCheckButton *cleanup_on_save;
     GtkCheckButton *format_edited;
-    GtkEntry *cleanup_profile;
+    GtkDropDown *cleanup_profile;
     GtkEntry *formatter_url;
     GtkEntry *formatter_profile;
     GtkEntry *import_order;
@@ -606,8 +607,25 @@ static GtkWidget *build_java_page(RhSettingsDialog *self) {
         rh_settings_get_cleanup_on_save(self->draft)));
     grid_add(GTK_GRID(grid), row++, "Clean Up on save",
              GTK_WIDGET(self->cleanup_on_save));
-    self->cleanup_profile = GTK_ENTRY(make_entry(
-        rh_settings_get_cleanup_profile(self->draft)));
+    GtkStringList *cleanup_model = gtk_string_list_new(NULL);
+    const char *cleanup_current =
+        rh_settings_get_cleanup_profile(self->draft);
+    if (cleanup_current == NULL || cleanup_current[0] == '\0') {
+        cleanup_current = "eclipse";
+    }
+    guint cleanup_selected = 0;
+    guint cleanup_count = rh_cleanup_profile_count();
+    for (guint i = 0; i < cleanup_count; i++) {
+        const char *label = rh_cleanup_profile_label(i);
+        gtk_string_list_append(cleanup_model, label != NULL ? label : "");
+        if (g_strcmp0(rh_cleanup_profile_id(i), cleanup_current) == 0) {
+            cleanup_selected = i;
+        }
+    }
+    self->cleanup_profile = GTK_DROP_DOWN(
+        gtk_drop_down_new(G_LIST_MODEL(cleanup_model), NULL));
+    gtk_drop_down_set_selected(self->cleanup_profile, cleanup_selected);
+    g_object_unref(cleanup_model);
     grid_add(GTK_GRID(grid), row++, "Clean Up profile",
              GTK_WIDGET(self->cleanup_profile));
     self->format_edited = GTK_CHECK_BUTTON(make_check(
@@ -735,8 +753,10 @@ static void apply_from_widgets(RhSettingsDialog *self) {
         gtk_check_button_get_active(self->cleanup_on_save));
     rh_settings_set_format_edited_lines(draft,
         gtk_check_button_get_active(self->format_edited));
+    guint cleanup_selected = gtk_drop_down_get_selected(self->cleanup_profile);
+    const char *cleanup_id = rh_cleanup_profile_id(cleanup_selected);
     rh_settings_set_cleanup_profile(draft,
-        gtk_editable_get_text(GTK_EDITABLE(self->cleanup_profile)));
+        cleanup_id != NULL ? cleanup_id : "eclipse");
     rh_settings_set_formatter_url(draft,
         gtk_editable_get_text(GTK_EDITABLE(self->formatter_url)));
     rh_settings_set_formatter_profile(draft,

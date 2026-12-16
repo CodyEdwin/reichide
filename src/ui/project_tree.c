@@ -82,6 +82,12 @@ static void on_delete_clicked(GtkButton *button, gpointer user_data) {
     invoke_context_action(self, self->callbacks.on_delete, FALSE);
 }
 
+static void on_run_tests_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    RhProjectTree *self = user_data;
+    invoke_context_action(self, self->callbacks.on_run_tests, FALSE);
+}
+
 static void on_refresh_clicked(GtkButton *button, gpointer user_data) {
     (void)button;
     RhProjectTree *self = user_data;
@@ -273,6 +279,8 @@ RhProjectTree *rh_project_tree_new(const RhProjectTreeCallbacks *callbacks,
     gtk_box_append(GTK_BOX(menu), self->delete_button);
     gtk_box_append(GTK_BOX(menu), make_context_button(
         "Refresh", G_CALLBACK(on_refresh_clicked), self));
+    gtk_box_append(GTK_BOX(menu), make_context_button(
+        "Run Tests", G_CALLBACK(on_run_tests_clicked), self));
     gtk_popover_set_child(GTK_POPOVER(self->popover), menu);
     gtk_widget_set_parent(self->popover, self->overlay);
 

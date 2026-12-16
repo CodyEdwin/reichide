@@ -466,3 +466,11 @@ Append-only narrative of decisions, incidents and verified results.
   margins before gtk_widget_measure (margins are included in GTK4 measurement).
   `make test` 91 C + 23 Java = 114 tests, 0 failed; smoke clean; live-verified
   hover → move to link → click opens Code Actions dialog.
+
+- **2026-12-16 — 0.27.0 Run/Debug JUnit at cursor, project-tree Run Tests, Clean Up profiles.**
+  Added `rh_java_test_method_at` (javasource) with tests; Run menu/context
+  menu/command palette Run/Debug JUnit Test at Cursor; project tree Run Tests
+  for Java file/package folder/project root using Gradle `test --tests` filters;
+  core/cleanup named profiles + `rh_cleanup_apply_profile` wired to Settings
+  dropdown, Clean Up action, and Clean Up on Save. `make test` passes 93 C + 23
+  Java = 116 test cases (0 failed); smoke clean.

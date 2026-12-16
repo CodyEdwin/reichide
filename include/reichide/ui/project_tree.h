@@ -34,6 +34,7 @@ typedef struct {
     RhProjectTreeActionFunc on_rename;
     RhProjectTreeActionFunc on_delete;
     RhProjectTreeActionFunc on_refresh;
+    RhProjectTreeActionFunc on_run_tests;
 } RhProjectTreeCallbacks;
 
 RhProjectTree *rh_project_tree_new(const RhProjectTreeCallbacks *callbacks,

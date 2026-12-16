@@ -85,6 +85,33 @@ static void test_package_and_config(void) {
     rh_java_outline_free(symbols);
 }
 
+static void test_test_method_at_cursor(void) {
+    const char *src =
+        "import org.junit.jupiter.api.Test;\n"
+        "class CalcTest {\n"
+        "  @Test\n"
+        "  void adds() {\n"
+        "    int x = 1 + 1;\n"
+        "  }\n"
+        "  void helper() {}\n"
+        "}\n";
+    const char *inside = strstr(src, "int x");
+    int inside_char = (int)g_utf8_pointer_to_offset(src, inside);
+    char *method = rh_java_test_method_at(src, "CalcTest", inside_char);
+    RH_CHECK_STR_EQ(method, "adds");
+    g_free(method);
+
+    const char *helper = strstr(src, "helper()");
+    int helper_line_pos = (int)g_utf8_pointer_to_offset(src, helper);
+    method = rh_java_test_method_at(src, "CalcTest", helper_line_pos);
+    RH_CHECK(method == NULL);
+
+    method = rh_java_test_method_at("class A { void f() {} }\n", "A", 12);
+    RH_CHECK(method == NULL);
+    method = rh_java_test_method_at(NULL, "A", 0);
+    RH_CHECK(method == NULL);
+}
+
 static void test_update_package(void) {
     char *updated = rh_java_update_package(SAMPLE, "org.other");
     RH_CHECK(g_str_has_prefix(updated, "package org.other;\n\n// TODO"));
@@ -275,4 +302,5 @@ RH_TEST_MAIN("javasource", {
     RH_RUN(test_junit_discovery);
     RH_RUN(test_symbol_query);
     RH_RUN(test_variable_suggestions);
+    RH_RUN(test_test_method_at_cursor);
 })

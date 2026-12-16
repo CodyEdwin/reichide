@@ -735,6 +735,66 @@ char *rh_java_find_main_class(const char *text) {
     return result;
 }
 
+char *rh_java_test_method_at(const char *text, const char *class_name,
+                             int cursor_char) {
+    if (text == NULL) {
+        return NULL;
+    }
+    GPtrArray *tests = rh_java_find_tests(text, class_name);
+    if (tests == NULL || tests->len == 0) {
+        if (tests != NULL) {
+            rh_java_tests_free(tests);
+        }
+        return NULL;
+    }
+    int total = (int)g_utf8_strlen(text, -1);
+    if (cursor_char < 0) {
+        cursor_char = 0;
+    }
+    if (cursor_char > total) {
+        cursor_char = total;
+    }
+    const char *cursor_ptr = g_utf8_offset_to_pointer(text, cursor_char);
+    int cursor_byte = (int)(cursor_ptr - text);
+    int cursor_line = line_for_byte(text, cursor_byte);
+    GPtrArray *symbols = rh_java_outline(text);
+    RhJavaSymbol *method = NULL;
+    for (guint i = 0; symbols != NULL && i < symbols->len; i++) {
+        RhJavaSymbol *sym = g_ptr_array_index(symbols, i);
+        if (sym->kind != RH_JAVA_KIND_METHOD &&
+            sym->kind != RH_JAVA_KIND_CONSTRUCTOR) {
+            continue;
+        }
+        if (cursor_char < sym->start_char || cursor_char > sym->end_char) {
+            continue;
+        }
+        if (method == NULL ||
+            (sym->end_char - sym->start_char) <
+                (method->end_char - method->start_char)) {
+            method = sym;
+        }
+    }
+    char *result = NULL;
+    for (guint i = 0; i < tests->len; i++) {
+        RhJavaTest *t = g_ptr_array_index(tests, i);
+        gboolean match = FALSE;
+        if (method != NULL && g_strcmp0(method->name, t->method_name) == 0) {
+            match = TRUE;
+        } else if (t->line == cursor_line) {
+            match = TRUE;
+        }
+        if (match) {
+            result = g_strdup(t->method_name);
+            break;
+        }
+    }
+    if (symbols != NULL) {
+        rh_java_outline_free(symbols);
+    }
+    rh_java_tests_free(tests);
+    return result;
+}
+
 void rh_java_test_free(gpointer data) {
     RhJavaTest *t = data;
     if (t == NULL) {

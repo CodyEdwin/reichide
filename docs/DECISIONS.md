@@ -609,3 +609,18 @@ from the hovered word to the action link and click it reliably. Popup margins
 are reset to zero before `gtk_widget_measure()` because GTK4 measures include
 CSS margins; the saved placement margins are then set from the newly computed
 anchor coordinates, preventing repeated-show placement drift.
+
+## ADR-037: JUnit at-cursor routing and client-side cleanup profiles (2026-12-16)
+
+**Decision:** Cursor-to-test resolution lives in pure `rh_java_test_method_at()`
+(javasource), using existing JUnit discovery plus method symbol ranges and a
+line fallback, so it is unit-tested without GTK. App actions/menus/context menu
+route the result into the existing Gradle test runner (`test --tests
+Class.method` / `--debug-jvm`); the project tree callback builds Gradle class-
+or package-filter tasks for Java files, package folders, and project root.
+
+Clean Up profiles are pure transforms in `core/cleanup` (id/label/detail
+catalog + `rh_cleanup_apply_profile`); the settings dialog uses a GtkDropDown
+of profile labels and persists stable ids. Save-time and explicit Clean Up use
+the profile before applying legacy trim/final-newline flags, keeping old
+settings behavior compatible.

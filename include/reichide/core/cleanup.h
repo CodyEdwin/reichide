@@ -28,4 +28,17 @@ const char *rh_cleanup_detect_eol(const char *text);
  * of @text, used for "Format Selection" / edited-lines formatting. */
 char *rh_cleanup_line_range(const char *text, int first_line, int last_line);
 
+/* ---- Clean Up profiles ---------------------------------------------- */
+
+/* Stable profile ids/labels for selectable save/clean-up profiles. The first
+ * profile is Eclipse-style (trim trailing whitespace + final newline). */
+guint rh_cleanup_profile_count(void);
+const char *rh_cleanup_profile_id(guint index);
+const char *rh_cleanup_profile_label(guint index);
+const char *rh_cleanup_profile_detail(guint index);
+
+/* Apply the named profile to @text, returning a newly allocated string.
+ * NULL/empty or unknown profile ids fall back to "eclipse". */
+char *rh_cleanup_apply_profile(const char *text, const char *profile);
+
 #endif /* REICHIDE_CORE_CLEANUP_H */

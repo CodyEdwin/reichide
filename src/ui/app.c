@@ -457,6 +457,10 @@ static void action_debug_java(GSimpleAction *action, GVariant *parameter,
                               gpointer user_data);
 static void action_run_java(GSimpleAction *action, GVariant *parameter,
                             gpointer user_data);
+static void action_run_test_at_cursor(GSimpleAction *action,
+                                      GVariant *parameter, gpointer user_data);
+static void action_debug_test_at_cursor(GSimpleAction *action,
+                                        GVariant *parameter, gpointer user_data);
 static void action_debug_attach(GSimpleAction *action, GVariant *parameter,
                                 gpointer user_data);
 static void action_new_java_type(GSimpleAction *action, GVariant *parameter,
@@ -1307,6 +1311,8 @@ static void on_editor_context_menu(GtkGestureClick *gesture, int n_press,
         {"Toggle Fold", "app.java-fold-toggle"},
         {"Highlight Occurrences", "app.java-highlight"},
         {"Compare with Local History…", "app.compare-history"},
+        {"Run JUnit Test at Cursor", "app.run-test-at-cursor"},
+        {"Debug JUnit Test at Cursor", "app.debug-test-at-cursor"},
     };
     GMenu *section1 = g_menu_new();
     for (size_t i = 0; i < 8; i++) {
@@ -1631,18 +1637,20 @@ static void save_editor_as(RhApp *self, RhEditor *editor) {
 }
 
 static gboolean apply_save_cleanup(RhApp *self, RhEditor *editor) {
-    gboolean trim = rh_settings_get_trim_whitespace_on_save(self->settings) ||
-                    rh_settings_get_cleanup_on_save(self->settings);
-    gboolean newline = rh_settings_get_final_newline_on_save(self->settings) ||
-                       rh_settings_get_cleanup_on_save(self->settings);
-    if (!trim && !newline) {
+    gboolean cleanup = rh_settings_get_cleanup_on_save(self->settings);
+    gboolean trim = rh_settings_get_trim_whitespace_on_save(self->settings);
+    gboolean newline = rh_settings_get_final_newline_on_save(self->settings);
+    if (!trim && !newline && !cleanup) {
         return FALSE;
     }
     char *text = rh_editor_get_text(editor, NULL);
     if (text == NULL) {
         return FALSE;
     }
-    char *next = g_strdup(text);
+    char *next = cleanup
+        ? rh_cleanup_apply_profile(text,
+                                   rh_settings_get_cleanup_profile(self->settings))
+        : g_strdup(text);
     if (trim) {
         char *trimmed = rh_cleanup_trim_trailing_whitespace(next);
         g_free(next);
@@ -4739,14 +4747,23 @@ static void action_cleanup_document(GSimpleAction *action, GVariant *parameter,
     if (editor == NULL) {
         return;
     }
+    const char *profile = rh_settings_get_cleanup_profile(self->settings);
+    const char *profile_label = "Eclipse [built-in]";
+    guint count = rh_cleanup_profile_count();
+    for (guint i = 0; i < count; i++) {
+        if (g_strcmp0(rh_cleanup_profile_id(i), profile) == 0) {
+            profile_label = rh_cleanup_profile_label(i);
+            break;
+        }
+    }
     char *text = rh_editor_get_text(editor, NULL);
-    char *trimmed = rh_cleanup_trim_trailing_whitespace(text);
-    char *next = rh_cleanup_ensure_final_newline(trimmed);
+    char *next = rh_cleanup_apply_profile(text, profile);
     replace_editor_text_keep_cursor(editor, next);
     g_free(text);
-    g_free(trimmed);
     g_free(next);
-    append_output(self, "==> Clean Up applied (whitespace and final newline)");
+    char *msg = g_strdup_printf("==> Clean Up applied (%s)", profile_label);
+    append_output(self, msg);
+    g_free(msg);
     if (editor_is_java_source(editor) && rh_lsp_bridge_is_ready(self->lsp)) {
         rh_lsp_bridge_organize_imports(self->lsp, editor);
     }
@@ -6314,6 +6331,177 @@ static void on_test_run(const char *path, const char *class_name,
     g_free(filter);
 }
 
+static void start_test_filter_task(RhApp *self, const char *filter,
+                                   gboolean debug) {
+    const char *root = project_root(self);
+    if (root == NULL || !rh_project_is_gradle(root)) {
+        append_output(self, "==> JUnit tests require a Gradle project in "
+                            "this version");
+        return;
+    }
+    if (debug) {
+        append_output(self, "==> Starting JUnit test with --debug-jvm "
+                            "(JDWP port 5005)");
+        self->debug_install_bps = TRUE;
+        self->debug_run_mode = FALSE;
+    }
+    char *task = filter != NULL && filter[0] != '\0'
+        ? g_strdup_printf("test --tests %s", filter) : g_strdup("test");
+    if (!debug) {
+        char *msg = filter != NULL && filter[0] != '\0'
+            ? g_strdup_printf("==> Running JUnit test: %s", filter)
+            : g_strdup("==> Running all project tests");
+        append_output(self, msg);
+        g_free(msg);
+    }
+    self->test_run_active = TRUE;
+    g_free(self->test_status_text);
+    self->test_status_text =
+        g_strdup(debug ? "Tests: debugging" : "Tests: running");
+    update_status(self);
+    start_gradle_task(self, task, debug ? "--debug-jvm" : "");
+    if (debug) {
+        g_timeout_add(700, schedule_test_attach, self);
+    }
+    g_free(task);
+}
+
+static void run_test_at_cursor_action(RhApp *self, gboolean debug) {
+    RhEditor *editor = active_editor(self);
+    if (editor == NULL) {
+        append_output(self, "==> Open a Java editor to run a test");
+        return;
+    }
+    const char *path = rh_editor_get_path(editor);
+    if (path == NULL || path[0] == '\0') {
+        append_output(self, "==> Save the file before running JUnit tests");
+        return;
+    }
+    char *content = rh_editor_get_text(editor, NULL);
+    if (content == NULL) {
+        return;
+    }
+    char *pkg = rh_java_package_name(content);
+    const char *base = rh_path_basename((char *)path);
+    char *stem = g_strdup(base != NULL ? base : "Test");
+    char *dot = strrchr(stem, '.');
+    if (dot != NULL) {
+        *dot = '\0';
+    }
+    char *fqcn = pkg[0] != '\0' ? g_strdup_printf("%s.%s", pkg, stem)
+                                : g_strdup(stem);
+    int cursor = rh_editor_get_cursor_offset(editor);
+    char *method = rh_java_test_method_at(content, fqcn, cursor);
+    if (method == NULL) {
+        append_output(self, "==> No JUnit test method at cursor "
+                            "(place the cursor inside a @Test method)");
+    } else {
+        on_test_run(path, fqcn, method, debug, self);
+    }
+    g_free(method);
+    g_free(fqcn);
+    g_free(stem);
+    g_free(pkg);
+    g_free(content);
+}
+
+static void action_run_test_at_cursor(GSimpleAction *action,
+                                      GVariant *parameter, gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    run_test_at_cursor_action(user_data, FALSE);
+}
+
+static void action_debug_test_at_cursor(GSimpleAction *action,
+                                        GVariant *parameter,
+                                        gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    run_test_at_cursor_action(user_data, TRUE);
+}
+
+static void on_tree_run_tests(const char *path, gboolean is_dir,
+                              gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || path == NULL || path[0] == '\0') {
+        return;
+    }
+    const char *root = project_root(self);
+    if (root == NULL) {
+        append_output(self, "==> Open a project or folder first");
+        return;
+    }
+    char *canonical = g_canonicalize_filename(path, NULL);
+    char *root_canonical = g_canonicalize_filename(root, NULL);
+    if (is_dir) {
+        if (g_strcmp0(canonical, root_canonical) == 0) {
+            start_test_filter_task(self, NULL, FALSE);
+        } else {
+            static const char *const markers[] = {
+                "/src/test/java/", "/src/main/java/",
+            };
+            const char *pkg_start = NULL;
+            for (size_t i = 0; i < G_N_ELEMENTS(markers); i++) {
+                const char *m = strstr(canonical, markers[i]);
+                if (m != NULL) {
+                    pkg_start = m + strlen(markers[i]);
+                    break;
+                }
+            }
+            if (pkg_start == NULL) {
+                append_output(self,
+                    "==> Run Tests works on the project root, Java test files, "
+                    "or package folders under src/main/java or src/test/java");
+            } else if (*pkg_start == '\0') {
+                start_test_filter_task(self, NULL, FALSE);
+            } else {
+                char *pkg = g_strdup(pkg_start);
+                for (char *p = pkg; *p != '\0'; p++) {
+                    if (*p == '/') {
+                        *p = '.';
+                    }
+                }
+                char *filter = g_strdup_printf("%s.*", pkg);
+                start_test_filter_task(self, filter, FALSE);
+                g_free(filter);
+                g_free(pkg);
+            }
+        }
+    } else if (g_str_has_suffix(canonical, ".java")) {
+        char *content = NULL;
+        gsize len = 0;
+        if (!g_file_get_contents(canonical, &content, &len, NULL)) {
+            append_output(self, "==> Cannot read Java file for tests");
+        } else {
+            char *pkg = rh_java_package_name(content);
+            const char *base = rh_path_basename(canonical);
+            char *stem = g_strdup(base != NULL ? base : "Test");
+            char *dot = strrchr(stem, '.');
+            if (dot != NULL) {
+                *dot = '\0';
+            }
+            char *fqcn = pkg[0] != '\0' ? g_strdup_printf("%s.%s", pkg, stem)
+                                        : g_strdup(stem);
+            GPtrArray *tests = rh_java_find_tests(content, fqcn);
+            if (tests->len == 0) {
+                append_output(self, "==> No JUnit tests found in this file");
+            } else {
+                start_test_filter_task(self, fqcn, FALSE);
+            }
+            rh_java_tests_free(tests);
+            g_free(fqcn);
+            g_free(stem);
+            g_free(pkg);
+            g_free(content);
+        }
+    } else {
+        append_output(self, "==> Run Tests supports Java files, test "
+                            "packages, or the project root");
+    }
+    g_free(canonical);
+    g_free(root_canonical);
+}
+
 static void refresh_editor_panels(RhApp *self) {
     if (self == NULL) {
         return;
@@ -6572,6 +6760,8 @@ static const CommandDef COMMAND_DEFS[] = {
     {"debug-toggle-breakpoint", "Toggle Breakpoint", "Run"},
     {"run-java", "Run Java File", "Run"},
     {"debug-java", "Debug Java File", "Run"},
+    {"run-test-at-cursor", "Run JUnit Test at Cursor", "Run"},
+    {"debug-test-at-cursor", "Debug JUnit Test at Cursor", "Run"},
     {"debug-attach", "Attach Debugger to JVM…", "Run"},
     {"new-java-type", "New Java Type…", "File"},
     {"new-java-package", "New Java Package…", "File"},
@@ -9814,6 +10004,10 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.run-java</attribute></item>"
     "        <item><attribute name='label'>Debug Java File</attribute>"
     "          <attribute name='action'>app.debug-java</attribute></item>"
+    "        <item><attribute name='label'>Run JUnit Test at Cursor</attribute>"
+    "          <attribute name='action'>app.run-test-at-cursor</attribute></item>"
+    "        <item><attribute name='label'>Debug JUnit Test at Cursor</attribute>"
+    "          <attribute name='action'>app.debug-test-at-cursor</attribute></item>"
     "        <item><attribute name='label'>Attach Debugger to JVM…</attribute>"
     "          <attribute name='action'>app.debug-attach</attribute></item>"
     "        <item><attribute name='label'>Toggle Breakpoint</attribute>"
@@ -10573,6 +10767,7 @@ static GtkWidget *build_main_content(RhApp *self) {
         .on_rename = on_tree_rename,
         .on_delete = on_tree_delete,
         .on_refresh = on_tree_refresh,
+        .on_run_tests = on_tree_run_tests,
     };
     self->project_tree = rh_project_tree_new(&tree_callbacks, self);
     GtkWidget *sidebar_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -10793,6 +10988,8 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "debug-toggle-breakpoint", .activate = action_debug_toggle_breakpoint},
         {.name = "run-java", .activate = action_run_java},
         {.name = "debug-java", .activate = action_debug_java},
+        {.name = "run-test-at-cursor", .activate = action_run_test_at_cursor},
+        {.name = "debug-test-at-cursor", .activate = action_debug_test_at_cursor},
         {.name = "debug-attach", .activate = action_debug_attach},
         {.name = "new-java-type", .activate = action_new_java_type},
         {.name = "new-java-package", .activate = action_new_java_package},

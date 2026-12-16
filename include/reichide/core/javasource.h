@@ -71,6 +71,11 @@ void rh_java_tests_free(GPtrArray *tests);
  * @class_name is recorded on each test (pass NULL to omit). */
 GPtrArray *rh_java_find_tests(const char *text, const char *class_name);
 
+/* If @cursor_char (codepoint offset) is inside a JUnit test method in @text,
+ * return that test method's name. Caller frees; NULL when not in a test. */
+char *rh_java_test_method_at(const char *text, const char *class_name,
+                             int cursor_char);
+
 /* Rewrite/insert/remove the package declaration for a moved file. Returns a
  * newly allocated text; @new_package may be NULL/empty to remove it. */
 char *rh_java_update_package(const char *text, const char *new_package);

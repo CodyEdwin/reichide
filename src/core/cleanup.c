@@ -122,3 +122,111 @@ char *rh_cleanup_line_range(const char *text, int first_line, int last_line) {
     }
     return g_strndup(start, (gsize)(end - start));
 }
+
+
+typedef struct {
+    const char *id;
+    const char *label;
+    const char *detail;
+} CleanupProfile;
+
+static const CleanupProfile CLEANUP_PROFILES[] = {
+    {"eclipse", "Eclipse [built-in]",
+     "Trim trailing whitespace and ensure final newline"},
+    {"whitespace", "Whitespace only",
+     "Trim trailing whitespace on each line"},
+    {"whitespace_lf", "Whitespace + LF",
+     "Trim whitespace, convert endings to LF, ensure final newline"},
+    {"whitespace_crlf", "Whitespace + CRLF",
+     "Trim whitespace, convert endings to CRLF, ensure final newline"},
+    {"compact_blank", "Compact blank lines",
+     "Trim whitespace, collapse repeated blank lines, final newline"},
+    {"none", "No automatic cleanup", "Leave text unchanged"},
+};
+
+guint rh_cleanup_profile_count(void) {
+    return G_N_ELEMENTS(CLEANUP_PROFILES);
+}
+
+const char *rh_cleanup_profile_id(guint index) {
+    return index < G_N_ELEMENTS(CLEANUP_PROFILES)
+               ? CLEANUP_PROFILES[index].id : NULL;
+}
+
+const char *rh_cleanup_profile_label(guint index) {
+    return index < G_N_ELEMENTS(CLEANUP_PROFILES)
+               ? CLEANUP_PROFILES[index].label : NULL;
+}
+
+const char *rh_cleanup_profile_detail(guint index) {
+    return index < G_N_ELEMENTS(CLEANUP_PROFILES)
+               ? CLEANUP_PROFILES[index].detail : NULL;
+}
+
+static char *cleanup_compact_blank_lines(const char *text) {
+    if (text == NULL) {
+        return g_strdup("");
+    }
+    GString *out = g_string_new(NULL);
+    int consecutive_newlines = 0;
+    for (const char *p = text; *p != '\0'; p++) {
+        if (*p == '\n') {
+            consecutive_newlines++;
+            if (consecutive_newlines <= 2) {
+                g_string_append_c(out, '\n');
+            }
+        } else {
+            consecutive_newlines = 0;
+            g_string_append_c(out, *p);
+        }
+    }
+    return g_string_free(out, FALSE);
+}
+
+char *rh_cleanup_apply_profile(const char *text, const char *profile) {
+    const char *src = text != NULL ? text : "";
+    if (profile == NULL || profile[0] == '\0') {
+        profile = "eclipse";
+    }
+    if (g_ascii_strcasecmp(profile, "none") == 0) {
+        return g_strdup(src);
+    }
+    char *trimmed = rh_cleanup_trim_trailing_whitespace(src);
+    if (g_ascii_strcasecmp(profile, "whitespace") == 0) {
+        return trimmed;
+    }
+    if (g_ascii_strcasecmp(profile, "whitespace_lf") == 0) {
+        char *converted = rh_cleanup_convert_eol(trimmed, "\n");
+        g_free(trimmed);
+        char *result = rh_cleanup_ensure_final_newline(converted);
+        g_free(converted);
+        return result;
+    }
+    if (g_ascii_strcasecmp(profile, "whitespace_crlf") == 0) {
+        char *converted = rh_cleanup_convert_eol(trimmed, "\r\n");
+        g_free(trimmed);
+        gsize clen = strlen(converted);
+        char *result;
+        if (clen == 0) {
+            result = g_strdup("");
+        } else if (clen >= 2 && converted[clen - 2] == '\r' &&
+                   converted[clen - 1] == '\n') {
+            result = g_strdup(converted);
+        } else {
+            result = g_strconcat(converted, "\r\n", NULL);
+        }
+        g_free(converted);
+        return result;
+    }
+    if (g_ascii_strcasecmp(profile, "compact_blank") == 0) {
+        char *compact = cleanup_compact_blank_lines(trimmed);
+        g_free(trimmed);
+        char *result = rh_cleanup_ensure_final_newline(compact);
+        g_free(compact);
+        return result;
+    }
+    /* "eclipse" and unknown ids: trim + final newline. */
+    char *result = rh_cleanup_ensure_final_newline(trimmed);
+    g_free(trimmed);
+    return result;
+}
