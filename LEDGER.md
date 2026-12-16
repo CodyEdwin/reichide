@@ -474,3 +474,12 @@ Append-only narrative of decisions, incidents and verified results.
   core/cleanup named profiles + `rh_cleanup_apply_profile` wired to Settings
   dropdown, Clean Up action, and Clean Up on Save. `make test` passes 93 C + 23
   Java = 116 test cases (0 failed); smoke clean.
+
+- **2026-12-16 — 0.28.0 LSP progress/actionable notifications + multi-location chooser.**
+  Added progress/actionable callbacks to RhLspBridge parsing `$/progress`
+  values and `language/actionableNotification`; app tracks concurrent progress
+  tokens in `lsp_progress` and renders a hidden-when-idle status-bar label with
+  title/message/percentage and tooltip, clearing on ready/stop; actionable
+  messages toast. Replaced first-location-only navigation with a filterable
+  Locations chooser dialog for multi-result references/hierarchy requests.
+  `make test` 93 C + 23 Java = 116 tests, 0 failed; smoke clean.

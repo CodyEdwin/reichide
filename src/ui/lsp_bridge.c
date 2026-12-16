@@ -2029,6 +2029,53 @@ void rh_lsp_bridge_handle_event(RhLspBridge *self, const char *event,
             log_emit(self, line->str);
             g_string_free(line, TRUE);
         }
+    } else if (g_strcmp0(event, "lsp.progress") == 0 && data != NULL &&
+               JSON_NODE_HOLDS_OBJECT(data) &&
+               self->callbacks.progress != NULL) {
+        JsonObject *obj = json_node_get_object(data);
+        const char *token = json_object_get_string_member_with_default(
+            obj, "token", "");
+        const char *kind = "report";
+        const char *title = "";
+        const char *message = "";
+        int percentage = -1;
+        if (json_object_has_member(obj, "value")) {
+            JsonNode *value = json_object_get_member(obj, "value");
+            if (value != NULL && JSON_NODE_HOLDS_OBJECT(value)) {
+                JsonObject *vo = json_node_get_object(value);
+                kind = json_object_get_string_member_with_default(vo, "kind",
+                                                                  "report");
+                title = json_object_get_string_member_with_default(vo, "title",
+                                                                   "");
+                message = json_object_get_string_member_with_default(vo,
+                                                                     "message", "");
+                if (json_object_has_member(vo, "percentage")) {
+                    JsonNode *pnode = json_object_get_member(vo, "percentage");
+                    if (pnode != NULL && JSON_NODE_HOLDS_VALUE(pnode)) {
+                        GType type = json_node_get_value_type(pnode);
+                        if (type == G_TYPE_INT64) {
+                            percentage = (int)json_node_get_int(pnode);
+                        } else if (type == G_TYPE_DOUBLE) {
+                            percentage = (int)(json_node_get_double(pnode) + 0.5);
+                        }
+                    }
+                }
+            } else if (value != NULL && JSON_NODE_HOLDS_VALUE(value) &&
+                       json_node_get_value_type(value) == G_TYPE_STRING) {
+                message = json_node_get_string(value);
+            }
+        }
+        self->callbacks.progress(token, kind, title, message, percentage,
+                                 self->user_data);
+    } else if (g_strcmp0(event, "lsp.actionable") == 0 && data != NULL &&
+               JSON_NODE_HOLDS_OBJECT(data) &&
+               self->callbacks.actionable != NULL) {
+        JsonObject *obj = json_node_get_object(data);
+        const char *type = json_object_get_string_member_with_default(obj,
+                                                                      "type", "");
+        const char *message = json_object_get_string_member_with_default(
+            obj, "message", "");
+        self->callbacks.actionable(type, message, self->user_data);
     } else if (g_strcmp0(event, "lsp.exited") == 0) {
         if (self->started) {
             self->ready = FALSE;

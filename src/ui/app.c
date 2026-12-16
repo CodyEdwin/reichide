@@ -123,6 +123,22 @@ static void gradle_task_free(gpointer data) {
     g_free(task);
 }
 
+typedef struct {
+    char *title;
+    char *message;
+    int percentage;
+} LspProgressInfo;
+
+static void lsp_progress_info_free(gpointer data) {
+    LspProgressInfo *info = data;
+    if (info == NULL) {
+        return;
+    }
+    g_free(info->title);
+    g_free(info->message);
+    g_free(info);
+}
+
 struct _RhApp {
     GtkApplication *gtk_app;
     GtkWindow *window;
@@ -161,6 +177,7 @@ struct _RhApp {
     GtkWidget *status_cursor;
     GtkWidget *status_encoding;
     GtkWidget *status_build;
+    GtkWidget *status_progress;
     GtkWidget *status_lsp;
     GtkWidget *status_engine;
     GtkWidget *status_java;
@@ -255,6 +272,8 @@ struct _RhApp {
     RhEngine *engine;
     RhLspBridge *lsp;
     GHashTable *diagnostics_by_path; /* canonical path -> JsonNode array copy */
+    GHashTable *lsp_progress; /* token -> LspProgressInfo* */
+    char *lsp_progress_token;
     gboolean engine_started;
     gboolean syncing;
     GString *build_log_display; /* reserved for future paging */
@@ -425,6 +444,15 @@ static void action_java_refactor_actions(GSimpleAction *action,
                                          gpointer user_data);
 static void action_java_quick_assist(GSimpleAction *action,
                                      GVariant *parameter, gpointer user_data);
+static GtkWidget *chooser_dialog_shell(RhApp *self, const char *title,
+                                       const char *placeholder, int width,
+                                       int height, GtkWidget **out_search,
+                                       GtkWidget **out_list);
+static GtkWidget *chooser_row(GtkListBox *list, const char *title,
+                              const char *detail, int indent,
+                              const char *search_text, int index);
+static void filter_chooser_rows(GtkWidget *list, const char *query);
+
 static void action_java_surround(GSimpleAction *action,
                                  GVariant *parameter, gpointer user_data);
 static void action_java_fold_toggle(GSimpleAction *action,
@@ -3736,6 +3764,121 @@ static void on_jdtls_alert_response(GObject *source, GAsyncResult *result,
     }
 }
 
+static void refresh_lsp_progress(RhApp *self) {
+    if (self == NULL || self->status_progress == NULL) {
+        return;
+    }
+    if (self->lsp_progress == NULL || self->lsp_progress_token == NULL ||
+        g_hash_table_size(self->lsp_progress) == 0) {
+        gtk_label_set_text(GTK_LABEL(self->status_progress), "");
+        gtk_widget_set_tooltip_text(self->status_progress, NULL);
+        gtk_widget_set_visible(self->status_progress, FALSE);
+        return;
+    }
+    LspProgressInfo *info = g_hash_table_lookup(self->lsp_progress,
+                                                self->lsp_progress_token);
+    if (info == NULL) {
+        g_clear_pointer(&self->lsp_progress_token, g_free);
+        GHashTableIter iter;
+        gpointer key = NULL;
+        g_hash_table_iter_init(&iter, self->lsp_progress);
+        if (g_hash_table_iter_next(&iter, &key, NULL)) {
+            self->lsp_progress_token = g_strdup(key);
+            info = g_hash_table_lookup(self->lsp_progress, key);
+        }
+    }
+    if (info == NULL) {
+        gtk_widget_set_visible(self->status_progress, FALSE);
+        return;
+    }
+    const char *label = info->message != NULL && info->message[0] != '\0'
+        ? info->message : (info->title != NULL ? info->title : "");
+    GString *text = g_string_new("Java: ");
+    gsize bytes = 0;
+    while (label[bytes] != '\0' && bytes < 44) {
+        bytes++;
+    }
+    while (bytes > 0 && ((unsigned char)label[bytes] & 0xC0) == 0x80) {
+        bytes--;
+    }
+    g_string_append_len(text, label, (gssize)bytes);
+    if (label[bytes] != '\0') {
+        g_string_append(text, "…");
+    }
+    if (info->percentage >= 0) {
+        g_string_append_printf(text, " %d%%", info->percentage);
+    }
+    gtk_label_set_text(GTK_LABEL(self->status_progress), text->str);
+    char *tooltip = info->title != NULL && info->title[0] != '\0'
+        ? g_strdup_printf("%s%s%s", info->title,
+                           info->message != NULL && info->message[0] != '\0'
+                               ? " — " : "",
+                           info->message != NULL ? info->message : "")
+        : g_strdup(label);
+    gtk_widget_set_tooltip_text(self->status_progress, tooltip);
+    g_free(tooltip);
+    gtk_widget_set_visible(self->status_progress, TRUE);
+    g_string_free(text, TRUE);
+}
+
+static void clear_lsp_progress(RhApp *self) {
+    if (self == NULL) {
+        return;
+    }
+    if (self->lsp_progress != NULL) {
+        g_hash_table_remove_all(self->lsp_progress);
+    }
+    g_clear_pointer(&self->lsp_progress_token, g_free);
+    refresh_lsp_progress(self);
+}
+
+static void on_lsp_progress(const char *token, const char *kind,
+                            const char *title, const char *message,
+                            int percentage, gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || self->lsp_progress == NULL) {
+        return;
+    }
+    const char *key = token != NULL && token[0] != '\0' ? token : "progress";
+    if (g_strcmp0(kind, "end") == 0) {
+        g_hash_table_remove(self->lsp_progress, key);
+        if (g_strcmp0(self->lsp_progress_token, key) == 0) {
+            g_clear_pointer(&self->lsp_progress_token, g_free);
+        }
+        refresh_lsp_progress(self);
+        return;
+    }
+    LspProgressInfo *info = g_hash_table_lookup(self->lsp_progress, key);
+    if (info == NULL) {
+        info = g_new0(LspProgressInfo, 1);
+        info->percentage = -1;
+        g_hash_table_insert(self->lsp_progress, g_strdup(key), info);
+    }
+    if (title != NULL && title[0] != '\0') {
+        g_free(info->title);
+        info->title = g_strdup(title);
+    }
+    if (message != NULL && message[0] != '\0') {
+        g_free(info->message);
+        info->message = g_strdup(message);
+    }
+    if (percentage >= 0) {
+        info->percentage = percentage;
+    }
+    g_free(self->lsp_progress_token);
+    self->lsp_progress_token = g_strdup(key);
+    refresh_lsp_progress(self);
+}
+
+static void on_lsp_actionable(const char *type, const char *message,
+                              gpointer user_data) {
+    (void)type;
+    RhApp *self = user_data;
+    if (self != NULL && message != NULL && message[0] != '\0') {
+        show_toast(self, message);
+    }
+}
+
 static void on_lsp_status(const char *message, gboolean ready,
                           gpointer user_data) {
     RhApp *self = user_data;
@@ -3744,6 +3887,7 @@ static void on_lsp_status(const char *message, gboolean ready,
     }
     if (ready) {
         self->jdtls_error_shown = FALSE;
+        clear_lsp_progress(self);
         gtk_label_set_text(GTK_LABEL(self->status_lsp), "Java: ready");
         show_toast(self, "Java language server ready");
         return;
@@ -3754,6 +3898,7 @@ static void on_lsp_status(const char *message, gboolean ready,
     if (g_str_has_prefix(message, "Java language server starting")) {
         gtk_label_set_text(GTK_LABEL(self->status_lsp), "Java: starting…");
     } else if (g_str_has_prefix(message, "Java language server stopped")) {
+        clear_lsp_progress(self);
         gtk_label_set_text(GTK_LABEL(self->status_lsp), "Java: stopped");
     } else {
         GString *text = g_string_new("Java: ");
@@ -3854,13 +3999,20 @@ static gboolean open_location_idle(gpointer user_data) {
     return G_SOURCE_REMOVE;
 }
 
-static gboolean parse_locations(RhApp *self, JsonNode *node,
-                                LspOpenLocation *first_out) {
-    int count = 0;
-    if (node == NULL || JSON_NODE_HOLDS_NULL(node)) {
-        return FALSE;
+static void lsp_open_location_free(gpointer data) {
+    LspOpenLocation *loc = data;
+    if (loc == NULL) {
+        return;
     }
-    JsonNode *single[1] = {node};
+    g_free(loc->path);
+    g_free(loc);
+}
+
+static GPtrArray *collect_locations(JsonNode *node) {
+    GPtrArray *out = g_ptr_array_new_with_free_func(lsp_open_location_free);
+    if (node == NULL || JSON_NODE_HOLDS_NULL(node)) {
+        return out;
+    }
     JsonArray *array = NULL;
     guint n = 0;
     JsonNode *one = NULL;
@@ -3873,7 +4025,7 @@ static gboolean parse_locations(RhApp *self, JsonNode *node,
     }
     for (guint i = 0; i < n; i++) {
         JsonNode *item = array != NULL ? json_array_get_element(array, i) : one;
-        if (!JSON_NODE_HOLDS_OBJECT(item)) {
+        if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) {
             continue;
         }
         JsonObject *obj = json_node_get_object(item);
@@ -3883,8 +4035,8 @@ static gboolean parse_locations(RhApp *self, JsonNode *node,
         }
         GError *error = NULL;
         char *path = g_filename_from_uri(uri, NULL, &error);
+        g_clear_error(&error);
         if (path == NULL) {
-            g_clear_error(&error);
             continue;
         }
         int line = 0;
@@ -3895,42 +4047,138 @@ static gboolean parse_locations(RhApp *self, JsonNode *node,
                 JsonObject *range = json_node_get_object(rnode);
                 JsonObject *s = json_object_get_object_member(range, "start");
                 if (s != NULL) {
-                    line = json_object_get_int_member_with_default(s, "line", 0);
-                    character = json_object_get_int_member_with_default(
+                    line = (int)json_object_get_int_member_with_default(s, "line", 0);
+                    character = (int)json_object_get_int_member_with_default(
                         s, "character", 0);
                 }
             }
         }
-        if (count == 0) {
-            first_out->path = path;
-            first_out->line = line;
-            first_out->character = character;
-        } else {
-            GString *msg = g_string_new("[jdtls] ");
-            g_string_append_printf(msg, "%s:%d:%d", path, line + 1,
-                                   character + 1);
-            append_output(self, msg->str);
-            g_string_free(msg, TRUE);
-            g_free(path);
-        }
-        count++;
+        LspOpenLocation *loc = g_new0(LspOpenLocation, 1);
+        loc->path = path;
+        loc->line = line;
+        loc->character = character;
+        g_ptr_array_add(out, loc);
     }
-    (void)single;
-    return count > 0;
+    return out;
+}
+
+typedef struct {
+    RhApp *app;
+    GtkWidget *window;
+    GtkWidget *list;
+    GtkWidget *search;
+    GPtrArray *entries; /* LspOpenLocation* */
+} LocationsDialog;
+
+static void locations_dialog_free(LocationsDialog *dlg) {
+    if (dlg == NULL) {
+        return;
+    }
+    if (dlg->entries != NULL) {
+        g_ptr_array_unref(dlg->entries);
+    }
+    g_free(dlg);
+}
+
+static void on_locations_dialog_destroy(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    locations_dialog_free(user_data);
+}
+
+static void open_location_dialog_row(LocationsDialog *dlg, GtkListBoxRow *row) {
+    if (dlg == NULL || row == NULL) {
+        return;
+    }
+    int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "rh-idx")) - 1;
+    if (idx < 0 || (guint)idx >= dlg->entries->len) {
+        return;
+    }
+    LspOpenLocation *src = g_ptr_array_index(dlg->entries, idx);
+    LspOpenLocation *copy = g_new0(LspOpenLocation, 1);
+    copy->app = dlg->app;
+    copy->path = g_strdup(src->path);
+    copy->line = src->line;
+    copy->character = src->character;
+    gtk_window_destroy(GTK_WINDOW(dlg->window));
+    g_idle_add(open_location_idle, copy);
+}
+
+static void on_location_dialog_row_activated(GtkListBox *list,
+                                             GtkListBoxRow *row,
+                                             gpointer user_data) {
+    (void)list;
+    open_location_dialog_row(user_data, row);
+}
+
+static void on_location_dialog_filter_changed(GtkEditable *editable,
+                                              gpointer user_data) {
+    LocationsDialog *dlg = user_data;
+    filter_chooser_rows(dlg->list, gtk_editable_get_text(editable));
+}
+
+static void on_location_dialog_filter_activate(GtkSearchEntry *entry,
+                                               gpointer user_data) {
+    (void)entry;
+    LocationsDialog *dlg = user_data;
+    for (GtkWidget *row = gtk_widget_get_first_child(dlg->list); row != NULL;
+         row = gtk_widget_get_next_sibling(row)) {
+        if (gtk_widget_get_visible(row)) {
+            open_location_dialog_row(dlg, GTK_LIST_BOX_ROW(row));
+            return;
+        }
+    }
 }
 
 static void on_lsp_locations(RhEditor *source, JsonNode *locations,
                              gpointer user_data) {
     (void)source;
     RhApp *self = user_data;
-    LspOpenLocation first = {.app = self, .path = NULL, .line = 0, .character = 0};
-    if (!parse_locations(self, locations, &first)) {
+    GPtrArray *entries = collect_locations(locations);
+    if (entries->len == 0) {
         append_output(self, "==> No locations found");
+        g_ptr_array_unref(entries);
         return;
     }
-    LspOpenLocation *copy = g_new0(LspOpenLocation, 1);
-    *copy = first;
-    g_idle_add(open_location_idle, copy);
+    if (entries->len == 1) {
+        LspOpenLocation *loc = g_ptr_array_steal_index(entries, 0);
+        loc->app = self;
+        g_ptr_array_unref(entries);
+        g_idle_add(open_location_idle, loc);
+        return;
+    }
+    LocationsDialog *dlg = g_new0(LocationsDialog, 1);
+    dlg->app = self;
+    dlg->entries = entries;
+    dlg->window = chooser_dialog_shell(self, "Locations",
+                                       "Filter locations", 600, 420,
+                                       &dlg->search, &dlg->list);
+    const char *root = project_root(self);
+    for (guint i = 0; i < entries->len; i++) {
+        LspOpenLocation *loc = g_ptr_array_index(entries, i);
+        const char *display = loc->path;
+        if (root != NULL && loc->path != NULL &&
+            g_str_has_prefix(loc->path, root) &&
+            loc->path[strlen(root)] == '/') {
+            display = loc->path + strlen(root) + 1;
+        }
+        char *position = g_strdup_printf("%d:%d", loc->line + 1,
+                                         loc->character + 1);
+        char *searchable = g_strdup_printf("%s %s", display, position);
+        chooser_row(GTK_LIST_BOX(dlg->list), display, position, 0,
+                    searchable, (int)i);
+        g_free(searchable);
+        g_free(position);
+    }
+    g_signal_connect(dlg->list, "row-activated",
+                     G_CALLBACK(on_location_dialog_row_activated), dlg);
+    g_signal_connect(dlg->search, "changed",
+                     G_CALLBACK(on_location_dialog_filter_changed), dlg);
+    g_signal_connect(dlg->search, "activate",
+                     G_CALLBACK(on_location_dialog_filter_activate), dlg);
+    g_signal_connect(dlg->window, "destroy",
+                     G_CALLBACK(on_locations_dialog_destroy), dlg);
+    gtk_window_present(GTK_WINDOW(dlg->window));
+    gtk_widget_grab_focus(dlg->search);
 }
 
 static void action_java_hover(GSimpleAction *action, GVariant *parameter,
@@ -10473,6 +10721,8 @@ static GtkWidget *build_status_bar(RhApp *self) {
     self->status_build = gtk_label_new("Build: idle");
     self->status_java = gtk_label_new("Java 17");
     self->status_tests = gtk_label_new("Tests: idle");
+    self->status_progress = gtk_label_new("");
+    gtk_widget_set_visible(self->status_progress, FALSE);
     self->status_lsp = gtk_label_new("Java: off");
     self->status_engine = gtk_label_new("Engine: stopped");
     gtk_box_append(GTK_BOX(bar), self->status_workspace);
@@ -10481,6 +10731,7 @@ static GtkWidget *build_status_bar(RhApp *self) {
     gtk_box_append(GTK_BOX(bar), self->status_build);
     gtk_box_append(GTK_BOX(bar), self->status_java);
     gtk_box_append(GTK_BOX(bar), self->status_tests);
+    gtk_box_append(GTK_BOX(bar), self->status_progress);
     gtk_box_append(GTK_BOX(bar), self->status_lsp);
     gtk_box_append(GTK_BOX(bar), self->status_engine);
     return bar;
@@ -11200,6 +11451,8 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
                                                   g_free, g_free);
     self->diagnostics_by_path = g_hash_table_new_full(
         g_str_hash, g_str_equal, g_free, json_node_gfree);
+    self->lsp_progress = g_hash_table_new_full(
+        g_str_hash, g_str_equal, g_free, lsp_progress_info_free);
     self->nav_history = g_ptr_array_new_with_free_func(nav_entry_free);
     self->nav_index = -1;
     self->breakpoints = g_ptr_array_new_with_free_func(app_breakpoint_free);
@@ -11233,6 +11486,8 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
         .hover_range = on_lsp_hover_range,
         .code_action_resolved = on_lsp_code_action_resolved,
         .client_command = on_lsp_client_command,
+        .progress = on_lsp_progress,
+        .actionable = on_lsp_actionable,
         .workspace_edit_before = on_workspace_edit_before,
         .workspace_edit_after = on_workspace_edit_after,
     };
@@ -11303,6 +11558,11 @@ void rh_app_free(RhApp *self) {
         g_hash_table_destroy(self->diagnostics_by_path);
         self->diagnostics_by_path = NULL;
     }
+    if (self->lsp_progress != NULL) {
+        g_hash_table_destroy(self->lsp_progress);
+        self->lsp_progress = NULL;
+    }
+    g_clear_pointer(&self->lsp_progress_token, g_free);
     if (self->code_lens_result != NULL) {
         json_node_free(self->code_lens_result);
         self->code_lens_result = NULL;

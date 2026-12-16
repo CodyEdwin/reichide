@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.27.0).
+ReichIDE (as of 0.28.0).
 
 ---
 
@@ -19,7 +19,7 @@ ReichIDE (as of 0.27.0).
 - [x] Configuration querying (`workspace/configuration`) — editor preferences, formatting options
 - [~] Dynamic capability/registration handling (`client/registerCapability`, `unregisterCapability`)
 - [x] Workspace service status (`language/status`, `language/actionableNotification`)
-- [~] Project import/update notifications and progress reporting (`$/progress`, `window/workDoneProgress/create`)
+- [x] Project import/update notifications and progress reporting (`$/progress`, `window/workDoneProgress/create`)
 - [x] Gradle classpath/source-root handoff (via jdtls project initialization options)
 - [~] Annotation processing configuration (`java.project.annotationProcessing` / compiler preferences)
 - [~] Source/target Java version and compliance configuration

@@ -2,6 +2,24 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.28.0 — 2026-12-16
+
+- **LSP progress and actionable notifications in the UI.** `lsp_bridge` now
+  routes `$/progress` begin/report/end values and `language/actionableNotification`
+  events to the app. A dedicated status-bar progress label shows the active
+  token's title/message and percentage (truncated with tooltip, hidden when no
+  progress is active; multiple concurrent tokens supported); progress clears on
+  server ready/stop. Actionable notifications surface as toasts; periodic
+  `language/status` updates continue to flow through the Java status label and
+  toast.
+- **Multi-location picker for navigation results.** Find References, call
+  hierarchy, type hierarchy and other multi-location responses now open a
+  filterable Locations dialog (relative path + line:column, Enter/click jumps)
+  instead of jumping to the first result and printing the rest to Output.
+  Single-location results still jump directly.
+- **Tests and verification.** `make test` passes 93 C + 23 Java = 116 test cases
+  (0 failed); smoke clean.
+
 ## 0.27.0 — 2026-12-16
 
 - **Run/Debug JUnit test at cursor.** New `rh_java_test_method_at()` in

@@ -624,3 +624,20 @@ catalog + `rh_cleanup_apply_profile`); the settings dialog uses a GtkDropDown
 of profile labels and persists stable ids. Save-time and explicit Clean Up use
 the profile before applying legacy trim/final-newline flags, keeping old
 settings behavior compatible.
+
+## ADR-038: Progress tokens in the status bar and a navigation results chooser (2026-12-16)
+
+**Decision:** `RhLspBridge` surfaces server `$/progress` values as structured
+`progress(token, kind, title, message, percentage)` callbacks and
+`language/actionableNotification` as `actionable(type, message)`. The app keeps
+a token->ProgressInfo hash so concurrent server work items (workspace import,
+build, etc.) can begin/report/end independently; the most recent active token
+owns a dedicated status-bar label (hidden when idle, truncated with full
+tooltip, cleared on ready/stop). Actionable notifications toast and remain in
+the output log via the existing `lsp.log` path.
+
+Navigation responses containing multiple locations are collected into a
+GPtrArray and presented in a filterable chooser dialog (relative path plus
+line:column); selecting a row dispatches the same idle opener used for direct
+jumps. Single-location responses skip the dialog. This applies uniformly to
+references, call hierarchy, type hierarchy, and implementation results.
