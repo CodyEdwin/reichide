@@ -1361,8 +1361,12 @@ static void apply_uri_edits(RhLspBridge *self, const char *uri,
 
 static void apply_workspace_edit(RhLspBridge *self, JsonNode *edit_node) {
     if (self == NULL || edit_node == NULL ||
+        !JSON_NODE_HOLDS_OBJECT(edit_node) ||
         !JSON_NODE_HOLDS_OBJECT(edit_node)) {
         return;
+    }
+    if (self->callbacks.workspace_edit_before != NULL) {
+        self->callbacks.workspace_edit_before(edit_node, self->user_data);
     }
     JsonObject *edit = json_node_get_object(edit_node);
     if (json_object_has_member(edit, "changes")) {
@@ -1404,9 +1408,30 @@ static void apply_workspace_edit(RhLspBridge *self, JsonNode *edit_node) {
                 JsonObject *td = json_node_get_object(td_node);
                 const char *uri = json_object_get_string_member_with_default(
                     td, "uri", "");
+                int expected_version = json_object_has_member(td, "version")
+                    ? (int)json_object_get_int_member_with_default(td, "version", -1)
+                    : -1;
+                if (expected_version >= 0) {
+                    gboolean stale = FALSE;
+                    for (guint di = 0; di < self->docs->len; di++) {
+                        LspDoc *doc = g_ptr_array_index(self->docs, di);
+                        if (uri_matches(doc, uri) &&
+                            doc->version != expected_version) {
+                            stale = TRUE;
+                            break;
+                        }
+                    }
+                    if (stale) {
+                        log_emit(self, "[jdtls] skipped stale workspace edit (document version changed)");
+                        continue;
+                    }
+                }
                 apply_uri_edits(self, uri, edits_node);
             }
         }
+    }
+    if (self->callbacks.workspace_edit_after != NULL) {
+        self->callbacks.workspace_edit_after(edit_node, self->user_data);
     }
 }
 

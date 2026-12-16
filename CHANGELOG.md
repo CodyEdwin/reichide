@@ -2,6 +2,21 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.25.0 — 2026-12-16
+
+- **Workspace edit safety & refactoring undo**:
+  - `lsp_bridge` calls `workspace_edit_before/after` callbacks around every
+    WorkspaceEdit, snapshots every affected open editor/closed file, and keeps
+    a capped 10-entry refactoring undo stack; new Java → Undo Last Refactoring
+    (and command palette) restores all files/editors from the snapshot.
+  - `documentChanges` entries carrying a `textDocument.version` are rejected
+    with a log message if the open document version has changed since the
+    edit was computed.
+- **Problems/Tasks filtering**: both sidebar panels now have live filter
+  entries matching messages, codes, sources, paths, tags and severities.
+- **Tests and verification.** `make test` passes 109 C + 23 Java tests (132
+  total); smoke clean.
+
 ## 0.24.1 — 2026-12-16
 
 - **Status bar visibility fix.** The bottom status bar background drew but its

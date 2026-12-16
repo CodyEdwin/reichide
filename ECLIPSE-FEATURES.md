@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.24.0).
+ReichIDE (as of 0.25.0).
 
 ---
 
@@ -140,7 +140,7 @@ ReichIDE (as of 0.24.0).
 - [x] Pull diagnostics (`textDocument/diagnostic`, `workspace/diagnostic`)
 - [x] Duplicate/conflicting import and unresolved type quick fixes from Problems
 - [x] Project build path errors surfaced as workspace diagnostics
-- [~] Task markers / Eclipse problem categories and filters
+- [x] Task markers / Eclipse problem categories and filters
 - [~] Error hover with source/code and quick fix links
 
 ## 9. Code Actions & Quick Fixes
@@ -177,9 +177,9 @@ ReichIDE (as of 0.24.0).
 - [x] Extract method/variable/constant/field/interface
 - [x] Inline variable/method
 - [x] Change method signature (parameters, exceptions, return type)
-- [ ] Undoable multi-file refactorings as a single atomic operation
+- [~] Undoable multi-file refactorings as a single atomic operation
 - [~] Refactoring preview dialog (changed files + diff)
-- [~] Workspace edit version checks and stale-document handling for closed files
+- [x] Workspace edit version checks and stale-document handling for closed files
 
 ## 11. Formatting
 

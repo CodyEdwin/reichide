@@ -101,6 +101,15 @@ typedef struct {
     long id;       /* server breakpoint id when a session is active */
 } AppBreakpoint;
 
+typedef struct {
+    char *path;
+    char *content;
+} UndoFile;
+
+typedef struct {
+    GPtrArray *files; /* UndoFile* */
+} RefactorEdit;
+
 static void gradle_task_free(gpointer data) {
     RhGradleTask *task = data;
     if (task == NULL) {
@@ -207,6 +216,10 @@ struct _RhApp {
     /* format/organize-imports on save pipeline */
     RhEditor *pending_save_editor;
     int pending_save_stage; /* 1 waiting format, 2 waiting organize imports */
+
+    /* multi-file refactoring undo snapshots */
+    GPtrArray *refactor_undo_stack; /* RefactorEdit* */
+    RefactorEdit *pending_refactor_undo;
 
     /* debugger */
     RhDebugPanel *debug_panel;
@@ -350,6 +363,12 @@ static void on_lsp_hover_range(RhEditor *editor, int start_char,
 static void on_lsp_code_action_resolved(RhEditor *editor, JsonNode *action,
                                         gpointer user_data);
 static void on_lsp_client_command(JsonNode *data, gpointer user_data);
+static void refactor_edit_free(gpointer data);
+static void on_workspace_edit_before(JsonNode *edit, gpointer user_data);
+static void on_workspace_edit_after(JsonNode *edit, gpointer user_data);
+static void action_undo_refactoring(GSimpleAction *action,
+                                    GVariant *parameter,
+                                    gpointer user_data);
 static void on_editor_hover_action(RhEditor *editor, int action,
                                    int char_offset, gpointer user_data);
 static void on_editor_ctrl_click(RhEditor *editor, int char_offset,
@@ -4435,6 +4454,204 @@ static void action_new_source_folder(GSimpleAction *action,
                                          on_java_wizard_done, self);
 }
 
+static void undo_file_free(gpointer data) {
+    UndoFile *file = data;
+    if (file == NULL) {
+        return;
+    }
+    g_free(file->path);
+    g_free(file->content);
+    g_free(file);
+}
+
+static void refactor_edit_free(gpointer data) {
+    RefactorEdit *edit = data;
+    if (edit == NULL) {
+        return;
+    }
+    if (edit->files != NULL) {
+        g_ptr_array_unref(edit->files);
+    }
+    g_free(edit);
+}
+
+static void add_undo_uri(RhApp *self, const char *uri, GHashTable *seen,
+                         GPtrArray *files) {
+    if (uri == NULL || uri[0] == '\0' || !g_str_has_prefix(uri, "file://")) {
+        return;
+    }
+    GError *error = NULL;
+    char *path = g_filename_from_uri(uri, NULL, &error);
+    g_clear_error(&error);
+    if (path == NULL) {
+        return;
+    }
+    char *canonical = g_canonicalize_filename(path, NULL);
+    g_free(path);
+    if (g_hash_table_contains(seen, canonical)) {
+        g_free(canonical);
+        return;
+    }
+    g_hash_table_add(seen, canonical);
+    char *content = NULL;
+    RhEditorTab *tab = find_tab_by_path(self, canonical);
+    if (tab != NULL) {
+        content = rh_editor_get_text(tab->editor, NULL);
+    } else if (g_file_test(canonical, G_FILE_TEST_IS_REGULAR)) {
+        gsize len = 0;
+        if (!g_file_get_contents(canonical, &content, &len, NULL)) {
+            content = NULL;
+        }
+    }
+    if (content == NULL) {
+        return;
+    }
+    UndoFile *file = g_new0(UndoFile, 1);
+    file->path = g_strdup(canonical);
+    file->content = content;
+    g_ptr_array_add(files, file);
+}
+
+static void collect_edit_uris(RhApp *self, JsonNode *node, GHashTable *seen,
+                              GPtrArray *files, int depth) {
+    if (node == NULL || depth > 6) {
+        return;
+    }
+    if (!JSON_NODE_HOLDS_OBJECT(node)) {
+        return;
+    }
+    JsonObject *obj = json_node_get_object(node);
+    if (json_object_has_member(obj, "changes")) {
+        JsonNode *changes = json_object_get_member(obj, "changes");
+        if (JSON_NODE_HOLDS_OBJECT(changes)) {
+            GList *members = json_object_get_members(
+                json_node_get_object(changes));
+            for (GList *l = members; l != NULL; l = l->next) {
+                add_undo_uri(self, l->data, seen, files);
+            }
+            g_list_free(members);
+        }
+    }
+    if (json_object_has_member(obj, "documentChanges")) {
+        JsonNode *dc = json_object_get_member(obj, "documentChanges");
+        if (JSON_NODE_HOLDS_ARRAY(dc)) {
+            JsonArray *arr = json_node_get_array(dc);
+            guint n = json_array_get_length(arr);
+            for (guint i = 0; i < n; i++) {
+                JsonNode *item = json_array_get_element(arr, i);
+                if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) {
+                    continue;
+                }
+                JsonObject *io = json_node_get_object(item);
+                if (json_object_has_member(io, "textDocument")) {
+                    JsonNode *td = json_object_get_member(io, "textDocument");
+                    if (td != NULL && JSON_NODE_HOLDS_OBJECT(td)) {
+                        add_undo_uri(self, json_object_get_string_member_with_default(
+                            json_node_get_object(td), "uri", ""), seen, files);
+                    }
+                }
+                if (json_object_has_member(io, "oldUri")) {
+                    add_undo_uri(self, json_object_get_string_member_with_default(
+                        io, "oldUri", ""), seen, files);
+                }
+                if (json_object_has_member(io, "newUri")) {
+                    add_undo_uri(self, json_object_get_string_member_with_default(
+                        io, "newUri", ""), seen, files);
+                }
+                if (json_object_has_member(io, "uri")) {
+                    add_undo_uri(self, json_object_get_string_member_with_default(
+                        io, "uri", ""), seen, files);
+                }
+            }
+        }
+    }
+}
+
+static void on_workspace_edit_before(JsonNode *edit, gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || edit == NULL) {
+        return;
+    }
+    if (self->pending_refactor_undo != NULL) {
+        refactor_edit_free(self->pending_refactor_undo);
+        self->pending_refactor_undo = NULL;
+    }
+    RefactorEdit *undo = g_new0(RefactorEdit, 1);
+    undo->files = g_ptr_array_new_with_free_func(undo_file_free);
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                             NULL);
+    collect_edit_uris(self, edit, seen, undo->files, 0);
+    g_hash_table_destroy(seen);
+    if (undo->files->len == 0) {
+        refactor_edit_free(undo);
+        return;
+    }
+    self->pending_refactor_undo = undo;
+}
+
+static void on_workspace_edit_after(JsonNode *edit, gpointer user_data) {
+    (void)edit;
+    RhApp *self = user_data;
+    if (self == NULL || self->pending_refactor_undo == NULL) {
+        return;
+    }
+    RefactorEdit *undo = self->pending_refactor_undo;
+    self->pending_refactor_undo = NULL;
+    if (self->refactor_undo_stack->len >= 10) {
+        g_ptr_array_remove_index(self->refactor_undo_stack, 0);
+    }
+    g_ptr_array_add(self->refactor_undo_stack, undo);
+    show_toast(self, "Refactoring applied — Undo Last Refactoring can revert it");
+}
+
+static void action_undo_refactoring(GSimpleAction *action, GVariant *parameter,
+                                    gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    if (self->refactor_undo_stack == NULL ||
+        self->refactor_undo_stack->len == 0) {
+        append_output(self, "==> No refactoring to undo");
+        return;
+    }
+    guint index = self->refactor_undo_stack->len - 1;
+    RefactorEdit *undo = g_ptr_array_steal_index(self->refactor_undo_stack,
+                                                 index);
+    guint restored = 0;
+    for (guint i = 0; i < undo->files->len; i++) {
+        UndoFile *file = g_ptr_array_index(undo->files, i);
+        RhEditorTab *tab = find_tab_by_path(self, file->path);
+        if (tab != NULL) {
+            char *old = rh_editor_get_text(tab->editor, NULL);
+            int count = old != NULL ? (int)g_utf8_strlen(old, -1) : 0;
+            g_free(old);
+            rh_editor_replace_range(tab->editor, 0, count, file->content);
+            rh_editor_set_cursor_offset(tab->editor, 0);
+            if (self->lsp != NULL) {
+                rh_lsp_bridge_document_changed(self->lsp, tab->editor);
+            }
+            refresh_tab_label(self, tab);
+            restored++;
+        } else {
+            GError *error = NULL;
+            if (rh_write_file_atomic(file->path, file->content,
+                                     strlen(file->content), &error)) {
+                if (self->lsp != NULL) {
+                    rh_lsp_bridge_notify_file_changed(self->lsp, file->path, 2);
+                }
+                restored++;
+            } else {
+                g_clear_error(&error);
+            }
+        }
+    }
+    refactor_edit_free(undo);
+    char *msg = g_strdup_printf("==> Undid last refactoring (%u file%s)",
+                                restored, restored == 1 ? "" : "s");
+    append_output(self, msg);
+    g_free(msg);
+    show_toast(self, "Refactoring undone");
+}
+
 static void app_breakpoint_free(gpointer data) {
     AppBreakpoint *bp = data;
     if (bp == NULL) {
@@ -5963,6 +6180,7 @@ static const CommandDef COMMAND_DEFS[] = {
     {"editor-zoom-out", "Zoom Out", "View"},
     {"editor-zoom-reset", "Reset Zoom", "View"},
     {"keybindings", "Keyboard Shortcuts…", "Edit"},
+    {"undo-refactoring", "Undo Last Refactoring", "Java"},
     {"preview-markdown", "Markdown Preview", "View"},
     {"editor-eol-lf", "Line Endings: LF", "Edit"},
     {"editor-eol-crlf", "Line Endings: CRLF", "Edit"},
@@ -8986,6 +9204,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.java-refactor-actions</attribute></item>"
     "        <item><attribute name='label'>Quick Assist / Quick Fix…</attribute>"
     "          <attribute name='action'>app.java-quick-assist</attribute></item>"
+    "        <item><attribute name='label'>Undo Last Refactoring</attribute>"
+    "          <attribute name='action'>app.undo-refactoring</attribute></item>"
     "        <item><attribute name='label'>Format Selection / Line</attribute>"
     "          <attribute name='action'>app.java-format-range</attribute></item>"
     "        <item><attribute name='label'>Toggle Fold at Cursor</attribute>"
@@ -9993,6 +10213,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "editor-zoom-out", .activate = action_editor_zoom_out},
         {.name = "editor-zoom-reset", .activate = action_editor_zoom_reset},
         {.name = "keybindings", .activate = action_keybindings},
+        {.name = "undo-refactoring", .activate = action_undo_refactoring},
         {.name = "preview-markdown", .activate = action_preview_markdown},
         {.name = "editor-eol-lf", .activate = action_eol_lf},
         {.name = "editor-eol-crlf", .activate = action_eol_crlf},
@@ -10155,6 +10376,7 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
     self->nav_history = g_ptr_array_new_with_free_func(nav_entry_free);
     self->nav_index = -1;
     self->breakpoints = g_ptr_array_new_with_free_func(app_breakpoint_free);
+    self->refactor_undo_stack = g_ptr_array_new_with_free_func(refactor_edit_free);
     self->agent_session_titles = g_hash_table_new_full(
         g_str_hash, g_str_equal, g_free, g_free);
     self->gradle_tasks = g_ptr_array_new_with_free_func(gradle_task_free);
@@ -10184,6 +10406,8 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
         .hover_range = on_lsp_hover_range,
         .code_action_resolved = on_lsp_code_action_resolved,
         .client_command = on_lsp_client_command,
+        .workspace_edit_before = on_workspace_edit_before,
+        .workspace_edit_after = on_workspace_edit_after,
     };
     self->lsp = rh_lsp_bridge_new(self->engine, &lsp_callbacks, self);
     return self;
@@ -10216,6 +10440,14 @@ void rh_app_free(RhApp *self) {
     if (self->debug_panel != NULL) {
         rh_debug_panel_free(self->debug_panel);
         self->debug_panel = NULL;
+    }
+    if (self->pending_refactor_undo != NULL) {
+        refactor_edit_free(self->pending_refactor_undo);
+        self->pending_refactor_undo = NULL;
+    }
+    if (self->refactor_undo_stack != NULL) {
+        g_ptr_array_unref(self->refactor_undo_stack);
+        self->refactor_undo_stack = NULL;
     }
     if (self->breakpoints != NULL) {
         g_ptr_array_unref(self->breakpoints);

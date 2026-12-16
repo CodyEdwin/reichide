@@ -544,3 +544,15 @@ filters. Multi-cursor editing keeps the editor's undo/state model simple:
 insert/backspace/delete across sorted unique character offsets, and the editor
 replaces the buffer once per key event (one undo step) while overlaying subtle
 extra-cursor markers.
+
+## ADR-033: WorkspaceEdit snapshot undo and version guard (2026-12-16)
+
+**Decision:** The bridge calls `workspace_edit_before`/`after` callbacks
+around applying a WorkspaceEdit. The app snapshots every edited open buffer or
+closed file before the edit and pushes a multi-file snapshot onto a capped
+refactoring undo stack; "Undo Last Refactoring" restores all affected
+editors/files and re-syncs LSP. This gives reliable multi-file undo across
+servers without trying to coordinate GTK undo managers across tabs. For
+`documentChanges` entries with an explicit `textDocument.version`, edits are
+skipped and logged when the open document version no longer matches, preventing
+stale asynchronous edits from corrupting buffers.

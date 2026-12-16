@@ -30,6 +30,7 @@ struct _RhProblemsPanel {
 
     GtkWidget *root;
     GtkWidget *summary;
+    GtkWidget *filter;
     GtkWidget *list;
     GHashTable *by_uri; /* char* uri -> GPtrArray* of ProblemItem* */
     GPtrArray *sorted;  /* borrowed ProblemItem* in display order */
@@ -149,6 +150,29 @@ static void on_problem_activated(GtkListBox *list, GtkListBoxRow *row,
         self->open_callback(item->path, item->line, item->column,
                             self->user_data);
     }
+}
+
+static void apply_problem_filter(RhProblemsPanel *self) {
+    if (self->list == NULL) {
+        return;
+    }
+    const char *raw = self->filter != NULL
+        ? gtk_editable_get_text(GTK_EDITABLE(self->filter)) : "";
+    char *folded = g_utf8_casefold(raw != NULL ? raw : "", -1);
+    for (GtkWidget *row = gtk_widget_get_first_child(self->list);
+         row != NULL; row = gtk_widget_get_next_sibling(row)) {
+        const char *search = g_object_get_data(G_OBJECT(row), "rh-search");
+        gboolean show = folded[0] == '\0' ||
+                        (search != NULL && strstr(search, folded) != NULL);
+        gtk_widget_set_visible(row, show);
+    }
+    g_free(folded);
+}
+
+static void on_problem_filter_changed(GtkEditable *editable,
+                                      gpointer user_data) {
+    (void)editable;
+    apply_problem_filter(user_data);
 }
 
 static void rebuild(RhProblemsPanel *self) {
@@ -279,8 +303,18 @@ static void rebuild(RhProblemsPanel *self) {
         }
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
         g_object_set_data(G_OBJECT(row), "rh-problem", item);
+        char *search = g_strdup_printf("%s %s %s %s %s",
+            item->message != NULL ? item->message : "",
+            item->code != NULL ? item->code : "",
+            item->source != NULL ? item->source : "",
+            item->path != NULL ? item->path : "",
+            severity_name(item->severity));
+        g_object_set_data_full(G_OBJECT(row), "rh-search",
+                               g_utf8_casefold(search, -1), g_free);
+        g_free(search);
         gtk_list_box_append(GTK_LIST_BOX(self->list), row);
     }
+    apply_problem_filter(self);
 }
 
 static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
@@ -288,6 +322,7 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     RhProblemsPanel *self = user_data;
     self->root = NULL;
     self->summary = NULL;
+    self->filter = NULL;
     self->list = NULL;
     if (self->sorted != NULL) {
         g_ptr_array_set_size(self->sorted, 0);
@@ -304,6 +339,15 @@ RhProblemsPanel *rh_problems_panel_new(RhProblemOpenFunc open_callback,
     self->sorted = g_ptr_array_new();
     self->root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     g_signal_connect(self->root, "destroy", G_CALLBACK(on_root_destroy), self);
+    self->filter = gtk_search_entry_new();
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->filter),
+                                          "Filter problems (message, code, file)");
+    gtk_widget_set_margin_start(self->filter, 6);
+    gtk_widget_set_margin_end(self->filter, 6);
+    gtk_widget_set_margin_top(self->filter, 4);
+    g_signal_connect(self->filter, "changed",
+                     G_CALLBACK(on_problem_filter_changed), self);
+    gtk_box_append(GTK_BOX(self->root), self->filter);
     self->summary = gtk_label_new("No problems");
     gtk_label_set_xalign(GTK_LABEL(self->summary), 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(self->summary), PANGO_ELLIPSIZE_END);

@@ -11,6 +11,7 @@ struct _RhTasksPanel {
     gpointer user_data;
     GtkWidget *root;
     GtkWidget *list;
+    GtkWidget *filter;
     GtkWidget *summary;
     GPtrArray *markers;
     char *root_path;
@@ -26,6 +27,28 @@ static void clear_rows(RhTasksPanel *self) {
         gtk_list_box_remove(GTK_LIST_BOX(self->list), child);
         child = next;
     }
+}
+
+static void apply_task_filter(RhTasksPanel *self) {
+    if (self->list == NULL) {
+        return;
+    }
+    const char *raw = self->filter != NULL
+        ? gtk_editable_get_text(GTK_EDITABLE(self->filter)) : "";
+    char *folded = g_utf8_casefold(raw != NULL ? raw : "", -1);
+    for (GtkWidget *row = gtk_widget_get_first_child(self->list);
+         row != NULL; row = gtk_widget_get_next_sibling(row)) {
+        const char *search = g_object_get_data(G_OBJECT(row), "rh-task-search");
+        gboolean show = folded[0] == '\0' ||
+                        (search != NULL && strstr(search, folded) != NULL);
+        gtk_widget_set_visible(row, show);
+    }
+    g_free(folded);
+}
+
+static void on_task_filter_changed(GtkEditable *editable, gpointer user_data) {
+    (void)editable;
+    apply_task_filter(user_data);
 }
 
 static void rebuild(RhTasksPanel *self) {
@@ -82,8 +105,15 @@ static void rebuild(RhTasksPanel *self) {
         }
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
         g_object_set_data(G_OBJECT(row), "rh-task", m);
+        char *search = g_strdup_printf("%s %s %s", m->tag,
+                                       m->message != NULL ? m->message : "",
+                                       m->path != NULL ? m->path : "");
+        g_object_set_data_full(G_OBJECT(row), "rh-task-search",
+                               g_utf8_casefold(search, -1), g_free);
+        g_free(search);
         gtk_list_box_append(GTK_LIST_BOX(self->list), row);
     }
+    apply_task_filter(self);
 }
 
 static void on_row_activated(GtkListBox *list, GtkListBoxRow *row,
@@ -112,6 +142,7 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     RhTasksPanel *self = user_data;
     self->root = NULL;
     self->list = NULL;
+    self->filter = NULL;
     self->summary = NULL;
 }
 
@@ -128,6 +159,12 @@ RhTasksPanel *rh_tasks_panel_new(RhTasksOpenFunc open_cb,
     gtk_widget_set_margin_start(self->root, 4);
     gtk_widget_set_margin_end(self->root, 4);
     g_signal_connect(self->root, "destroy", G_CALLBACK(on_root_destroy), self);
+    self->filter = gtk_search_entry_new();
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->filter),
+                                          "Filter tasks");
+    g_signal_connect(self->filter, "changed",
+                     G_CALLBACK(on_task_filter_changed), self);
+    gtk_box_append(GTK_BOX(self->root), self->filter);
     GtkWidget *tools = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     self->summary = gtk_label_new("0 tasks");
     gtk_label_set_xalign(GTK_LABEL(self->summary), 0.0f);

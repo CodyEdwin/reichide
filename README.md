@@ -89,7 +89,9 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   remote JDWP attach, JUnit failure XML browser with expected/actual diff and
   re-run failed tests, Test panel debug via Gradle `--debug-jvm`, lazy
   `codeAction/resolve`, hover range highlight, `workspace/executeClientCommand`
-  handling and Alt+Click multi-cursor editing.
+  handling, Alt+Click multi-cursor editing, refactoring undo snapshots for
+  multi-file workspace edits with stale-version guards, and live Problems/Tasks
+  filtering.
 - **Engine**: newline-delimited JSON-RPC over stdio; Gradle installation
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader

@@ -429,3 +429,10 @@ Append-only narrative of decisions, incidents and verified results.
   confirmed workspace path, cursor/encoding/build/Java/tests/Java server/engine
   statuses render above the desktop dock. `make test` passes 109 C + 23 Java
   (132 total); smoke clean.
+
+- **2026-12-16 — 0.25.0 workspace edit undo/version checks and panel filters.**
+  Bridge now notifies app before/after workspace edits; app snapshots all
+  affected open editors/closed files and exposes Undo Last Refactoring
+  (restores editors/files and notifies LSP), with documentChanges version
+  mismatch rejection. Added live filter entries to Problems and Tasks panels.
+  `make test` passes 109 C + 23 Java tests (132 total); smoke clean.

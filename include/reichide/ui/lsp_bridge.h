@@ -77,6 +77,9 @@ typedef void (*RhLspCodeActionResolvedFunc)(RhEditor *editor, JsonNode *action,
                                             gpointer user_data);
 /* Server-issued workspace/executeClientCommand payload. */
 typedef void (*RhLspClientCommandFunc)(JsonNode *params, gpointer user_data);
+/* Called immediately before/after a WorkspaceEdit is applied (for snapshots/
+ * undo and audit logging). @edit is borrowed for the call. */
+typedef void (*RhLspWorkspaceEditFunc)(JsonNode *edit, gpointer user_data);
 
 typedef struct {
     RhLspStatusFunc status;
@@ -99,6 +102,8 @@ typedef struct {
     RhLspHoverRangeFunc hover_range;
     RhLspCodeActionResolvedFunc code_action_resolved;
     RhLspClientCommandFunc client_command;
+    RhLspWorkspaceEditFunc workspace_edit_before;
+    RhLspWorkspaceEditFunc workspace_edit_after;
 } RhLspCallbacks;
 
 RhLspBridge *rh_lsp_bridge_new(RhEngine *engine, const RhLspCallbacks *callbacks,
