@@ -296,3 +296,12 @@ Append-only narrative of decisions, incidents and verified results.
   `build/reichide` launched from `/tmp` with no classpath env: Engine ready
   and agent Sessions started/list completed. `make test` passes 55 C + 20 Java
   tests (75 total); smoke clean; version 0.18.1.
+
+- **2026-12-16 — 0.18.1 build dependency + live restart verification.**
+  Added `Makefile` as an object-file prerequisite so version-only bumps
+  recompile C objects with the new `RH_VERSION`. Restarted the live user
+  ReichIDE with the fixed build from the original CWD `/home/reich/projects`
+  (no classpath env): reopened default workspace `Java Game`, Engine ready,
+  clicking Sessions started real `opencode acp` and listed the existing
+  session. `make test` passes 55 C + 20 Java tests (75 total); smoke clean;
+  version 0.18.1.
