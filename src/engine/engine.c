@@ -17,8 +17,10 @@
 #include <gio/gio.h>
 #include <gio/gunixinputstream.h>
 #include <json-glib/json-glib.h>
+#include <limits.h>
 #include <signal.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "reichide/core/util.h"
 
@@ -90,36 +92,105 @@ char *rh_engine_find_java(void) {
     return g_strdup("/usr/bin/java");
 }
 
+static gboolean regular_file_exists(const char *path) {
+    return path != NULL && g_file_test(path, G_FILE_TEST_IS_REGULAR);
+}
+
+/* Build "<classes_dir>:<gson>" when both a compiled engine tree and gson
+ * exist relative to @build_dir (the build/ directory beside the binary). */
+static char *dev_classpath_from_build_dir(const char *build_dir) {
+    if (build_dir == NULL || build_dir[0] == '\0') {
+        return NULL;
+    }
+    char *classes = g_build_filename(build_dir, "engine-classes", NULL);
+    char *main_class = g_build_filename(
+        classes, "org", "reicharch", "ide", "engine", "EngineMain.class", NULL);
+    char *gson_parent = g_build_filename(build_dir, "..", "engine", "lib",
+                                         "gson-2.10.jar", NULL);
+    char *gson_beside = g_build_filename(build_dir, "engine", "lib",
+                                         "gson-2.10.jar", NULL);
+    const char *gson = regular_file_exists(gson_parent) ? gson_parent
+                        : regular_file_exists(gson_beside) ? gson_beside
+                                                           : NULL;
+    char *result = NULL;
+    if (regular_file_exists(main_class) && gson != NULL) {
+        result = g_strdup_printf("%s:%s", classes, gson);
+    }
+    g_free(classes);
+    g_free(main_class);
+    g_free(gson_parent);
+    g_free(gson_beside);
+    return result;
+}
+
 char *rh_engine_default_classpath(void) {
     const char *env = g_getenv("REICHIDE_ENGINE_CLASSPATH");
     if (env != NULL && env[0] != '\0') {
         return g_strdup(env);
     }
-    /* Installed layout (make install). */
-    const char *installed =
-        "/usr/local/lib/reichide/reichide-engine.jar:"
-        "/usr/local/lib/reichide/gson-2.10.jar";
-    /* Development layout relative to the current directory (make smoke). */
-    if (g_file_test("build/engine-classes/org/reicharch/ide/engine/EngineMain.class",
-                    G_FILE_TEST_EXISTS)) {
-        char *cwd = g_get_current_dir();
-        char *classes = g_build_filename(cwd, "build", "engine-classes",
-                                         NULL);
-        char *gson = g_build_filename(cwd, "engine", "lib", "gson-2.10.jar",
-                                      NULL);
-        char *cp = g_strdup_printf("%s:%s", classes, gson);
-        g_free(cwd);
-        g_free(classes);
-        g_free(gson);
-        return cp;
+    /* Development layout relative to the executable, so launching from a
+     * .desktop entry or any working directory still finds the build tree. */
+    char exe_path[PATH_MAX];
+    ssize_t exe_len = readlink("/proc/self/exe", exe_path,
+                               sizeof(exe_path) - 1);
+    if (exe_len > 0) {
+        exe_path[exe_len] = '\0';
+        char *exe_dir = g_path_get_dirname(exe_path);
+        char *cp = dev_classpath_from_build_dir(exe_dir);
+        if (cp == NULL) {
+            /* Also support a binary placed at the repository root. */
+            char *build_dir = g_build_filename(exe_dir, "build", NULL);
+            cp = dev_classpath_from_build_dir(build_dir);
+            g_free(build_dir);
+        }
+        g_free(exe_dir);
+        if (cp != NULL) {
+            return cp;
+        }
     }
-    return g_strdup(installed);
+    /* Development layout relative to the current directory (tests/smoke). */
+    char *cwd = g_get_current_dir();
+    char *cwd_build = g_build_filename(cwd, "build", NULL);
+    char *cwd_cp = dev_classpath_from_build_dir(cwd_build);
+    g_free(cwd_build);
+    g_free(cwd);
+    if (cwd_cp != NULL) {
+        return cwd_cp;
+    }
+    /* Installed layout (make install). */
+    return g_strdup("/usr/local/lib/reichide/reichide-engine.jar:"
+                    "/usr/local/lib/reichide/gson-2.10.jar");
 }
 
 /* ---- pending callback table ------------------------------------------ */
 
 static void pending_free(gpointer data) {
     g_free(data);
+}
+
+/* Complete every in-flight request with an error so UI state machines never
+ * wait forever after the engine exits. Callbacks run from a snapshot so they
+ * may freely start a new engine or issue requests. */
+static void fail_pending(RhEngine *self, const char *message) {
+    if (self->pending == NULL || g_hash_table_size(self->pending) == 0) {
+        return;
+    }
+    GPtrArray *calls = g_ptr_array_new_with_free_func(pending_free);
+    GHashTableIter iter;
+    gpointer key = NULL;
+    gpointer value = NULL;
+    g_hash_table_iter_init(&iter, self->pending);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+        g_hash_table_iter_steal(&iter);
+        g_ptr_array_add(calls, value);
+    }
+    for (guint i = 0; i < calls->len; i++) {
+        PendingCall *call = g_ptr_array_index(calls, i);
+        if (call->callback != NULL) {
+            call->callback(self, FALSE, NULL, message, call->user_data);
+        }
+    }
+    g_ptr_array_unref(calls);
 }
 
 /* ---- line parsing / dispatch ----------------------------------------- */
@@ -258,12 +329,14 @@ static gboolean on_stdout_ready(GIOChannel *channel, GIOCondition condition,
         self->watch_id = 0;
         self->running = FALSE;
         emit_exited(self, "eof");
+        fail_pending(self, "Engine process exited");
         return G_SOURCE_REMOVE;
     }
     if (!read_available(self)) {
         self->watch_id = 0;
         self->running = FALSE;
         emit_exited(self, "eof");
+        fail_pending(self, "Engine process exited");
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
@@ -285,12 +358,48 @@ RhEngine *rh_engine_new(RhEngineEventFunc event_cb, gpointer event_user_data) {
 gboolean rh_engine_start(RhEngine *self, GError **error) {
     g_return_val_if_fail(self != NULL, FALSE);
     if (self->process != NULL) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    "Engine already started");
-        return FALSE;
+        gboolean exited = g_subprocess_get_if_exited(self->process) ||
+                          g_subprocess_get_if_signaled(self->process);
+        if (self->running && !exited) {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                        "Engine already started");
+            return FALSE;
+        }
+        /* Previous engine exited (or its stdout closed): tear down the stale
+         * GSubprocess/channel so a later request can restart it. */
+        if (self->watch_id != 0) {
+            g_source_remove(self->watch_id);
+            self->watch_id = 0;
+        }
+        if (self->stdout_channel != NULL) {
+            g_io_channel_unref(self->stdout_channel);
+            self->stdout_channel = NULL;
+        }
+        if (!exited && g_subprocess_get_identifier(self->process) != NULL) {
+            g_subprocess_force_exit(self->process);
+        }
+        g_subprocess_wait(self->process, NULL, NULL);
+        g_clear_object(&self->process);
+        self->running = FALSE;
+        g_string_truncate(self->read_buf, 0);
     }
     char *java = rh_engine_find_java();
     char *classpath = rh_engine_default_classpath();
+    char **entries = g_strsplit(classpath, G_SEARCHPATH_SEPARATOR_S, -1);
+    for (guint i = 0; entries[i] != NULL; i++) {
+        if (entries[i][0] == '\0') {
+            continue;
+        }
+        if (!g_file_test(entries[i], G_FILE_TEST_EXISTS)) {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                        "Engine classpath entry missing: %s", entries[i]);
+            g_strfreev(entries);
+            g_free(java);
+            g_free(classpath);
+            return FALSE;
+        }
+    }
+    g_strfreev(entries);
     const char *argv[] = {
         java, ENGINE_XMS, ENGINE_XMX, "-cp", classpath, ENGINE_MAIN_CLASS, NULL,
     };

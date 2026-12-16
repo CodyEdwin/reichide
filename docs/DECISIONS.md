@@ -376,3 +376,22 @@ per card. Permission cards include the details before decision buttons. Agent
 `fs/write_text_file` events refresh the project tree for paths inside the
 active project; clean open tabs reload through the editor/LSP bridge, while
 dirty tabs are never overwritten and produce an explicit warning note.
+
+
+## ADR-024: Engine discovery by executable path and safe restart after exit (2026-12-16)
+
+**Decision:** Development builds must not depend on the caller's working
+directory. `rh_engine_default_classpath` resolves `build/engine-classes` and
+`build/../engine/lib/gson-2.10.jar` from `/proc/self/exe`, with CWD-relative
+dev layout and `/usr/local/lib/reichide` installed layout as fallbacks; env
+`REICHIDE_ENGINE_CLASSPATH` still overrides. Before spawning, every non-empty
+classpath entry must exist or startup fails with the missing path.
+
+The GC process wrapper owns an exited child until the next start: on stdout
+EOF the client sets running false, emits `engine.exited`, and fails every
+in-flight callback with `Engine process exited` from a snapshot (callbacks may
+issue new requests). `rh_engine_start` treats a not-running/exited
+GSubprocess as stale and clears its watch, channel, reaped child and partial
+read buffer before spawning; a live process still returns "Engine already
+started". This lets the UI and agent retry automatically instead of looping on
+`Agent start failed: engine unavailable`.

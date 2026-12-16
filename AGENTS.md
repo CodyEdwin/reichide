@@ -179,3 +179,6 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   context (resource link + embedded selection resource + line-range header),
   shared permission/tool detail cards with bounded trimmed diffs and rawInput,
   tree refresh/dirty-tab warning on agent file writes.
+- 0.18.1 — engine client exe-relative dev classpath discovery, classpath entry
+  validation before spawn, pending callback failure on engine exit, and clean
+  restart of the Java engine after an exit.

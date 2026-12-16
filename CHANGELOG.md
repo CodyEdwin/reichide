@@ -2,6 +2,30 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.18.1 — 2026-12-16
+
+- **Engine startup from any working directory.** `rh_engine_default_classpath`
+  now resolves the development layout (`engine-classes` + `gson` beside the
+  executable's `build/` directory) relative to `/proc/self/exe`, with CWD and
+  installed-layout fallbacks. Launching `build/reichide` from a desktop
+  launcher, `/home/reich/projects`, or another directory no longer spawns Java
+  with a missing installed jar and immediately loses the engine.
+  `rh_engine_start` validates every classpath entry up front and reports the
+  missing path instead of silently exiting.
+- **Engine restart and pending-call cleanup.** When the Java engine exits, the
+  client fails all in-flight callbacks with `Engine process exited` and lets
+  the next `rh_engine_start` clear the stale exited `GSubprocess`/channel and
+  start a replacement. This fixes the follow-on `Cannot start engine: Engine
+  already started` / `Agent start failed: engine unavailable` loop after any
+  engine exit.
+- **Tests and verification.** `test_engine_client` now verifies exe-relative
+  classpath discovery with `REICHIDE_ENGINE_CLASSPATH` unset and CWD changed to
+  `/tmp`, and simulates a dying engine (pending ping fails cleanly, then a
+  replacement engine starts and answers ping). Live-verified launching
+  `build/reichide` from `/tmp` with no classpath environment: Engine status
+  ready, agent spawned and listed sessions. `make test` passes 55 C + 20 Java
+  tests (75 total); smoke clean; version 0.18.1.
+
 ## 0.18.0 — 2026-12-16
 
 - **OpenCode session history and resume.** Engine `agent.listSessions` wraps

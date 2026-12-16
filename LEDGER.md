@@ -279,3 +279,20 @@ Append-only narrative of decisions, incidents and verified results.
   file writes created/refreshed tree entries, dirty tab warned without reload,
   and Sessions resumed `Fix greeting bug` with title and replayed messages.
   `make test` passes 53 C + 20 Java tests (73 total); smoke clean; version 0.18.0.
+
+- **2026-12-16 — 0.18.1 Fix engine startup from arbitrary CWD + restart after exit.**
+  Diagnosed live "Agent start failed: engine unavailable" / Output "Engine
+  process exited" + "Cannot start engine: Engine already started": launching
+  build/reichide from CWD `/home/reich/projects` made
+  `rh_engine_default_classpath()` miss the dev build tree and fall back to
+  missing `/usr/local/lib/reichide` jars, so Java exited immediately; the C
+  client then kept the stale exited GSubprocess and refused all restarts.
+  `engine.c` now discovers the dev classpath relative to
+  `/proc/self/exe` (plus CWD/installed fallbacks), validates each classpath
+  entry before spawn, fails pending callbacks when the child exits, and
+  clears stale process/channel state in `rh_engine_start` for clean restart.
+  Extended `test_engine_client` with exe-relative discovery from `/tmp` with
+  env unset and a fake dying Java then restart+ping test. Live-verified
+  `build/reichide` launched from `/tmp` with no classpath env: Engine ready
+  and agent Sessions started/list completed. `make test` passes 55 C + 20 Java
+  tests (75 total); smoke clean; version 0.18.1.
