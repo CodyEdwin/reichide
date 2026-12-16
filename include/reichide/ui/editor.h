@@ -148,6 +148,19 @@ void rh_editor_show_completions(RhEditor *self,
 void rh_editor_hide_completions(RhEditor *self);
 gboolean rh_editor_completion_visible(const RhEditor *self);
 
+/* Snippet template navigation: after applying a completion template, Tab
+ * (and Shift+Tab) cycles through the placeholder stops in order and finally
+ * places the caret at @exit_char after the snippet (e.g. after `);`). */
+typedef struct {
+    int start_char;
+    int end_char;
+} RhEditorSnippetStop;
+void rh_editor_begin_snippet(RhEditor *self,
+                             const RhEditorSnippetStop *stops, guint n_stops,
+                             int exit_char);
+void rh_editor_end_snippet(RhEditor *self);
+gboolean rh_editor_snippet_active(const RhEditor *self);
+
 /* Select [start_char, end_char) (clamped; reversed bounds accepted) and
  * scroll it into view. Returns FALSE for NULL/invalid editor. */
 gboolean rh_editor_select_range(RhEditor *self, int start_char, int end_char);

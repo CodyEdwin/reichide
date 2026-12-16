@@ -2,6 +2,30 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.21.0 — 2026-12-16
+
+- **Snippet tabstop navigation (Tab / Shift+Tab).** Accepting a parameterized
+  completion now starts a tracked snippet session instead of leaving the caret
+  only inside the first placeholder. `Tab` advances through placeholder stops
+  in tabstop order and finally places the caret at the snippet exit position
+  (after the inserted semicolon), so `System.out.printl` + Enter →
+  `println("");` (caret between quotes) → type `hello` → `Tab` moves after
+  `;` → `Enter` continues on a new indented line. `Shift+Tab` goes back to the
+  previous stop, `Escape`/mouse click/arrow navigation/new snippet ends the
+  session, and TextMarks keep remaining stops aligned through edits.
+- **Snippet metadata.** `core/snippet` results now expose every unique
+  positive stop (`RhSnippetStop[]`, sorted by index) and the `$0`/end exit
+  position (in addition to initial selection), with `GtkTextMark`-backed ranges
+  created by `ui/editor` after additional import edits are applied. Varargs
+  omission, type-aware literals and String-first overload ordering remain.
+- **Tests and verification.** `test_snippet` now asserts stop ranges and exit
+  positions (`println("");` caret 9/exit 12, `max(0, 0)` two stops/exit 9);
+  `make test` passes 59 C + 20 Java tests (79 total); live-verified real jdtls:
+  typing `System.out.prin` + `t`/`l` selected `println(String x)`, Enter
+  inserted `println("");`, typing `hello` + Tab + Enter + `//done` + save
+  produced `System.out.println("hello");` followed by `//done` on the next
+  indented line. Smoke clean; version 0.21.0.
+
 ## 0.20.0 — 2026-12-16
 
 - **Eclipse-style parameterized completion templates.** Engine now advertises

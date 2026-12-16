@@ -18,9 +18,16 @@
 #include <glib.h>
 
 typedef struct {
+    int start;       /* character offset in expanded text */
+    int end;
+} RhSnippetStop;
+
+typedef struct {
     char *text;      /* expanded plain text (newly allocated) */
-    int sel_start;   /* selection start in Unicode characters */
-    int sel_end;     /* selection end in Unicode characters */
+    int sel_start;   /* initial placeholder selection start (Unicode chars) */
+    int sel_end;     /* initial placeholder selection end (Unicode chars) */
+    GArray *stops;   /* RhSnippetStop for each unique positive tabstop, by index */
+    int exit_pos;    /* $0 position or end of expanded text (final Tab stop) */
 } RhSnippetResult;
 
 void rh_snippet_result_clear(RhSnippetResult *result);

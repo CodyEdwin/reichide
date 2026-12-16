@@ -37,6 +37,11 @@ typedef struct {
     int source_index;
 } CompletionEntry;
 
+typedef struct {
+    GtkTextMark *start;
+    GtkTextMark *end;
+} SnippetStopMark;
+
 struct _RhEditor {
     GtkWidget *root;
     GtkWidget *gutter;
@@ -55,6 +60,12 @@ struct _RhEditor {
     GtkWidget *signature_popup;
     GtkWidget *signature_label;
     gboolean programmatic;
+
+    /* active snippet template tabstops */
+    GPtrArray *snippet_stops; /* SnippetStopMark* */
+    GtkTextMark *snippet_exit_mark;
+    int snippet_current_stop;
+    gboolean snippet_active;
 
     /* inline completion popup */
     GtkWidget *completion_popup;
@@ -1207,6 +1218,7 @@ static void on_text_clicked(GtkGestureClick *gesture, int n_press,
     self->hover_target_offset = -1;
     rh_editor_hide_popup(self);
     rh_editor_hide_signature(self);
+    rh_editor_end_snippet(self);
     if (self->completion_showing) {
         rh_editor_hide_completions(self);
     }
@@ -1257,6 +1269,125 @@ static void on_mark_set(GtkTextBuffer *buffer, GtkTextIter *iter,
         }
     }
     notify_cursor(self);
+}
+
+/* ---- snippet template navigation ------------------------------------ */
+
+static void snippet_stop_mark_free(gpointer data) {
+    SnippetStopMark *mark = data;
+    if (mark == NULL) {
+        return;
+    }
+    g_free(mark);
+}
+
+void rh_editor_end_snippet(RhEditor *self) {
+    if (self == NULL) {
+        return;
+    }
+    if (self->snippet_stops != NULL) {
+        if (self->buffer != NULL) {
+            for (guint i = 0; i < self->snippet_stops->len; i++) {
+                SnippetStopMark *mark = g_ptr_array_index(self->snippet_stops, i);
+                if (mark->start != NULL) {
+                    gtk_text_buffer_delete_mark(self->buffer, mark->start);
+                    mark->start = NULL;
+                }
+                if (mark->end != NULL) {
+                    gtk_text_buffer_delete_mark(self->buffer, mark->end);
+                    mark->end = NULL;
+                }
+            }
+        }
+        g_ptr_array_unref(self->snippet_stops);
+        self->snippet_stops = NULL;
+    }
+    if (self->snippet_exit_mark != NULL) {
+        if (self->buffer != NULL) {
+            gtk_text_buffer_delete_mark(self->buffer,
+                                        self->snippet_exit_mark);
+        }
+        self->snippet_exit_mark = NULL;
+    }
+    self->snippet_active = FALSE;
+    self->snippet_current_stop = -1;
+}
+
+static GtkTextMark *snippet_mark_at(RhEditor *self, int char_offset) {
+    int count = gtk_text_buffer_get_char_count(self->buffer);
+    int offset = MAX(0, MIN(char_offset, count));
+    GtkTextIter iter;
+    gtk_text_buffer_get_iter_at_offset(self->buffer, &iter, offset);
+    return gtk_text_buffer_create_mark(self->buffer, NULL, &iter, FALSE);
+}
+
+void rh_editor_begin_snippet(RhEditor *self,
+                             const RhEditorSnippetStop *stops, guint n_stops,
+                             int exit_char) {
+    if (self == NULL || self->buffer == NULL) {
+        return;
+    }
+    rh_editor_end_snippet(self);
+    self->snippet_stops = g_ptr_array_new_with_free_func(
+        snippet_stop_mark_free);
+    for (guint i = 0; i < n_stops; i++) {
+        SnippetStopMark *mark = g_new0(SnippetStopMark, 1);
+        mark->start = snippet_mark_at(self, stops[i].start_char);
+        mark->end = snippet_mark_at(self, stops[i].end_char);
+        g_ptr_array_add(self->snippet_stops, mark);
+    }
+    self->snippet_exit_mark = snippet_mark_at(self, exit_char);
+    self->snippet_current_stop = n_stops > 0 ? 0 : -1;
+    self->snippet_active = TRUE;
+}
+
+gboolean rh_editor_snippet_active(const RhEditor *self) {
+    return self != NULL && self->snippet_active;
+}
+
+static void snippet_select_stop(RhEditor *self, guint index) {
+    if (self->snippet_stops == NULL || index >= self->snippet_stops->len ||
+        self->buffer == NULL) {
+        return;
+    }
+    SnippetStopMark *mark = g_ptr_array_index(self->snippet_stops, index);
+    GtkTextIter start;
+    GtkTextIter end;
+    gtk_text_buffer_get_iter_at_mark(self->buffer, &start, mark->start);
+    gtk_text_buffer_get_iter_at_mark(self->buffer, &end, mark->end);
+    int start_off = gtk_text_iter_get_offset(&start);
+    int end_off = gtk_text_iter_get_offset(&end);
+    rh_editor_select_range(self, start_off, end_off);
+}
+
+static gboolean snippet_advance(RhEditor *self, gboolean backward) {
+    if (!self->snippet_active) {
+        return FALSE;
+    }
+    guint count = self->snippet_stops != NULL ? self->snippet_stops->len : 0;
+    if (backward) {
+        if (self->snippet_current_stop > 0) {
+            self->snippet_current_stop--;
+            snippet_select_stop(self, (guint)self->snippet_current_stop);
+            return TRUE;
+        }
+        return FALSE;
+    }
+    int next = self->snippet_current_stop + 1;
+    if (next < (int)count) {
+        self->snippet_current_stop = next;
+        snippet_select_stop(self, (guint)next);
+        return TRUE;
+    }
+    if (self->snippet_exit_mark != NULL && self->buffer != NULL) {
+        GtkTextIter iter;
+        gtk_text_buffer_get_iter_at_mark(self->buffer, &iter,
+                                         self->snippet_exit_mark);
+        int offset = gtk_text_iter_get_offset(&iter);
+        rh_editor_select_range(self, offset, offset);
+    }
+    rh_editor_end_snippet(self);
+    return TRUE;
 }
 
 /* ---- key handling ---------------------------------------------------- */
@@ -1450,6 +1581,26 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller,
             rh_editor_hide_completions(self);
         }
     }
+    if (self->snippet_active &&
+        (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK)) == 0) {
+        if (keyval == GDK_KEY_Tab) {
+            if ((state & GDK_SHIFT_MASK) != 0) {
+                if (snippet_advance(self, TRUE)) {
+                    return TRUE;
+                }
+            } else if (snippet_advance(self, FALSE)) {
+                return TRUE;
+            }
+        } else if (keyval == GDK_KEY_Escape) {
+            rh_editor_end_snippet(self);
+            return TRUE;
+        } else if (keyval == GDK_KEY_Left || keyval == GDK_KEY_Right ||
+                   keyval == GDK_KEY_Up || keyval == GDK_KEY_Down ||
+                   keyval == GDK_KEY_Home || keyval == GDK_KEY_End ||
+                   keyval == GDK_KEY_Page_Up || keyval == GDK_KEY_Page_Down) {
+            rh_editor_end_snippet(self);
+        }
+    }
     hide_hover_on_edit(self);
     if (self->signature_popup != NULL &&
         gtk_widget_get_visible(self->signature_popup)) {
@@ -1602,6 +1753,13 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     self->popup = NULL;
     self->signature_popup = NULL;
     self->signature_label = NULL;
+    if (self->snippet_stops != NULL) {
+        g_ptr_array_unref(self->snippet_stops);
+        self->snippet_stops = NULL;
+    }
+    self->snippet_exit_mark = NULL;
+    self->snippet_active = FALSE;
+    self->snippet_current_stop = -1;
 }
 
 RhEditor *rh_editor_new(const RhSettings *settings) {
@@ -1690,6 +1848,10 @@ void rh_editor_free(RhEditor *self) {
         g_source_remove(self->gutter_source);
     }
     cancel_hover_timer(self);
+    if (self->snippet_stops != NULL) {
+        g_ptr_array_unref(self->snippet_stops);
+        self->snippet_stops = NULL;
+    }
     if (self->completion_entries != NULL) {
         g_ptr_array_unref(self->completion_entries);
         self->completion_entries = NULL;

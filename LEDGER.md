@@ -347,3 +347,20 @@ Append-only narrative of decisions, incidents and verified results.
   `System.out.println("hello");`; smart typing produced `("x")` from `(` + `"x"`
   + skip-over; tests `make test` passes 59 C + 20 Java (79 total); smoke clean;
   version 0.20.0.
+
+- **2026-12-16 — 0.21.0 Snippet tabstop navigation.**
+  Extended `core/snippet` with `RhSnippetStop` arrays and `exit_pos`; parser
+  now records all unique positive tabstops sorted by index plus `$0`/end exit
+  (quotes collapse caret; final extra-prefix behavior unchanged). Added
+  `rh_editor_begin_snippet`/`rh_editor_end_snippet` using GtkTextMarks for each
+  stop range and an exit mark; Tab/Shift+Tab cycle stops and exit, Escape/
+  click/navigation/new snippet end the session; marks track edits after
+  insertion. `lsp_bridge_apply_completion` converts relative snippet stops to
+  absolute offsets using the additionalTextEdits delta and begins the editor
+  session; non-snippet completions end stale sessions. Live-verified real jdtls
+  (isolated X11): `System.out.prin` → typing `t`, `l` selected
+  `println(String)`; Enter inserted `println("");` caret between quotes;
+  typed `hello`, Tab moved after `;`, Enter opened new indented line, typed
+  `//done`, saved file contained `System.out.println("hello");` and
+  `//done` on the next line. `make test` passes 59 C + 20 Java (79 total);
+  smoke clean; version 0.21.0.

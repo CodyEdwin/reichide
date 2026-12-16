@@ -7,6 +7,12 @@
 #include <string.h>
 
 typedef struct {
+    int index;
+    int start;
+    int end;
+} ParserStop;
+
+typedef struct {
     GString *out;
     int chars;
     int best_index;
@@ -16,6 +22,7 @@ typedef struct {
     gboolean have_zero;
     int zero_start;
     int zero_end;
+    GArray *stops; /* ParserStop, one per unique positive tabstop */
     const char *const *defaults;
     const gboolean *omit;
     guint n_placeholders;
@@ -55,12 +62,32 @@ static void parser_record(SnippetParser *sp, int index, int start, int end) {
         }
         return;
     }
+    if (sp->stops != NULL) {
+        gboolean seen = FALSE;
+        for (guint i = 0; i < sp->stops->len; i++) {
+            ParserStop *existing = &g_array_index(sp->stops, ParserStop, i);
+            if (existing->index == index) {
+                seen = TRUE;
+                break;
+            }
+        }
+        if (!seen) {
+            ParserStop stop = {.index = index, .start = start, .end = end};
+            g_array_append_val(sp->stops, stop);
+        }
+    }
     if (!sp->have_best || index < sp->best_index) {
         sp->have_best = TRUE;
         sp->best_index = index;
         sp->best_start = start;
         sp->best_end = end;
     }
+}
+
+static gint compare_parser_stops(gconstpointer a, gconstpointer b) {
+    const ParserStop *sa = a;
+    const ParserStop *sb = b;
+    return sa->index < sb->index ? -1 : sa->index > sb->index ? 1 : 0;
 }
 
 /* Skip the raw default/choice/transform portion of ${N...} up to its closing
@@ -284,6 +311,11 @@ void rh_snippet_result_clear(RhSnippetResult *result) {
     result->text = NULL;
     result->sel_start = 0;
     result->sel_end = 0;
+    if (result->stops != NULL) {
+        g_array_unref(result->stops);
+        result->stops = NULL;
+    }
+    result->exit_pos = 0;
 }
 
 gboolean rh_snippet_expand(const char *snippet,
@@ -297,12 +329,15 @@ gboolean rh_snippet_expand(const char *snippet,
     out->text = NULL;
     out->sel_start = 0;
     out->sel_end = 0;
+    out->stops = NULL;
+    out->exit_pos = 0;
     if (!g_utf8_validate(snippet, -1, NULL)) {
         return FALSE;
     }
     SnippetParser sp = {
         .out = g_string_new(NULL),
         .best_index = INT_MAX,
+        .stops = g_array_new(FALSE, FALSE, sizeof(ParserStop)),
         .defaults = placeholder_defaults,
         .omit = omit_placeholder,
         .n_placeholders = n_placeholders,
@@ -318,17 +353,23 @@ gboolean rh_snippet_expand(const char *snippet,
         out->sel_end = sp.zero_end;
     } else {
         int fallback = sp.chars;
-        const char *empty = strstr(sp.out->str, "()");
-        if (empty != NULL) {
-            const char *paren = g_strstr_len(sp.out->str, -1, "()");
-            if (paren != NULL) {
-                fallback = (int)g_utf8_strlen(sp.out->str,
-                                              (gssize)(paren - sp.out->str)) + 1;
-            }
+        const char *paren = g_strstr_len(sp.out->str, -1, "()");
+        if (paren != NULL) {
+            fallback = (int)g_utf8_strlen(sp.out->str,
+                                          (gssize)(paren - sp.out->str)) + 1;
         }
         out->sel_start = fallback;
         out->sel_end = fallback;
     }
+    g_array_sort(sp.stops, compare_parser_stops);
+    out->stops = g_array_new(FALSE, FALSE, sizeof(RhSnippetStop));
+    for (guint i = 0; i < sp.stops->len; i++) {
+        ParserStop *ps = &g_array_index(sp.stops, ParserStop, i);
+        RhSnippetStop stop = {.start = ps->start, .end = ps->end};
+        g_array_append_val(out->stops, stop);
+    }
+    g_array_unref(sp.stops);
+    out->exit_pos = sp.have_zero ? sp.zero_start : sp.chars;
     out->text = g_string_free(sp.out, FALSE);
     return TRUE;
 }

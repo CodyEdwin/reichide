@@ -46,7 +46,8 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   `.` and identifiers plus manual Ctrl+Space (fuzzy filtered, Up/Down/Enter/Tab/
   Escape, click to accept), parameterized completion templates
   (`println(String x)` inserts `println("");` with caret between quotes,
-  type-aware argument defaults, varargs, String-first overload selection,
+  type-aware argument defaults, varargs, Tab/Shift+Tab between argument
+  placeholders then out after the semicolon, String-first overload selection,
   postfix completions), smart typing (auto-closing `() [] {} "" ''`,
   selection wrapping, delimiter skip, pair backspace, indented brace Enter),
   automatic mouse-hover docs plus F1 hover, automatic parameter/signature hints

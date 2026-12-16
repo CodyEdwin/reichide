@@ -1798,9 +1798,12 @@ void rh_lsp_bridge_workspace_symbols(RhLspBridge *self, RhEditor *editor,
  * inside the quotes). */
 static char *completion_expand_text(JsonObject *item, const char *raw,
                                     gboolean snippet, int *sel_start,
-                                    int *sel_end) {
+                                    int *sel_end, GArray **out_stops,
+                                    int *out_exit) {
     *sel_start = 0;
     *sel_end = 0;
+    *out_stops = NULL;
+    *out_exit = 0;
     if (raw == NULL) {
         raw = "";
     }
@@ -1808,6 +1811,7 @@ static char *completion_expand_text(JsonObject *item, const char *raw,
         int len = (int)g_utf8_strlen(raw, -1);
         *sel_start = len;
         *sel_end = len;
+        *out_exit = len;
         return g_strdup(raw);
     }
     const char *label = json_object_get_string_member_with_default(
@@ -1829,6 +1833,9 @@ static char *completion_expand_text(JsonObject *item, const char *raw,
                           &expanded)) {
         *sel_start = expanded.sel_start;
         *sel_end = expanded.sel_end;
+        *out_stops = expanded.stops;
+        expanded.stops = NULL;
+        *out_exit = expanded.exit_pos;
         char *text = expanded.text != NULL ? expanded.text : g_strdup("");
         expanded.text = NULL;
         rh_snippet_result_clear(&expanded);
@@ -1853,6 +1860,7 @@ static char *completion_expand_text(JsonObject *item, const char *raw,
     int len = (int)g_utf8_strlen(raw, -1);
     *sel_start = len;
     *sel_end = len;
+    *out_exit = len;
     return g_strdup(raw);
 }
 
@@ -1867,6 +1875,8 @@ gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
         obj, "insertTextFormat", 1) == 2;
     int sel_start = 0;
     int sel_end = 0;
+    GArray *snippet_stops = NULL;
+    int snippet_exit = 0;
     GArray *spans = g_array_new(FALSE, FALSE, sizeof(EditorEditSpan));
     EditorEditSpan main_span = {0};
     gboolean have_main = FALSE;
@@ -1881,7 +1891,8 @@ gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
                 const char *raw = json_object_get_string_member_with_default(
                     te, "newText", "");
                 main_span.text = completion_expand_text(
-                    obj, raw, snippet, &sel_start, &sel_end);
+                    obj, raw, snippet, &sel_start, &sel_end,
+                    &snippet_stops, &snippet_exit);
                 have_main = TRUE;
             }
         }
@@ -1964,7 +1975,8 @@ gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
         main_span.start = cursor - prefix_chars;
         main_span.end = cursor;
         main_span.text = completion_expand_text(
-            obj, insert, snippet, &sel_start, &sel_end);
+            obj, insert, snippet, &sel_start, &sel_end,
+            &snippet_stops, &snippet_exit);
         g_free(text);
         have_main = TRUE;
     }
@@ -2006,5 +2018,25 @@ gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
     }
     g_array_free(spans, TRUE);
     rh_editor_select_range(editor, target_start, target_end);
+    if (snippet) {
+        int base = main_span.start + delta_before;
+        guint count_stops = snippet_stops != NULL ? snippet_stops->len : 0;
+        RhEditorSnippetStop *abs = g_new0(RhEditorSnippetStop,
+                                          count_stops > 0 ? count_stops : 1);
+        for (guint i = 0; i < count_stops; i++) {
+            RhSnippetStop *rel = &g_array_index(snippet_stops,
+                                                RhSnippetStop, i);
+            abs[i].start_char = base + rel->start;
+            abs[i].end_char = base + rel->end;
+        }
+        rh_editor_begin_snippet(editor, abs, count_stops,
+                                base + snippet_exit);
+        g_free(abs);
+    } else {
+        rh_editor_end_snippet(editor);
+    }
+    if (snippet_stops != NULL) {
+        g_array_unref(snippet_stops);
+    }
     return TRUE;
 }

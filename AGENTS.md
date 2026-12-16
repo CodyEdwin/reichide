@@ -191,3 +191,7 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   parameter defaults (`println("")` caret in quotes, `max(0, 0)` selection,
   varargs omission), String-first overload ordering, smart typing pairs/wrap/
   skip/backspace/brace-Enter, and automatic signature-help overlay popup.
+- 0.21.0 — snippet tabstop navigation (Tab/Shift+Tab through GtkTextMark
+  placeholder stops to exit after `);`), with `RhSnippetStop[]`/`exit_pos`
+  metadata from `core/snippet` and session cleanup on navigation/click/new
+  completion.

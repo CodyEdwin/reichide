@@ -459,3 +459,19 @@ request (ordered behind document change sync); results show active
 signature/parameter markers and hide on Escape, Enter, `)` or `;`; manual
 Ctrl+Shift+Space requests the same popup. Completion snippets and smart typing
 also enable postfix/smart semicolon JDT settings.
+
+## ADR-027: Snippet tabstop navigation backed by text marks (2026-12-16)
+
+**Decision:** Snippet expansion reports all unique positive placeholder stops
+(sorted by tabstop index) and the final `$0`/end exit offset in
+`RhSnippetResult`. `lsp_bridge_apply_completion` converts relative stop ranges
+to absolute buffer offsets with the same additionalTextEdits delta used for
+the initial selection, applies all edits, then calls
+`rh_editor_begin_snippet` with `RhEditorSnippetStop[]` and the exit character.
+The editor creates paired `GtkTextMark`s for each stop and one exit mark, so
+edits made while filling an argument keep future stops and the exit aligned
+without manual offset bookkeeping. Tab/Shift+Tab walk stops and finally move to
+the exit (for `println("");` this is after the semicolon); Escape, text click,
+arrow/home/end navigation, and starting another completion end the session and
+delete its marks. Root destruction frees metadata without touching a destroyed
+buffer. Plain completions explicitly end any stale snippet session.

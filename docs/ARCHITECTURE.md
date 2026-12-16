@@ -89,8 +89,11 @@ terminal cwd, agent workspace, file-operation containment) use it.
   characters, filtered with `core/fuzzy`, expanded from JDT snippets with
   type-aware defaults in `core/snippet`, and `lsp_bridge` flushes debounced
   `didChange` edits immediately and queues dependent LSP requests behind the
-  didChange response. Editor smart typing inserts matching bracket/quote pairs,
-  skips closing delimiters, pairs backspace and indents `{}` on Enter.
+  didChange response. Accepted snippet templates start an editor tabstop
+  session backed by GtkTextMark ranges (`RhSnippetStop[]` + `exit_pos`);
+  Tab/Shift+Tab navigate placeholders and finally the exit after `);`.
+  Editor smart typing inserts matching bracket/quote pairs, skips closing
+  delimiters, pairs backspace and indents `{}` on Enter.
 - Agent: `opencode acp` child owned by `AcpService`; saved sessions are listed
   with ACP `session/list` (cursor pages merged in the engine) and resumed with
   `session/load`, whose replayed updates render into a cleared UI transcript;

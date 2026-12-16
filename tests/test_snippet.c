@@ -24,6 +24,10 @@ static void test_placeholder_defaults(void) {
     /* caret between the quotes, not selecting them */
     RH_CHECK_INT_EQ(r.sel_start, 9);
     RH_CHECK_INT_EQ(r.sel_end, 9);
+    RH_CHECK(r.stops != NULL && r.stops->len == 1);
+    RH_CHECK_INT_EQ(((RhSnippetStop *)r.stops->data)[0].start, 9);
+    RH_CHECK_INT_EQ(((RhSnippetStop *)r.stops->data)[0].end, 9);
+    RH_CHECK_INT_EQ(r.exit_pos, 12);
     rh_snippet_result_clear(&r);
 
     const char *max_defaults[] = {"0", "0"};
@@ -32,6 +36,14 @@ static void test_placeholder_defaults(void) {
     RH_CHECK_STR_EQ(r.text, "max(0, 0)");
     RH_CHECK_INT_EQ(r.sel_start, 4);
     RH_CHECK_INT_EQ(r.sel_end, 5);
+    RH_CHECK(r.stops != NULL && r.stops->len == 2);
+    RhSnippetStop *s1 = &g_array_index(r.stops, RhSnippetStop, 0);
+    RhSnippetStop *s2 = &g_array_index(r.stops, RhSnippetStop, 1);
+    RH_CHECK_INT_EQ(s1->start, 4);
+    RH_CHECK_INT_EQ(s1->end, 5);
+    RH_CHECK_INT_EQ(s2->start, 7);
+    RH_CHECK_INT_EQ(s2->end, 8);
+    RH_CHECK_INT_EQ(r.exit_pos, 9);
     rh_snippet_result_clear(&r);
 
     /* Without overrides the embedded parameter names are selected. */
