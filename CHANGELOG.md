@@ -2,6 +2,22 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.11.0 — 2026-12-15
+
+- **Persisted last Gradle task**: launching a task from the chooser or the
+  custom task dialog records the full task text in settings (`[gradle]
+  last_task`) and saves atomically. The task picker shows a top “Re-run:
+  <task>” row (detail “Last Gradle task”), and the Gradle menu / command
+  palette gain **Run Last Task** bound to **F9**; with no previous task it
+  prints a hint to use Run Task. Running the same task again avoids redundant
+  writes.
+- Verified live under Wayland: F9 with no history printed the hint; syncing
+  and running `:hello` persisted `last_task=:hello`; reopening Task chooser
+  showed the 33-item list with `Re-run: :hello` first; after restarting the
+  app, F9 ran `:hello` and Output ended with “Gradle build finished
+  successfully”. `make test` passes 32 C + 20 Java tests; smoke clean;
+  version 0.11.0.
+
 ## 0.10.0 — 2026-12-15
 
 - **JDK discovery RPC** (`jdk.discover`, new `jdk.JdkService`): returns all

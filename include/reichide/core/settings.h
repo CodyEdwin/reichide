@@ -77,6 +77,9 @@ gboolean rh_settings_get_gradle_offline(const RhSettings *self);
 void rh_settings_set_gradle_offline(RhSettings *self, gboolean value);
 const char *rh_settings_get_gradle_jvm_args(const RhSettings *self);
 void rh_settings_set_gradle_jvm_args(RhSettings *self, const char *value);
+/* Last Gradle task text launched (persisted for Run Last Task / F9). */
+const char *rh_settings_get_gradle_last_task(const RhSettings *self);
+void rh_settings_set_gradle_last_task(RhSettings *self, const char *value);
 
 /* ---- agent / opencode ------------------------------------------------- */
 const char *rh_settings_get_opencode_binary(const RhSettings *self);

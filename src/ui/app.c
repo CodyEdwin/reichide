@@ -169,6 +169,19 @@ static void append_output(RhApp *self, const char *text) {
     gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(self->output_view), mark);
 }
 
+static void save_settings_file(RhApp *self) {
+    char *path = rh_settings_default_path();
+    GError *error = NULL;
+    if (!rh_settings_save(self->settings, path, &error)) {
+        GString *msg = g_string_new("==> Could not save settings: ");
+        g_string_append(msg, error != NULL ? error->message : "unknown error");
+        append_output(self, msg->str);
+        g_string_free(msg, TRUE);
+        g_clear_error(&error);
+    }
+    g_free(path);
+}
+
 /* ---- engine ----------------------------------------------------------- */
 
 static const char *engine_state_text(RhApp *self) {
@@ -445,6 +458,11 @@ static void start_gradle_task(RhApp *self, const char *task_text) {
     }
     if (task_text == NULL || task_text[0] == '\0') {
         return;
+    }
+    if (g_strcmp0(rh_settings_get_gradle_last_task(self->settings),
+                  task_text) != 0) {
+        rh_settings_set_gradle_last_task(self->settings, task_text);
+        save_settings_file(self);
     }
     if (!ensure_engine(self)) {
         return;
@@ -1159,6 +1177,11 @@ static void on_gradle_task_activated(const char *id, gpointer user_data) {
         show_gradle_custom_task_dialog(self);
         return;
     }
+    if (g_strcmp0(id, "@last") == 0) {
+        start_gradle_task(self,
+                          rh_settings_get_gradle_last_task(self->settings));
+        return;
+    }
     start_gradle_task(self, id);
 }
 
@@ -1171,6 +1194,13 @@ static void present_gradle_task_picker(RhApp *self) {
     opts.height = 460;
     opts.max_results = 300;
     RhQuickPick *picker = rh_quick_pick_new(self->window, &opts);
+    const char *last_task = rh_settings_get_gradle_last_task(self->settings);
+    if (last_task != NULL && last_task[0] != '\0') {
+        char *last_title = g_strdup_printf("Re-run: %s", last_task);
+        rh_quick_pick_add(picker, "@last", last_title, "Last Gradle task",
+                          last_title);
+        g_free(last_title);
+    }
     if (self->gradle_tasks != NULL) {
         for (guint i = 0; i < self->gradle_tasks->len; i++) {
             RhGradleTask *task = g_ptr_array_index(self->gradle_tasks, i);
@@ -1213,6 +1243,25 @@ static void action_gradle_run(GSimpleAction *action, GVariant *parameter,
         return;
     }
     present_gradle_task_picker(self);
+}
+
+static void action_gradle_rerun(GSimpleAction *action, GVariant *parameter,
+                                gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (self->workspace == NULL) {
+        append_output(self, "==> Open a folder before running Gradle");
+        return;
+    }
+    const char *last = rh_settings_get_gradle_last_task(self->settings);
+    if (last == NULL || last[0] == '\0') {
+        append_output(self,
+                      "==> No previous Gradle task; use Gradle \xE2\x86\x92 "
+                      "Run Task\xE2\x80\xA6");
+        return;
+    }
+    start_gradle_task(self, last);
 }
 
 typedef struct {
@@ -2114,6 +2163,7 @@ static const CommandDef COMMAND_DEFS[] = {
     {"settings", "Open Settings…", "View"},
     {"gradle-sync", "Sync Project", "Gradle"},
     {"gradle-run", "Run Task…", "Gradle"},
+    {"gradle-rerun", "Run Last Task", "Gradle"},
     {"gradle-cancel", "Cancel Build", "Gradle"},
     {"java-hover", "Show Hover", "Java"},
     {"java-definition", "Go to Definition", "Java"},
@@ -3749,6 +3799,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.gradle-sync</attribute></item>"
     "        <item><attribute name='label'>Run Task…</attribute>"
     "          <attribute name='action'>app.gradle-run</attribute></item>"
+    "        <item><attribute name='label'>Run Last Task</attribute>"
+    "          <attribute name='action'>app.gradle-rerun</attribute></item>"
     "        <item><attribute name='label'>Cancel Build</attribute>"
     "          <attribute name='action'>app.gradle-cancel</attribute></item>"
     "      </section>"
@@ -4011,6 +4063,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "settings", .activate = action_settings},
         {.name = "gradle-sync", .activate = action_gradle_sync},
         {.name = "gradle-run", .activate = action_gradle_run},
+        {.name = "gradle-rerun", .activate = action_gradle_rerun},
         {.name = "gradle-cancel", .activate = action_gradle_cancel},
         {.name = "java-hover", .activate = action_java_hover},
         {.name = "java-definition", .activate = action_java_definition},
@@ -4049,6 +4102,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {"app.editor-move-down", "<Alt>Down"},
         {"app.settings", "<Control>comma"},
         {"app.gradle-sync", "<Control><Alt>s"},
+        {"app.gradle-rerun", "F9"},
         {"app.java-hover", "F1"},
         {"app.java-definition", "F12"},
         {"app.java-references", "<Shift>F12"},

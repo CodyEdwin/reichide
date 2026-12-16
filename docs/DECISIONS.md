@@ -213,3 +213,15 @@ the model with a “Custom path” item when needed; dropdown labels omit long
 home paths to avoid expanding the dialog while the path remains visible in
 the entry and is used for RPC params. Engines remain the single source of
 truth for discovery; C never parses filesystem installation metadata itself.
+
+## ADR-016: Persisted last Gradle task with rerun entry points (2026-12-15)
+
+**Decision:** `RhSettings` stores the full last task text (`gradle.last_task`,
+default empty) so arbitrary custom multi-token invocations rerun identically,
+and `start_gradle_task` updates and atomically saves it only when the text
+changes. Three entry points share the same path: **Run Last Task** action
+(Gradle menu, command palette, F9), a top “Re-run: <task>” row in the task
+chooser (`@last` sentinel id alongside `@custom`), and the chooser/custom
+dialog themselves. With no recorded task the action prints guidance instead
+of guessing or triggering a sync; rerun still respects the current
+workspace/build settings through the normal `gradle.run` request.

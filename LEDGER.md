@@ -146,3 +146,14 @@ Append-only narrative of decisions, incidents and verified results.
   expansion by shortening dropdown labels to version/source/vendor instead of
   full paths. `make test` passes 32 C + 20 Java tests; smoke clean; version
   0.10.0.
+
+- **2026-12-15 — 0.11.0 persisted Gradle rerun.** Added
+  `gradle.last_task` setting (default, clone/free/load/save, roundtrip test),
+  recorded in `start_gradle_task` with atomic settings save only on change;
+  added Re-run: <task> `@last` row to the task picker, Gradle menu and command
+  palette **Run Last Task** action with F9 accelerator, and explicit output
+  hint when no prior task exists. Live-verified under Wayland: F9 without
+  history printed hint; running :hello wrote `last_task=:hello`; chooser showed
+  33 items with Re-run first; restart + F9 reran :hello and build finished
+  successfully. `make test` passes 32 C + 20 Java tests; smoke clean; version
+  0.11.0.

@@ -39,7 +39,9 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   the last sync (name/path/group/description, multi-project supported) with a
   Custom task… entry for arbitrary task names/arguments; the first Run Task
   auto-syncs the project when no task cache exists yet, and stale sync results
-  after a workspace switch are ignored.
+  after a workspace switch are ignored. The last launched task is persisted
+  and shown as a Re-run row plus **Run Last Task (F9)** in the Gradle menu and
+  command palette.
 - **OpenCode agent (ACP)**: integrated right-hand chat panel talking to
   `opencode acp` through the engine's ACP client — lazy start, streaming
   messages/thoughts, tool-call and plan cards, permission prompts, model /

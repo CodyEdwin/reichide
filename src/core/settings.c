@@ -42,6 +42,7 @@ struct _RhSettings {
     char *java_home;
     gboolean gradle_offline;
     char *gradle_jvm_args;
+    char *gradle_last_task;
     /* agent */
     char *opencode_binary;
     gboolean agent_enabled;
@@ -97,6 +98,7 @@ RhSettings *rh_settings_new(void) {
     self->java_home = g_strdup("");
     self->gradle_offline = FALSE;
     self->gradle_jvm_args = g_strdup("");
+    self->gradle_last_task = g_strdup("");
 
     self->opencode_binary = g_strdup("opencode");
     self->agent_enabled = TRUE;
@@ -131,6 +133,7 @@ RhSettings *rh_settings_clone(const RhSettings *self) {
     copy->java_home = g_strdup(self->java_home);
     copy->gradle_offline = self->gradle_offline;
     copy->gradle_jvm_args = g_strdup(self->gradle_jvm_args);
+    copy->gradle_last_task = g_strdup(self->gradle_last_task);
     copy->opencode_binary = g_strdup(self->opencode_binary);
     copy->agent_enabled = self->agent_enabled;
     copy->agent_auto_approve = self->agent_auto_approve;
@@ -152,6 +155,7 @@ void rh_settings_free(RhSettings *self) {
     g_free(self->gradle_home);
     g_free(self->java_home);
     g_free(self->gradle_jvm_args);
+    g_free(self->gradle_last_task);
     g_free(self->opencode_binary);
     g_free(self->agent_model);
     g_free(self->agent_mode);
@@ -237,6 +241,7 @@ gboolean rh_settings_load(RhSettings *self, const char *path, GError **error) {
     load_string(kf, GROUP_GRADLE, "java_home", &self->java_home);
     load_bool(kf, GROUP_GRADLE, "offline", &self->gradle_offline);
     load_string(kf, GROUP_GRADLE, "jvm_args", &self->gradle_jvm_args);
+    load_string(kf, GROUP_GRADLE, "last_task", &self->gradle_last_task);
 
     load_string(kf, GROUP_AGENT, "opencode_binary",
                 &self->opencode_binary);
@@ -301,6 +306,8 @@ gboolean rh_settings_save(const RhSettings *self, const char *path,
                            self->gradle_offline);
     g_key_file_set_string(kf, GROUP_GRADLE, "jvm_args",
                           self->gradle_jvm_args);
+    g_key_file_set_string(kf, GROUP_GRADLE, "last_task",
+                          self->gradle_last_task);
 
     g_key_file_set_string(kf, GROUP_AGENT, "opencode_binary",
                           self->opencode_binary);
@@ -432,6 +439,12 @@ const char *rh_settings_get_gradle_jvm_args(const RhSettings *self) {
 }
 void rh_settings_set_gradle_jvm_args(RhSettings *self, const char *value) {
     set_string(&self->gradle_jvm_args, value);
+}
+const char *rh_settings_get_gradle_last_task(const RhSettings *self) {
+    return self->gradle_last_task;
+}
+void rh_settings_set_gradle_last_task(RhSettings *self, const char *value) {
+    set_string(&self->gradle_last_task, value);
 }
 
 /* ---- agent / opencode ------------------------------------------------- */

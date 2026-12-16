@@ -56,7 +56,8 @@ settings-dialog handle and discovery results, and engine; tabs own their
 ## Data formats
 
 - Settings: `~/.config/reichide/settings.ini` (GKeyFile groups `general`,
-  `editor`, `gradle`, `agent`, `jdtls`, `window`), written atomically.
+  `editor`, `gradle`, `agent`, `jdtls`, `window`), written atomically;
+  `gradle.last_task` remembers the last launched task text for F9 / Re-run.
 - Engine protocol: `docs/PROTOCOL.md` (one compact JSON object per line).
 - Agent: `opencode acp` child owned by `AcpService`; conversations live only
   in the UI transcript, sessions are resumeable inside opencode's own state.

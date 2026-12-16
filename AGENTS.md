@@ -151,3 +151,5 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   Run Task, custom task entry, stale-sync workspace guard.
 - 0.10.0 — jdk.discover RPC + async detected Gradle/JDK selectors in Settings
   with recommended-JDK marker, custom path sync, generation-guarded callbacks.
+- 0.11.0 — persisted last Gradle task, Re-run chooser row, Run Last Task
+  action/command (F9), no-op writes when unchanged.
