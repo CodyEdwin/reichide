@@ -2,6 +2,30 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.12.0 — 2026-12-15
+
+- **Gradle run arguments**: added pure `core/argv` shell-like tokenizer
+  (whitespace, single/double quotes, backslash escapes, no shell expansion)
+  with unit tests. The custom Gradle task dialog is now a clear two-field
+  form — **Tasks** (e.g. `hello`, `build test`) and **Gradle arguments**
+  (e.g. `--info --stacktrace -Pkey=value`) — with inline validation and an
+  error style; tasks and args are tokenized separately and sent as `tasks`
+  and `args` arrays to `gradle.run`, which the Tooling backend forwards to
+  `BuildLauncher.withArguments` alongside tasks/offline/JVM settings.
+- Added **Gradle → Run Task with Arguments…** menu and command-palette action;
+  the picker’s custom row and task runs share the same path.
+- Last-run command now persists both `last_task` and `last_args` in settings,
+  so the chooser’s Re-run row shows the full invocation (e.g. `:hello --info`)
+  and **Run Last Task (F9)** replays both tasks and arguments. Running the
+  same combination avoids redundant writes.
+- Engine integration test now passes `args: ["--info"]` to a real Gradle run
+  and asserts verbose `--info` output plus task output. Live-verified under
+  Wayland: entered `hello` + `--info --offline`, Gradle emitted verbose
+  `--info` lines and finished successfully; validation kept the dialog open
+  with “Enter at least one Gradle task.” when Tasks was empty; settings stored
+  both `last_task` and `last_args`. `make test` passes 35 C + 20 Java tests;
+  smoke clean; version 0.12.0.
+
 ## 0.11.0 — 2026-12-15
 
 - **Persisted last Gradle task**: launching a task from the chooser or the

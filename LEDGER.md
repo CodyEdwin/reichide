@@ -157,3 +157,17 @@ Append-only narrative of decisions, incidents and verified results.
   33 items with Re-run first; restart + F9 reran :hello and build finished
   successfully. `make test` passes 32 C + 20 Java tests; smoke clean; version
   0.11.0.
+
+- **2026-12-15 — 0.12.0 Gradle run arguments.** Added `core/argv.h/.c` +
+  `test_argv` (shell-like tokenizer with quote/escape and error tests),
+  `settings.gradle.last_args` plus roundtrip assertions, refactored custom
+  Gradle task dialog into validated Tasks + Gradle arguments fields with
+  `rh-dialog-error` CSS, added **Run Task with Arguments…** menu/command
+  action, extended `start_gradle_task` to tokenize tasks and args separately
+  and send `args` array to `gradle.run`, persisted both last_task and
+  last_args for Re-run row/F9. Extended Java `testGradleSyncAndRun` to pass
+  `--info` and assert verbose output. Live-verified under Wayland: two-field
+  dialog filled `hello` + `--info --offline`, Gradle emitted verbose --info
+  lines and finished successfully; empty Tasks showed inline validation
+  without closing; settings stored both fields. `make test` passes 35 C +
+  20 Java tests; smoke clean; version 0.12.0.

@@ -225,3 +225,21 @@ chooser (`@last` sentinel id alongside `@custom`), and the chooser/custom
 dialog themselves. With no recorded task the action prints guidance instead
 of guessing or triggering a sync; rerun still respects the current
 workspace/build settings through the normal `gradle.run` request.
+
+## ADR-017: Explicit Gradle task and argument fields with argv tokenization (2026-12-15)
+
+**Decision:** Gradle CLI arguments (for example `--info`, `--stacktrace`,
+`-Pkey=value`, `-x test`) are a first-class per-run input rather than being
+guessed from task text, because options such as `-x test` take separate
+values and cannot be classified safely by leading `-`. `core/argv` provides
+a pure shell-like tokenizer matching the Java engine's `util.Argv` semantics
+(whitespace, single quotes, double quotes with `\"`/`\\`, backslash outside
+quotes; no expansion/execution) and errors on unterminated quotes. The
+custom task dialog has separate Tasks and Gradle arguments entries with
+inline validation; tasks and args are tokenized separately and sent as
+`tasks` and optional `args` arrays to `gradle.run`. The Tooling backend
+already forwards `args` (plus `--offline` when enabled) to
+`LongRunningOperation.withArguments`, so Gradle semantics remain authoritative.
+Settings persist `gradle.last_task` and `gradle.last_args`; the picker Re-run
+row and F9 replay both. Engine tests assert a real Gradle run with
+`args: ["--info"]` emits verbose output.

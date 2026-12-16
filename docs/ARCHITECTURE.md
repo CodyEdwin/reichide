@@ -5,7 +5,7 @@
 ```
 reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
   ui/ editor/tree/settings/theme                    protocol/ dispatcher
-  core/ util/settings/workspace/syntax/textedit/fuzzy gradle/ (isolated Tooling loader)
+  core/ util/settings/workspace/syntax/textedit/fuzzy/argv gradle/ (isolated Tooling loader)
   engine/ client (GIOChannel watch, no threads)     lsp/ (jdtls)  agent/ (opencode ACP)
                                                                  │
                                                     Gradle Tooling API daemon
@@ -31,7 +31,7 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 
 | Package | Files | Responsibility |
 | --- | --- | --- |
-| `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy | pure GLib modules; no GTK; unit-tested |
+| `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy, argv | pure GLib modules; no GTK; unit-tested |
 | `engine` | engine.c | spawn Java engine, line framing, pending response table, event dispatch |
 | `ui` | theme, editor, project_tree, settings_dialog, find_replace, search_panel, problems_panel, quick_pick, quick_open, lsp_bridge, agent_panel, app | GTK4 widgets, controller, find/search/problems/quick-pick/LSP/ACP glue |
 
@@ -57,7 +57,8 @@ settings-dialog handle and discovery results, and engine; tabs own their
 
 - Settings: `~/.config/reichide/settings.ini` (GKeyFile groups `general`,
   `editor`, `gradle`, `agent`, `jdtls`, `window`), written atomically;
-  `gradle.last_task` remembers the last launched task text for F9 / Re-run.
+  `gradle.last_task` and `gradle.last_args` remember the last launched task
+  and extra Gradle arguments for F9 / Re-run.
 - Engine protocol: `docs/PROTOCOL.md` (one compact JSON object per line).
 - Agent: `opencode acp` child owned by `AcpService`; conversations live only
   in the UI transcript, sessions are resumeable inside opencode's own state.

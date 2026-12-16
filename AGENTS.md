@@ -153,3 +153,6 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   with recommended-JDK marker, custom path sync, generation-guarded callbacks.
 - 0.11.0 — persisted last Gradle task, Re-run chooser row, Run Last Task
   action/command (F9), no-op writes when unchanged.
+- 0.12.0 — core/argv tokenizer, two-field Tasks/Gradle arguments run dialog,
+  Run Task with Arguments action, persisted last_args and rerun of args,
+  engine test passing --info to real Gradle.

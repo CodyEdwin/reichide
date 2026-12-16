@@ -23,6 +23,7 @@ static void test_defaults_and_clamping(void) {
     RH_CHECK_STR_EQ(rh_settings_get_gradle_home(s), "");
     RH_CHECK_STR_EQ(rh_settings_get_java_home(s), "");
     RH_CHECK_STR_EQ(rh_settings_get_gradle_last_task(s), "");
+    RH_CHECK_STR_EQ(rh_settings_get_gradle_last_args(s), "");
     RH_CHECK(!rh_settings_get_gradle_offline(s));
     RH_CHECK_STR_EQ(rh_settings_get_opencode_binary(s), "opencode");
     RH_CHECK(rh_settings_get_agent_enabled(s));
@@ -76,7 +77,8 @@ static void test_roundtrip_and_clone(void) {
     rh_settings_set_java_home(a, "/opt/jdk");
     rh_settings_set_gradle_offline(a, TRUE);
     rh_settings_set_gradle_jvm_args(a, "-Xmx2g");
-    rh_settings_set_gradle_last_task(a, ":build --stacktrace");
+    rh_settings_set_gradle_last_task(a, ":build test");
+    rh_settings_set_gradle_last_args(a, "--info --stacktrace");
     rh_settings_set_opencode_binary(a, "/usr/local/bin/opencode");
     rh_settings_set_agent_enabled(a, FALSE);
     rh_settings_set_agent_auto_approve(a, TRUE);
@@ -110,8 +112,9 @@ static void test_roundtrip_and_clone(void) {
     RH_CHECK_STR_EQ(rh_settings_get_java_home(b), "/opt/jdk");
     RH_CHECK(rh_settings_get_gradle_offline(b));
     RH_CHECK_STR_EQ(rh_settings_get_gradle_jvm_args(b), "-Xmx2g");
-    RH_CHECK_STR_EQ(rh_settings_get_gradle_last_task(b),
-                    ":build --stacktrace");
+    RH_CHECK_STR_EQ(rh_settings_get_gradle_last_task(b), ":build test");
+    RH_CHECK_STR_EQ(rh_settings_get_gradle_last_args(b),
+                    "--info --stacktrace");
     RH_CHECK_STR_EQ(rh_settings_get_opencode_binary(b),
                     "/usr/local/bin/opencode");
     RH_CHECK(!rh_settings_get_agent_enabled(b));

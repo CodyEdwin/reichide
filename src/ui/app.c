@@ -20,6 +20,7 @@
  */
 #include "reichide/ui/app.h"
 
+#include "reichide/core/argv.h"
 #include "reichide/core/settings.h"
 #include "reichide/core/util.h"
 #include "reichide/core/workspace.h"
@@ -130,7 +131,8 @@ static void open_file(RhApp *self, const char *path);
 static void set_workspace(RhApp *self, const char *path);
 static void show_settings(RhApp *self);
 static gboolean start_gradle_sync(RhApp *self);
-static void start_gradle_task(RhApp *self, const char *task_text);
+static void start_gradle_task(RhApp *self, const char *task_text,
+                              const char *args_text);
 static void present_gradle_task_picker(RhApp *self);
 static void show_gradle_custom_task_dialog(RhApp *self);
 static void save_editor(RhApp *self, RhEditor *editor);
@@ -451,52 +453,97 @@ static gboolean start_gradle_sync(RhApp *self) {
     return ok;
 }
 
-static void start_gradle_task(RhApp *self, const char *task_text) {
+static void json_array_add_string(JsonArray *array, const char *value) {
+    JsonNode *item = json_node_new(JSON_NODE_VALUE);
+    json_node_set_string(item, value != NULL ? value : "");
+    json_array_add_element(array, item);
+}
+
+static void start_gradle_task(RhApp *self, const char *task_text,
+                              const char *args_text) {
     if (self->workspace == NULL) {
         append_output(self, "==> Open a folder before running Gradle");
         return;
     }
-    if (task_text == NULL || task_text[0] == '\0') {
+    char *clean_tasks = rh_strdup_trim(task_text != NULL ? task_text : "");
+    char *clean_args = rh_strdup_trim(args_text != NULL ? args_text : "");
+    GError *parse_error = NULL;
+    GPtrArray *task_tokens = rh_argv_split(clean_tasks, &parse_error);
+    if (task_tokens == NULL) {
+        char *msg = g_strdup_printf("==> Invalid Gradle tasks: %s",
+                                     parse_error != NULL
+                                         ? parse_error->message : "parse error");
+        append_output(self, msg);
+        g_free(msg);
+        g_clear_error(&parse_error);
+        g_free(clean_tasks);
+        g_free(clean_args);
+        return;
+    }
+    if (task_tokens->len == 0) {
+        append_output(self, "==> Enter at least one Gradle task");
+        g_ptr_array_unref(task_tokens);
+        g_free(clean_tasks);
+        g_free(clean_args);
+        return;
+    }
+    GPtrArray *arg_tokens = rh_argv_split(clean_args, &parse_error);
+    if (arg_tokens == NULL) {
+        char *msg = g_strdup_printf("==> Invalid Gradle arguments: %s",
+                                     parse_error != NULL
+                                         ? parse_error->message : "parse error");
+        append_output(self, msg);
+        g_free(msg);
+        g_clear_error(&parse_error);
+        g_ptr_array_unref(task_tokens);
+        g_free(clean_tasks);
+        g_free(clean_args);
         return;
     }
     if (g_strcmp0(rh_settings_get_gradle_last_task(self->settings),
-                  task_text) != 0) {
-        rh_settings_set_gradle_last_task(self->settings, task_text);
+                  clean_tasks) != 0 ||
+        g_strcmp0(rh_settings_get_gradle_last_args(self->settings),
+                  clean_args) != 0) {
+        rh_settings_set_gradle_last_task(self->settings, clean_tasks);
+        rh_settings_set_gradle_last_args(self->settings, clean_args);
         save_settings_file(self);
     }
     if (!ensure_engine(self)) {
+        g_ptr_array_unref(task_tokens);
+        g_ptr_array_unref(arg_tokens);
+        g_free(clean_tasks);
+        g_free(clean_args);
         return;
     }
     JsonObject *params = build_gradle_params(self);
     JsonArray *tasks = json_array_new();
-    /* Split on whitespace: task names/args in one simple entry; extra CLI
-     * flags belong in Gradle arguments, but accepting multiple task names is
-     * convenient. */
-    char **parts = g_strsplit_set(task_text, " \t", -1);
-    for (int i = 0; parts[i] != NULL; i++) {
-        const char *p = parts[i];
-        if (p[0] == '\0') {
-            continue;
-        }
-        JsonNode *item = json_node_new(JSON_NODE_VALUE);
-        json_node_set_string(item, p);
-        json_array_add_element(tasks, item);
-    }
-    g_strfreev(parts);
-    if (json_array_get_length(tasks) == 0) {
-        json_array_unref(tasks);
-        json_object_unref(params);
-        return;
+    for (guint i = 0; i < task_tokens->len; i++) {
+        json_array_add_string(tasks, g_ptr_array_index(task_tokens, i));
     }
     JsonNode *tasks_node = json_node_alloc();
     json_node_init_array(tasks_node, tasks);
     json_array_unref(tasks);
     json_object_set_member(params, "tasks", json_node_copy(tasks_node));
+    json_node_free(tasks_node);
+    if (arg_tokens->len > 0) {
+        JsonArray *args = json_array_new();
+        for (guint i = 0; i < arg_tokens->len; i++) {
+            json_array_add_string(args, g_ptr_array_index(arg_tokens, i));
+        }
+        JsonNode *args_node = json_node_alloc();
+        json_node_init_array(args_node, args);
+        json_array_unref(args);
+        json_object_set_member(params, "args", json_node_copy(args_node));
+        json_node_free(args_node);
+    }
+    g_ptr_array_unref(task_tokens);
+    g_ptr_array_unref(arg_tokens);
+    g_free(clean_tasks);
+    g_free(clean_args);
 
     JsonNode *node = json_node_alloc();
     json_node_init_object(node, params);
     json_object_unref(params);
-    json_node_free(tasks_node);
 
     GError *error = NULL;
     gboolean ok = rh_engine_call(self->engine, "gradle.run", node,
@@ -1109,41 +1156,103 @@ static void action_gradle_cancel(GSimpleAction *action, GVariant *parameter,
     json_node_free(node);
 }
 
+typedef struct {
+    RhApp *app;
+    GtkWindow *window;
+    GtkEntry *tasks_entry;
+    GtkEntry *args_entry;
+    GtkLabel *error_label;
+} GradleTaskDialog;
+
 static void on_run_task_submit(GtkWidget *widget, gpointer user_data) {
     (void)widget;
-    GtkWidget **widgets = user_data; /* [entry, window] */
-    GtkEntry *entry = GTK_ENTRY(widgets[0]);
-    RhApp *self = g_object_get_data(G_OBJECT(widgets[1]), "rh-app");
-    const char *text = gtk_editable_get_text(GTK_EDITABLE(entry));
-    char *copy = g_strdup(text);
-    gtk_window_destroy(GTK_WINDOW(widgets[1]));
-    start_gradle_task(self, copy);
-    g_free(copy);
-}
-
-static void on_run_task_entry_activate(GtkEntry *entry, gpointer user_data) {
-    (void)entry;
-    GtkWidget *window = user_data;
-    GtkWidget *submit = g_object_get_data(G_OBJECT(window), "rh-submit");
-    if (submit != NULL) {
-        g_signal_emit_by_name(submit, "clicked");
+    GradleTaskDialog *dlg = user_data;
+    const char *tasks_text = gtk_editable_get_text(GTK_EDITABLE(dlg->tasks_entry));
+    const char *args_text = gtk_editable_get_text(GTK_EDITABLE(dlg->args_entry));
+    GError *error = NULL;
+    GPtrArray *task_tokens = rh_argv_split(tasks_text, &error);
+    if (task_tokens == NULL) {
+        char *msg = g_strdup_printf("Invalid Gradle tasks: %s",
+                                    error != NULL ? error->message : "parse error");
+        gtk_label_set_text(dlg->error_label, msg);
+        g_free(msg);
+        g_clear_error(&error);
+        return;
     }
+    if (task_tokens->len == 0) {
+        g_ptr_array_unref(task_tokens);
+        gtk_label_set_text(dlg->error_label,
+                           "Enter at least one Gradle task.");
+        gtk_widget_grab_focus(GTK_WIDGET(dlg->tasks_entry));
+        return;
+    }
+    g_ptr_array_unref(task_tokens);
+    GPtrArray *arg_tokens = rh_argv_split(args_text, &error);
+    if (arg_tokens == NULL) {
+        char *msg = g_strdup_printf("Invalid Gradle arguments: %s",
+                                    error != NULL ? error->message : "parse error");
+        gtk_label_set_text(dlg->error_label, msg);
+        g_free(msg);
+        g_clear_error(&error);
+        return;
+    }
+    g_ptr_array_unref(arg_tokens);
+    char *tasks_copy = g_strdup(tasks_text);
+    char *args_copy = g_strdup(args_text);
+    RhApp *app = dlg->app;
+    gtk_window_destroy(dlg->window);
+    start_gradle_task(app, tasks_copy, args_copy);
+    g_free(tasks_copy);
+    g_free(args_copy);
 }
 
 static void show_gradle_custom_task_dialog(RhApp *self) {
+    GradleTaskDialog *dlg = g_new0(GradleTaskDialog, 1);
+    dlg->app = self;
     GtkWidget *dialog = gtk_window_new();
-    gtk_window_set_title(GTK_WINDOW(dialog), "Run Gradle Tasks");
-    gtk_window_set_transient_for(GTK_WINDOW(dialog), self->window);
-    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
-    gtk_window_set_default_size(GTK_WINDOW(dialog), 460, 120);
+    dlg->window = GTK_WINDOW(dialog);
+    gtk_window_set_title(dlg->window, "Run Gradle Task");
+    gtk_window_set_transient_for(dlg->window, self->window);
+    gtk_window_set_modal(dlg->window, TRUE);
+    gtk_window_set_default_size(dlg->window, 540, 190);
+    g_object_set_data_full(G_OBJECT(dialog), "rh-task-dialog", dlg, g_free);
+
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_widget_set_margin_top(box, 14);
     gtk_widget_set_margin_bottom(box, 14);
     gtk_widget_set_margin_start(box, 14);
     gtk_widget_set_margin_end(box, 14);
-    GtkWidget *entry = gtk_entry_new();
-    gtk_editable_set_text(GTK_EDITABLE(entry), "build");
-    gtk_box_append(GTK_BOX(box), entry);
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
+
+    GtkWidget *tasks_label = gtk_label_new("Tasks");
+    gtk_label_set_xalign(GTK_LABEL(tasks_label), 0.0f);
+    dlg->tasks_entry = GTK_ENTRY(gtk_entry_new());
+    gtk_widget_set_hexpand(GTK_WIDGET(dlg->tasks_entry), TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(dlg->tasks_entry), "build");
+    gtk_entry_set_placeholder_text(dlg->tasks_entry,
+                                   "e.g. build, test, :app:hello");
+    gtk_grid_attach(GTK_GRID(grid), tasks_label, 0, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), GTK_WIDGET(dlg->tasks_entry), 1, 0, 1, 1);
+
+    GtkWidget *args_label = gtk_label_new("Gradle arguments");
+    gtk_label_set_xalign(GTK_LABEL(args_label), 0.0f);
+    dlg->args_entry = GTK_ENTRY(gtk_entry_new());
+    gtk_widget_set_hexpand(GTK_WIDGET(dlg->args_entry), TRUE);
+    gtk_entry_set_placeholder_text(
+        dlg->args_entry, "e.g. --info --stacktrace -Pkey=value");
+    gtk_grid_attach(GTK_GRID(grid), args_label, 0, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), GTK_WIDGET(dlg->args_entry), 1, 1, 1, 1);
+    gtk_box_append(GTK_BOX(box), grid);
+
+    dlg->error_label = GTK_LABEL(gtk_label_new(""));
+    gtk_label_set_xalign(dlg->error_label, 0.0f);
+    gtk_label_set_wrap(dlg->error_label, TRUE);
+    gtk_widget_add_css_class(GTK_WIDGET(dlg->error_label),
+                             "rh-dialog-error");
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(dlg->error_label));
+
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(buttons, GTK_ALIGN_END);
     GtkWidget *cancel = gtk_button_new_with_label("Cancel");
@@ -1151,21 +1260,17 @@ static void show_gradle_custom_task_dialog(RhApp *self) {
                              dialog);
     GtkWidget *run = gtk_button_new_with_label("Run");
     gtk_widget_add_css_class(run, "suggested-action");
-    GtkWidget **ctx = g_new0(GtkWidget *, 2);
-    ctx[0] = entry;
-    ctx[1] = dialog;
-    g_object_set_data_full(G_OBJECT(dialog), "rh-ctx", ctx, g_free);
-    g_object_set_data(G_OBJECT(dialog), "rh-app", self);
-    g_object_set_data(G_OBJECT(dialog), "rh-submit", run);
-    g_signal_connect(run, "clicked", G_CALLBACK(on_run_task_submit), ctx);
-    g_signal_connect(entry, "activate",
-                     G_CALLBACK(on_run_task_entry_activate), dialog);
+    g_signal_connect(run, "clicked", G_CALLBACK(on_run_task_submit), dlg);
+    g_signal_connect(dlg->tasks_entry, "activate",
+                     G_CALLBACK(on_run_task_submit), dlg);
+    g_signal_connect(dlg->args_entry, "activate",
+                     G_CALLBACK(on_run_task_submit), dlg);
     gtk_box_append(GTK_BOX(buttons), cancel);
     gtk_box_append(GTK_BOX(buttons), run);
     gtk_box_append(GTK_BOX(box), buttons);
-    gtk_window_set_child(GTK_WINDOW(dialog), box);
-    gtk_window_present(GTK_WINDOW(dialog));
-    gtk_widget_grab_focus(entry);
+    gtk_window_set_child(dlg->window, box);
+    gtk_window_present(dlg->window);
+    gtk_widget_grab_focus(GTK_WIDGET(dlg->tasks_entry));
 }
 
 static void on_gradle_task_activated(const char *id, gpointer user_data) {
@@ -1179,10 +1284,11 @@ static void on_gradle_task_activated(const char *id, gpointer user_data) {
     }
     if (g_strcmp0(id, "@last") == 0) {
         start_gradle_task(self,
-                          rh_settings_get_gradle_last_task(self->settings));
+                          rh_settings_get_gradle_last_task(self->settings),
+                          rh_settings_get_gradle_last_args(self->settings));
         return;
     }
-    start_gradle_task(self, id);
+    start_gradle_task(self, id, "");
 }
 
 static void present_gradle_task_picker(RhApp *self) {
@@ -1195,11 +1301,16 @@ static void present_gradle_task_picker(RhApp *self) {
     opts.max_results = 300;
     RhQuickPick *picker = rh_quick_pick_new(self->window, &opts);
     const char *last_task = rh_settings_get_gradle_last_task(self->settings);
+    const char *last_args = rh_settings_get_gradle_last_args(self->settings);
     if (last_task != NULL && last_task[0] != '\0') {
-        char *last_title = g_strdup_printf("Re-run: %s", last_task);
+        char *command = last_args != NULL && last_args[0] != '\0'
+                            ? g_strdup_printf("%s %s", last_task, last_args)
+                            : g_strdup(last_task);
+        char *last_title = g_strdup_printf("Re-run: %s", command);
         rh_quick_pick_add(picker, "@last", last_title, "Last Gradle task",
                           last_title);
         g_free(last_title);
+        g_free(command);
     }
     if (self->gradle_tasks != NULL) {
         for (guint i = 0; i < self->gradle_tasks->len; i++) {
@@ -1215,9 +1326,9 @@ static void present_gradle_task_picker(RhApp *self) {
             g_free(search);
         }
     }
-    rh_quick_pick_add(picker, "@custom", "Custom task\xE2\x80\xA6",
-                      "Type a task name or arguments",
-                      "custom manual entry task");
+    rh_quick_pick_add(picker, "@custom", "Custom task / arguments\xE2\x80\xA6",
+                      "Tasks and Gradle args (e.g. --info)",
+                      "custom manual entry task arguments --info");
     rh_quick_pick_present(picker, on_gradle_task_activated, self, NULL, NULL);
 }
 
@@ -1261,7 +1372,20 @@ static void action_gradle_rerun(GSimpleAction *action, GVariant *parameter,
                       "Run Task\xE2\x80\xA6");
         return;
     }
-    start_gradle_task(self, last);
+    start_gradle_task(self, last,
+                      rh_settings_get_gradle_last_args(self->settings));
+}
+
+static void action_gradle_custom(GSimpleAction *action, GVariant *parameter,
+                                 gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (self->workspace == NULL) {
+        append_output(self, "==> Open a folder before running Gradle");
+        return;
+    }
+    show_gradle_custom_task_dialog(self);
 }
 
 typedef struct {
@@ -2163,6 +2287,7 @@ static const CommandDef COMMAND_DEFS[] = {
     {"settings", "Open Settings…", "View"},
     {"gradle-sync", "Sync Project", "Gradle"},
     {"gradle-run", "Run Task…", "Gradle"},
+    {"gradle-custom", "Run Task with Arguments…", "Gradle"},
     {"gradle-rerun", "Run Last Task", "Gradle"},
     {"gradle-cancel", "Cancel Build", "Gradle"},
     {"java-hover", "Show Hover", "Java"},
@@ -3799,6 +3924,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.gradle-sync</attribute></item>"
     "        <item><attribute name='label'>Run Task…</attribute>"
     "          <attribute name='action'>app.gradle-run</attribute></item>"
+    "        <item><attribute name='label'>Run Task with Arguments…</attribute>"
+    "          <attribute name='action'>app.gradle-custom</attribute></item>"
     "        <item><attribute name='label'>Run Last Task</attribute>"
     "          <attribute name='action'>app.gradle-rerun</attribute></item>"
     "        <item><attribute name='label'>Cancel Build</attribute>"
@@ -4063,6 +4190,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "settings", .activate = action_settings},
         {.name = "gradle-sync", .activate = action_gradle_sync},
         {.name = "gradle-run", .activate = action_gradle_run},
+        {.name = "gradle-custom", .activate = action_gradle_custom},
         {.name = "gradle-rerun", .activate = action_gradle_rerun},
         {.name = "gradle-cancel", .activate = action_gradle_cancel},
         {.name = "java-hover", .activate = action_java_hover},

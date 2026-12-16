@@ -186,6 +186,7 @@ void rh_theme_apply_css(const RhSettings *settings) {
         ".rh-dialog-list row:selected { background-color: %s; color: #ffffff; }\n"
         ".rh-dialog-title { font-weight: 600; color: %s; }\n"
         ".rh-dialog-detail { color: %s; font-size: 11px; }\n"
+        ".rh-dialog-error { color: #e05a5a; font-size: 11px; }\n"
         ".rh-find-button { padding: 2px 6px; font-size: 11px; min-height: 0; }\n"
         ".rh-find-status { font-size: 11px; color: %s; }\n"
         "popover.rh-find-popover { background-color: %s; border: 1px solid %s; }\n"

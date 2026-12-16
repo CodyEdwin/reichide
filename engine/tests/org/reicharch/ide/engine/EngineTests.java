@@ -483,6 +483,9 @@ public final class EngineTests {
             JsonArray runTasks = new JsonArray();
             runTasks.add("hello");
             runParams.add("tasks", runTasks);
+            JsonArray runArgs = new JsonArray();
+            runArgs.add("--info");
+            runParams.add("args", runArgs);
             JsonObject started = service.run(runParams).getAsJsonObject();
             check(started.get("started").getAsBoolean(), "run starts async");
 
@@ -512,6 +515,9 @@ public final class EngineTests {
             check(success, "hello task succeeded");
             check(output.stream().anyMatch(line -> line.contains("HELLO_FROM_GRADLE")),
                     "task output streamed: " + output);
+            check(output.stream().anyMatch(line -> line.contains("Starting Build")
+                    || line.contains("Operational build model parameters")),
+                    "gradle --info argument passed through: " + output);
 
             // Invalid workspace is INVALID_PARAMS.
             boolean invalid = false;

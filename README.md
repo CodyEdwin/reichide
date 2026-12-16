@@ -37,11 +37,14 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   from the selected Gradle installation, so the engine starts without Gradle.
 - **Gradle tasks**: Run Task… opens a fuzzy chooser over tasks discovered by
   the last sync (name/path/group/description, multi-project supported) with a
-  Custom task… entry for arbitrary task names/arguments; the first Run Task
-  auto-syncs the project when no task cache exists yet, and stale sync results
-  after a workspace switch are ignored. The last launched task is persisted
-  and shown as a Re-run row plus **Run Last Task (F9)** in the Gradle menu and
-  command palette.
+  custom task/arguments entry for arbitrary tasks and Gradle CLI arguments;
+  the first Run Task auto-syncs the project when no task cache exists yet, and
+  stale sync results after a workspace switch are ignored. **Run Task with
+  Arguments…** opens a two-field form where Tasks (`build test`) and Gradle
+  arguments (`--info --stacktrace -Pkey=value`, quotes supported without shell
+  execution) are validated and passed to Gradle as tasks + `withArguments`.
+  The last launched task and its arguments are persisted and shown as a Re-run
+  row plus **Run Last Task (F9)** in the Gradle menu and command palette.
 - **OpenCode agent (ACP)**: integrated right-hand chat panel talking to
   `opencode acp` through the engine's ACP client — lazy start, streaming
   messages/thoughts, tool-call and plan cards, permission prompts, model /
