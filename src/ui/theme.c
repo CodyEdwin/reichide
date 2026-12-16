@@ -180,9 +180,17 @@ void rh_theme_apply_css(const RhSettings *settings) {
         c->border, c->editor_bg,
         c->editor_bg, c->editor_fg,
         c->dim);
-    char *combined = g_strconcat(css, "\n", agent_css, NULL);
+    char *dialog_css = g_strdup_printf(
+        ".rh-dialog-list { background-color: %s; color: %s; }\n"
+        ".rh-dialog-list row { padding: 2px 4px; border-radius: 4px; }\n"
+        ".rh-dialog-list row:selected { background-color: %s; color: #ffffff; }\n"
+        ".rh-dialog-title { font-weight: 600; color: %s; }\n"
+        ".rh-dialog-detail { color: %s; font-size: 11px; }\n",
+        c->editor_bg, c->fg, c->accent, c->fg, c->dim);
+    char *combined = g_strconcat(css, "\n", agent_css, "\n", dialog_css, NULL);
     g_free(css);
     g_free(agent_css);
+    g_free(dialog_css);
     css = combined;
 
     if (app_provider == NULL) {

@@ -12,6 +12,7 @@
  */
 #include "reichide/ui/lsp_bridge.h"
 
+#include "reichide/core/textpos.h"
 #include "reichide/core/util.h"
 #include "reichide/core/workspace.h"
 #include "reichide/ui/editor.h"
@@ -32,7 +33,12 @@ typedef enum {
     CALL_REFERENCES,
     CALL_FORMAT,
     CALL_COMPLETE,
-    CALL_RENAME
+    CALL_RENAME,
+    CALL_CODE_ACTIONS,
+    CALL_EXECUTE_COMMAND,
+    CALL_DOC_SYMBOLS,
+    CALL_WORKSPACE_SYMBOLS,
+    CALL_SIGNATURE_HELP
 } LspCallKind;
 
 typedef struct {
@@ -207,6 +213,10 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok,
                                  gpointer user_data);
 void rh_lsp_bridge_request_semantics(RhLspBridge *bridge, RhEditor *editor);
 static void lsp_reset_local(RhLspBridge *self);
+static void apply_workspace_edit(RhLspBridge *self, JsonNode *edit_node);
+static void apply_editor_edits(RhEditor *editor, JsonNode *edits_node);
+static gboolean lsp_range_to_offsets(RhEditor *editor, JsonNode *range_node,
+                                     int *start_char, int *end_char);
 
 /* ---- engine request helper ------------------------------------------- */
 
@@ -250,9 +260,13 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
     /* Remove context from tracking before callback can free anything. */
     g_hash_table_steal(self->inflight, ctx);
     /* A tab may have been closed while its request was in flight; never
-     * dereference an editor that is no longer registered in @docs. */
-    if (kind != CALL_START && kind != CALL_STOP &&
-        (editor == NULL || find_doc(self, editor) == NULL)) {
+     * dereference an editor that is no longer registered in @docs. Workspace
+     * symbols and executeCommand results are URI-addressed and do not need
+     * the originating editor to stay open. */
+    gboolean needs_doc = kind != CALL_START && kind != CALL_STOP &&
+                         kind != CALL_WORKSPACE_SYMBOLS &&
+                         kind != CALL_EXECUTE_COMMAND;
+    if (needs_doc && (editor == NULL || find_doc(self, editor) == NULL)) {
         g_free(ctx);
         return;
     }
@@ -445,149 +459,114 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
         break;
     }
     case CALL_FORMAT: {
-        if (!ok || result == NULL || !JSON_NODE_HOLDS_ARRAY(result)) {
-            break;
-        }
-        LspDoc *doc = find_doc(self, editor);
-        if (doc == NULL) {
-            break;
-        }
-        JsonArray *edits = json_node_get_array(result);
-        guint n = json_array_get_length(edits);
-        /* Apply in descending start order so earlier offsets stay valid. */
-        for (guint idx = n; idx > 0; idx--) {
-            JsonNode *edit_node = json_array_get_element(edits, idx - 1);
-            if (!JSON_NODE_HOLDS_OBJECT(edit_node)) {
-                continue;
-            }
-            JsonObject *edit = json_node_get_object(edit_node);
-            if (!json_object_has_member(edit, "range") ||
-                !json_object_has_member(edit, "newText")) {
-                continue;
-            }
-            JsonNode *range_node = json_object_get_member(edit, "range");
-            if (!JSON_NODE_HOLDS_OBJECT(range_node)) {
-                continue;
-            }
-            JsonObject *range = json_node_get_object(range_node);
-            JsonObject *start_obj = json_object_get_object_member(range, "start");
-            JsonObject *end_obj = json_object_get_object_member(range, "end");
-            if (start_obj == NULL || end_obj == NULL) {
-                continue;
-            }
-            int sl = json_object_get_int_member_with_default(start_obj, "line", 0);
-            int sc = json_object_get_int_member_with_default(start_obj, "character", 0);
-            int el = json_object_get_int_member_with_default(end_obj, "line", 0);
-            int ec = json_object_get_int_member_with_default(end_obj, "character", 0);
-            int start = rh_editor_offset_from_lsp(editor, sl, sc);
-            int end = rh_editor_offset_from_lsp(editor, el, ec);
-            const char *new_text = json_object_get_string_member_with_default(
-                edit, "newText", "");
-            if (start >= 0 && end >= 0) {
-                rh_editor_replace_range(editor, start, end, new_text);
-            }
+        if (ok && result != NULL && JSON_NODE_HOLDS_ARRAY(result) &&
+            editor != NULL) {
+            apply_editor_edits(editor, result);
         }
         break;
     }
     case CALL_COMPLETE: {
-        if (!ok || result == NULL || editor == NULL ||
-            self->callbacks.hover == NULL) {
-            break;
+        if (editor != NULL && self->callbacks.completion != NULL) {
+            self->callbacks.completion(editor, ok ? result : NULL,
+                                       self->user_data);
         }
-        JsonArray *items = NULL;
-        if (JSON_NODE_HOLDS_ARRAY(result)) {
-            items = json_node_get_array(result);
-        } else if (JSON_NODE_HOLDS_OBJECT(result)) {
-            JsonObject *obj = json_node_get_object(result);
-            if (json_object_has_member(obj, "items")) {
-                JsonNode *in = json_object_get_member(obj, "items");
-                if (JSON_NODE_HOLDS_ARRAY(in)) {
-                    items = json_node_get_array(in);
-                }
-            }
-        }
-        if (items == NULL) {
-            break;
-        }
-        GString *text = g_string_new("Completion candidates:\n");
-        guint count = json_array_get_length(items);
-        for (guint i = 0; i < count && i < 40; i++) {
-            JsonNode *item = json_array_get_element(items, i);
-            if (!JSON_NODE_HOLDS_OBJECT(item)) {
-                continue;
-            }
-            JsonObject *iobj = json_node_get_object(item);
-            const char *label = json_object_get_string_member_with_default(
-                iobj, "label", "");
-            g_string_append_printf(text, "  %s\n", label);
-        }
-        self->callbacks.hover(editor, text->str, self->user_data);
-        g_string_free(text, TRUE);
         break;
     }
     case CALL_RENAME: {
-        if (!ok || result == NULL || !JSON_NODE_HOLDS_OBJECT(result)) {
+        if (ok && result != NULL) {
+            apply_workspace_edit(self, result);
+        }
+        break;
+    }
+    case CALL_CODE_ACTIONS: {
+        if (editor != NULL && self->callbacks.code_actions != NULL) {
+            self->callbacks.code_actions(editor, ok ? result : NULL,
+                                         self->user_data);
+        }
+        break;
+    }
+    case CALL_EXECUTE_COMMAND: {
+        if (!ok) {
+            GString *line = g_string_new("[jdtls] command failed: ");
+            g_string_append(line, error_message != NULL ? error_message
+                                                        : "unknown error");
+            log_emit(self, line->str);
+            g_string_free(line, TRUE);
+        } else if (result != NULL && JSON_NODE_HOLDS_OBJECT(result)) {
+            apply_workspace_edit(self, result);
+        }
+        break;
+    }
+    case CALL_DOC_SYMBOLS:
+    case CALL_WORKSPACE_SYMBOLS: {
+        if (self->callbacks.symbols != NULL) {
+            self->callbacks.symbols(editor, ok ? result : NULL,
+                                    kind == CALL_WORKSPACE_SYMBOLS,
+                                    self->user_data);
+        }
+        break;
+    }
+    case CALL_SIGNATURE_HELP: {
+        if (!ok || result == NULL || !JSON_NODE_HOLDS_OBJECT(result) ||
+            editor == NULL || self->callbacks.hover == NULL) {
             break;
         }
-        /* WorkspaceEdit: either `changes` (uri -> TextEdit[]) or
-         * `documentChanges` (TextDocumentEdit[]). Apply to open editors. */
-        JsonObject *edit_obj = json_node_get_object(result);
-        if (json_object_has_member(edit_obj, "changes") &&
-            JSON_NODE_HOLDS_OBJECT(json_object_get_member(edit_obj, "changes"))) {
-            JsonObject *changes = json_object_get_object_member(edit_obj, "changes");
-            GList *members = json_object_get_members(changes);
-            for (GList *l = members; l != NULL; l = l->next) {
-                const char *uri = l->data;
-                JsonNode *arr_node = json_object_get_member(changes, uri);
-                if (!JSON_NODE_HOLDS_ARRAY(arr_node)) {
-                    continue;
-                }
-                LspDoc *target = NULL;
-                for (guint i = 0; i < self->docs->len; i++) {
-                    LspDoc *d = g_ptr_array_index(self->docs, i);
-                    if (uri_matches(d, uri)) {
-                        target = d;
-                        break;
-                    }
-                }
-                if (target == NULL) {
-                    continue;
-                }
-                JsonArray *edits = json_node_get_array(arr_node);
-                guint n = json_array_get_length(edits);
-                for (guint idx = n; idx > 0; idx--) {
-                    JsonNode *e_node = json_array_get_element(edits, idx - 1);
-                    if (!JSON_NODE_HOLDS_OBJECT(e_node)) {
-                        continue;
-                    }
-                    JsonObject *e = json_node_get_object(e_node);
-                    if (!json_object_has_member(e, "range") ||
-                        !json_object_has_member(e, "newText")) {
-                        continue;
-                    }
-                    JsonObject *range = json_object_get_object_member(e, "range");
-                    if (range == NULL) {
-                        continue;
-                    }
-                    JsonObject *s = json_object_get_object_member(range, "start");
-                    JsonObject *en = json_object_get_object_member(range, "end");
-                    if (s == NULL || en == NULL) {
-                        continue;
-                    }
-                    int start = rh_editor_offset_from_lsp(target->editor,
-                        json_object_get_int_member_with_default(s, "line", 0),
-                        json_object_get_int_member_with_default(s, "character", 0));
-                    int end = rh_editor_offset_from_lsp(target->editor,
-                        json_object_get_int_member_with_default(en, "line", 0),
-                        json_object_get_int_member_with_default(en, "character", 0));
-                    if (start >= 0 && end >= 0) {
-                        rh_editor_replace_range(target->editor, start, end,
-                            json_object_get_string_member_with_default(e, "newText", ""));
+        JsonObject *obj = json_node_get_object(result);
+        if (!json_object_has_member(obj, "signatures")) {
+            break;
+        }
+        JsonNode *sigs_node = json_object_get_member(obj, "signatures");
+        if (!JSON_NODE_HOLDS_ARRAY(sigs_node)) {
+            break;
+        }
+        JsonArray *sigs = json_node_get_array(sigs_node);
+        int active_sig = (int)json_object_get_int_member_with_default(
+            obj, "activeSignature", 0);
+        int active_param = (int)json_object_get_int_member_with_default(
+            obj, "activeParameter", -1);
+        GString *text = g_string_new(NULL);
+        guint n = json_array_get_length(sigs);
+        for (guint i = 0; i < n; i++) {
+            JsonNode *node = json_array_get_element(sigs, i);
+            if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+                continue;
+            }
+            JsonObject *sig = json_node_get_object(node);
+            const char *label = json_object_get_string_member_with_default(
+                sig, "label", "");
+            if (label[0] == '\0') {
+                continue;
+            }
+            if (text->len > 0) {
+                g_string_append_c(text, '\n');
+            }
+            g_string_append_printf(text, "%s%s",
+                                   (int)i == active_sig ? "▸ " : "  ", label);
+            if ((int)i == active_sig && active_param >= 0 &&
+                json_object_has_member(sig, "parameters")) {
+                JsonNode *params_node = json_object_get_member(sig, "parameters");
+                if (JSON_NODE_HOLDS_ARRAY(params_node)) {
+                    JsonArray *params = json_node_get_array(params_node);
+                    if ((guint)active_param < json_array_get_length(params)) {
+                        JsonNode *pnode = json_array_get_element(
+                            params, (guint)active_param);
+                        if (pnode != NULL && JSON_NODE_HOLDS_OBJECT(pnode)) {
+                            const char *plabel =
+                                json_object_get_string_member_with_default(
+                                    json_node_get_object(pnode), "label", "");
+                            if (plabel[0] != '\0') {
+                                g_string_append_printf(text, "\n    parameter: %s",
+                                                       plabel);
+                            }
+                        }
                     }
                 }
             }
-            g_list_free(members);
         }
+        if (text->len > 0) {
+            self->callbacks.hover(editor, text->str, self->user_data);
+        }
+        g_string_free(text, TRUE);
         break;
     }
     case CALL_STOP:
@@ -596,6 +575,317 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
     }
     g_hash_table_remove(self->inflight, ctx);
     g_free(ctx);
+}
+
+
+/* ---- workspace edits / text edit application ------------------------- */
+
+typedef struct {
+    int start;
+    int end;
+    char *text;
+} EditorEditSpan;
+
+typedef struct {
+    gsize start;
+    gsize end;
+    char *text;
+} FileEditSpan;
+
+static int compare_editor_spans_desc(gconstpointer a, gconstpointer b) {
+    const EditorEditSpan *left = a;
+    const EditorEditSpan *right = b;
+    if (left->start != right->start) {
+        return right->start - left->start;
+    }
+    return right->end - left->end;
+}
+
+static int compare_file_spans_desc(gconstpointer a, gconstpointer b) {
+    const FileEditSpan *left = a;
+    const FileEditSpan *right = b;
+    if (left->start != right->start) {
+        return left->start < right->start ? 1 : -1;
+    }
+    return left->end < right->end ? 1 : -1;
+}
+
+static gboolean lsp_range_to_offsets(RhEditor *editor, JsonNode *range_node,
+                                     int *start_char, int *end_char) {
+    if (editor == NULL || range_node == NULL ||
+        !JSON_NODE_HOLDS_OBJECT(range_node)) {
+        return FALSE;
+    }
+    JsonObject *range = json_node_get_object(range_node);
+    if (!json_object_has_member(range, "start") ||
+        !json_object_has_member(range, "end")) {
+        return FALSE;
+    }
+    JsonNode *start_node = json_object_get_member(range, "start");
+    JsonNode *end_node = json_object_get_member(range, "end");
+    if (start_node == NULL || end_node == NULL ||
+        !JSON_NODE_HOLDS_OBJECT(start_node) ||
+        !JSON_NODE_HOLDS_OBJECT(end_node)) {
+        return FALSE;
+    }
+    JsonObject *start_obj = json_node_get_object(start_node);
+    JsonObject *end_obj = json_node_get_object(end_node);
+    int start = rh_editor_offset_from_lsp(editor,
+        (int)json_object_get_int_member_with_default(start_obj, "line", 0),
+        (int)json_object_get_int_member_with_default(start_obj, "character", 0));
+    int end = rh_editor_offset_from_lsp(editor,
+        (int)json_object_get_int_member_with_default(end_obj, "line", 0),
+        (int)json_object_get_int_member_with_default(end_obj, "character", 0));
+    if (start < 0 || end < 0) {
+        return FALSE;
+    }
+    if (start_char != NULL) {
+        *start_char = start;
+    }
+    if (end_char != NULL) {
+        *end_char = end;
+    }
+    return TRUE;
+}
+
+static void append_editor_edit_array(GArray *spans, RhEditor *editor,
+                                     JsonNode *array_node) {
+    if (spans == NULL || editor == NULL || array_node == NULL ||
+        !JSON_NODE_HOLDS_ARRAY(array_node)) {
+        return;
+    }
+    JsonArray *edits = json_node_get_array(array_node);
+    guint n = json_array_get_length(edits);
+    for (guint i = 0; i < n; i++) {
+        JsonNode *node = json_array_get_element(edits, i);
+        if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+            continue;
+        }
+        JsonObject *edit = json_node_get_object(node);
+        if (!json_object_has_member(edit, "range") ||
+            !json_object_has_member(edit, "newText")) {
+            continue;
+        }
+        EditorEditSpan span = {0};
+        if (!lsp_range_to_offsets(editor, json_object_get_member(edit, "range"),
+                                  &span.start, &span.end)) {
+            continue;
+        }
+        span.text = g_strdup(json_object_get_string_member_with_default(
+            edit, "newText", ""));
+        g_array_append_val(spans, span);
+    }
+}
+
+static void apply_editor_edits(RhEditor *editor, JsonNode *edits_node) {
+    if (editor == NULL || edits_node == NULL) {
+        return;
+    }
+    GArray *spans = g_array_new(FALSE, FALSE, sizeof(EditorEditSpan));
+    append_editor_edit_array(spans, editor, edits_node);
+    if (spans->len == 0) {
+        g_array_free(spans, TRUE);
+        return;
+    }
+    g_array_sort(spans, compare_editor_spans_desc);
+    for (guint i = 0; i < spans->len; i++) {
+        EditorEditSpan *span = &g_array_index(spans, EditorEditSpan, i);
+        rh_editor_replace_range(editor, span->start, span->end, span->text);
+        g_free(span->text);
+    }
+    g_array_free(spans, TRUE);
+}
+
+/* Convert an LSP (line, UTF-16 character) position to a UTF-8 byte offset in
+ * @text; used when applying workspace edits to files that are not open. */
+static gsize lsp_byte_offset(const char *text, gsize len, int line,
+                             int character) {
+    if (text == NULL) {
+        return 0;
+    }
+    gsize pos = 0;
+    int current_line = 0;
+    while (current_line < line) {
+        if (pos >= len) {
+            return len;
+        }
+        const char *nl = memchr(text + pos, '\n', len - pos);
+        if (nl == NULL) {
+            return len;
+        }
+        pos = (gsize)(nl - text) + 1;
+        current_line++;
+    }
+    gsize line_end = pos;
+    while (line_end < len && text[line_end] != '\n' && text[line_end] != '\r') {
+        line_end++;
+    }
+    gsize units = character > 0 ? (gsize)character : 0;
+    return pos + rh_utf8_bytes_for_utf16_prefix(text + pos, line_end - pos, units);
+}
+
+static gboolean apply_file_edits(RhLspBridge *self, const char *path,
+                                 JsonNode *edits_node) {
+    char *content = NULL;
+    gsize len = 0;
+    GError *error = NULL;
+    if (!rh_read_file(path, &content, &len, &error)) {
+        GString *line = g_string_new("[jdtls] Cannot read ");
+        g_string_append(line, path);
+        g_string_append_printf(line, ": %s",
+            error != NULL ? error->message : "unknown error");
+        log_emit(self, line->str);
+        g_string_free(line, TRUE);
+        g_clear_error(&error);
+        return FALSE;
+    }
+    GArray *spans = g_array_new(FALSE, FALSE, sizeof(FileEditSpan));
+    if (edits_node != NULL && JSON_NODE_HOLDS_ARRAY(edits_node)) {
+        JsonArray *edits = json_node_get_array(edits_node);
+        guint n = json_array_get_length(edits);
+        for (guint i = 0; i < n; i++) {
+            JsonNode *node = json_array_get_element(edits, i);
+            if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+                continue;
+            }
+            JsonObject *edit = json_node_get_object(node);
+            if (!json_object_has_member(edit, "range") ||
+                !json_object_has_member(edit, "newText")) {
+                continue;
+            }
+            JsonNode *range_node = json_object_get_member(edit, "range");
+            if (range_node == NULL || !JSON_NODE_HOLDS_OBJECT(range_node)) {
+                continue;
+            }
+            JsonObject *range = json_node_get_object(range_node);
+            if (!json_object_has_member(range, "start") ||
+                !json_object_has_member(range, "end")) {
+                continue;
+            }
+            JsonNode *start_node = json_object_get_member(range, "start");
+            JsonNode *end_node = json_object_get_member(range, "end");
+            if (start_node == NULL || end_node == NULL ||
+                !JSON_NODE_HOLDS_OBJECT(start_node) ||
+                !JSON_NODE_HOLDS_OBJECT(end_node)) {
+                continue;
+            }
+            JsonObject *start_obj = json_node_get_object(start_node);
+            JsonObject *end_obj = json_node_get_object(end_node);
+            gsize start = lsp_byte_offset(content, len,
+                (int)json_object_get_int_member_with_default(start_obj, "line", 0),
+                (int)json_object_get_int_member_with_default(start_obj, "character", 0));
+            gsize end = lsp_byte_offset(content, len,
+                (int)json_object_get_int_member_with_default(end_obj, "line", 0),
+                (int)json_object_get_int_member_with_default(end_obj, "character", 0));
+            if (start > len || end > len || end < start) {
+                continue;
+            }
+            FileEditSpan span = {
+                .start = start,
+                .end = end,
+                .text = g_strdup(json_object_get_string_member_with_default(
+                    edit, "newText", "")),
+            };
+            g_array_append_val(spans, span);
+        }
+    }
+    g_array_sort(spans, compare_file_spans_desc);
+    GString *updated = g_string_new_len(content, (gssize)len);
+    for (guint i = 0; i < spans->len; i++) {
+        FileEditSpan *span = &g_array_index(spans, FileEditSpan, i);
+        g_string_erase(updated, (gssize)span->start,
+                       (gssize)(span->end - span->start));
+        g_string_insert(updated, (gssize)span->start, span->text);
+        g_free(span->text);
+    }
+    g_array_free(spans, TRUE);
+    g_free(content);
+    gboolean ok = g_file_set_contents(path, updated->str,
+                                      (gssize)updated->len, &error);
+    if (!ok) {
+        GString *line = g_string_new("[jdtls] Cannot write ");
+        g_string_append(line, path);
+        g_string_append_printf(line, ": %s",
+            error != NULL ? error->message : "unknown error");
+        log_emit(self, line->str);
+        g_string_free(line, TRUE);
+        g_clear_error(&error);
+    }
+    g_string_free(updated, TRUE);
+    return ok;
+}
+
+static void apply_uri_edits(RhLspBridge *self, const char *uri,
+                            JsonNode *edits_node) {
+    if (uri == NULL || uri[0] == '\0' || edits_node == NULL) {
+        return;
+    }
+    for (guint i = 0; i < self->docs->len; i++) {
+        LspDoc *doc = g_ptr_array_index(self->docs, i);
+        if (uri_matches(doc, uri)) {
+            apply_editor_edits(doc->editor, edits_node);
+            return;
+        }
+    }
+    GError *error = NULL;
+    char *path = g_filename_from_uri(uri, NULL, &error);
+    if (path == NULL) {
+        g_clear_error(&error);
+        return;
+    }
+    apply_file_edits(self, path, edits_node);
+    g_free(path);
+}
+
+static void apply_workspace_edit(RhLspBridge *self, JsonNode *edit_node) {
+    if (self == NULL || edit_node == NULL ||
+        !JSON_NODE_HOLDS_OBJECT(edit_node)) {
+        return;
+    }
+    JsonObject *edit = json_node_get_object(edit_node);
+    if (json_object_has_member(edit, "changes")) {
+        JsonNode *changes_node = json_object_get_member(edit, "changes");
+        if (changes_node != NULL && JSON_NODE_HOLDS_OBJECT(changes_node)) {
+            JsonObject *changes = json_node_get_object(changes_node);
+            GList *members = json_object_get_members(changes);
+            for (GList *l = members; l != NULL; l = l->next) {
+                const char *uri = l->data;
+                JsonNode *edits = json_object_get_member(changes, uri);
+                if (edits != NULL && JSON_NODE_HOLDS_ARRAY(edits)) {
+                    apply_uri_edits(self, uri, edits);
+                }
+            }
+            g_list_free(members);
+        }
+    }
+    if (json_object_has_member(edit, "documentChanges")) {
+        JsonNode *changes_node = json_object_get_member(edit, "documentChanges");
+        if (changes_node != NULL && JSON_NODE_HOLDS_ARRAY(changes_node)) {
+            JsonArray *changes = json_node_get_array(changes_node);
+            guint n = json_array_get_length(changes);
+            for (guint i = 0; i < n; i++) {
+                JsonNode *node = json_array_get_element(changes, i);
+                if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+                    continue;
+                }
+                JsonObject *change = json_node_get_object(node);
+                if (!json_object_has_member(change, "textDocument") ||
+                    !json_object_has_member(change, "edits")) {
+                    continue;
+                }
+                JsonNode *td_node = json_object_get_member(change, "textDocument");
+                JsonNode *edits_node = json_object_get_member(change, "edits");
+                if (td_node == NULL || !JSON_NODE_HOLDS_OBJECT(td_node) ||
+                    edits_node == NULL || !JSON_NODE_HOLDS_ARRAY(edits_node)) {
+                    continue;
+                }
+                JsonObject *td = json_node_get_object(td_node);
+                const char *uri = json_object_get_string_member_with_default(
+                    td, "uri", "");
+                apply_uri_edits(self, uri, edits_node);
+            }
+        }
+    }
 }
 
 /* ---- semantic token scheduling --------------------------------------- */
@@ -1111,4 +1401,271 @@ void rh_lsp_bridge_rename(RhLspBridge *self, RhEditor *editor,
     json_object_set_string_member(extra, "newName", new_name);
     request_with_position(self, editor, "textDocument/rename",
                           CALL_RENAME, extra);
+}
+
+/* ---- extended language features -------------------------------------- */
+
+static gboolean send_execute_command(RhLspBridge *self, RhEditor *editor,
+                                     const char *command_name,
+                                     JsonArray *arguments) {
+    if (self == NULL || !self->ready || command_name == NULL ||
+        command_name[0] == '\0') {
+        if (arguments != NULL) {
+            json_array_unref(arguments);
+        }
+        return FALSE;
+    }
+    JsonObject *lsp_params = json_object_new();
+    json_object_set_string_member(lsp_params, "command", command_name);
+    json_object_set_array_member(lsp_params, "arguments",
+                                 arguments != NULL ? arguments
+                                                   : json_array_new());
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method",
+                                  "workspace/executeCommand");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    return send_request(self, "lsp.request", wrapper, CALL_EXECUTE_COMMAND,
+                        editor, 0) != 0;
+}
+
+void rh_lsp_bridge_signature_help(RhLspBridge *self, RhEditor *editor) {
+    request_with_position(self, editor, "textDocument/signatureHelp",
+                          CALL_SIGNATURE_HELP, NULL);
+}
+
+void rh_lsp_bridge_code_actions(RhLspBridge *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    int offset = rh_editor_get_cursor_offset(editor);
+    int line = 0;
+    int character = 0;
+    rh_editor_lsp_from_offset(editor, offset, &line, &character);
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *start = json_object_new();
+    json_object_set_int_member(start, "line", line);
+    json_object_set_int_member(start, "character", character);
+    JsonObject *end = json_object_new();
+    json_object_set_int_member(end, "line", line);
+    json_object_set_int_member(end, "character", character);
+    JsonObject *range = json_object_new();
+    json_object_set_object_member(range, "start", start);
+    json_object_set_object_member(range, "end", end);
+    json_object_set_object_member(lsp_params, "range", range);
+    JsonObject *context = json_object_new();
+    json_object_set_array_member(context, "diagnostics", json_array_new());
+    json_object_set_int_member(context, "triggerKind", 1);
+    json_object_set_object_member(lsp_params, "context", context);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "textDocument/codeAction");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_request(self, "lsp.request", wrapper, CALL_CODE_ACTIONS, editor, 0);
+}
+
+void rh_lsp_bridge_apply_code_action(RhLspBridge *self, RhEditor *editor,
+                                     JsonNode *action_node) {
+    if (self == NULL || !self->ready || action_node == NULL ||
+        !JSON_NODE_HOLDS_OBJECT(action_node)) {
+        return;
+    }
+    JsonObject *action = json_node_get_object(action_node);
+    if (json_object_has_member(action, "edit")) {
+        JsonNode *edit_node = json_object_get_member(action, "edit");
+        if (edit_node != NULL && JSON_NODE_HOLDS_OBJECT(edit_node)) {
+            apply_workspace_edit(self, edit_node);
+        }
+    }
+    const char *command_name = "";
+    JsonNode *arguments = NULL;
+    if (json_object_has_member(action, "command")) {
+        JsonNode *command_node = json_object_get_member(action, "command");
+        if (command_node != NULL && JSON_NODE_HOLDS_VALUE(command_node) &&
+            json_node_get_value_type(command_node) == G_TYPE_STRING) {
+            const char *name = json_node_get_string(command_node);
+            command_name = name != NULL ? name : "";
+            if (json_object_has_member(action, "arguments")) {
+                JsonNode *args = json_object_get_member(action, "arguments");
+                if (args != NULL && JSON_NODE_HOLDS_ARRAY(args)) {
+                    arguments = args;
+                }
+            }
+        } else if (command_node != NULL && JSON_NODE_HOLDS_OBJECT(command_node)) {
+            JsonObject *cmd = json_node_get_object(command_node);
+            command_name = json_object_get_string_member_with_default(
+                cmd, "command", "");
+            if (json_object_has_member(cmd, "arguments")) {
+                JsonNode *args = json_object_get_member(cmd, "arguments");
+                if (args != NULL && JSON_NODE_HOLDS_ARRAY(args)) {
+                    arguments = args;
+                }
+            }
+        }
+    }
+    if (command_name[0] != '\0') {
+        JsonArray *copied = json_array_new();
+        if (arguments != NULL) {
+            JsonArray *src = json_node_get_array(arguments);
+            guint n = json_array_get_length(src);
+            for (guint i = 0; i < n; i++) {
+                json_array_add_element(copied,
+                    json_node_copy(json_array_get_element(src, i)));
+            }
+        }
+        send_execute_command(self, editor, command_name, copied);
+    }
+}
+
+void rh_lsp_bridge_organize_imports(RhLspBridge *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    JsonArray *args = json_array_new();
+    JsonNode *uri_node = json_node_new(JSON_NODE_VALUE);
+    json_node_set_string(uri_node, doc->uri);
+    json_array_add_element(args, uri_node);
+    send_execute_command(self, editor, "java.edit.organizeImports", args);
+}
+
+void rh_lsp_bridge_document_symbols(RhLspBridge *self, RhEditor *editor) {
+    if (self == NULL || editor == NULL || !self->ready) {
+        return;
+    }
+    LspDoc *doc = find_doc(self, editor);
+    if (doc == NULL) {
+        return;
+    }
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method",
+                                  "textDocument/documentSymbol");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_request(self, "lsp.request", wrapper, CALL_DOC_SYMBOLS, editor, 0);
+}
+
+void rh_lsp_bridge_workspace_symbols(RhLspBridge *self, RhEditor *editor,
+                                     const char *query) {
+    if (self == NULL || !self->ready) {
+        return;
+    }
+    JsonObject *lsp_params = json_object_new();
+    json_object_set_string_member(lsp_params, "query",
+                                  query != NULL ? query : "");
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "workspace/symbol");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_request(self, "lsp.request", wrapper, CALL_WORKSPACE_SYMBOLS, editor,
+                 0);
+}
+
+gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
+                                        JsonNode *item) {
+    (void)self;
+    if (editor == NULL || item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) {
+        return FALSE;
+    }
+    JsonObject *obj = json_node_get_object(item);
+    GArray *spans = g_array_new(FALSE, FALSE, sizeof(EditorEditSpan));
+    EditorEditSpan main_span = {0};
+    gboolean have_main = FALSE;
+    if (json_object_has_member(obj, "textEdit")) {
+        JsonNode *te_node = json_object_get_member(obj, "textEdit");
+        if (te_node != NULL && JSON_NODE_HOLDS_OBJECT(te_node)) {
+            JsonObject *te = json_node_get_object(te_node);
+            if (json_object_has_member(te, "range") &&
+                lsp_range_to_offsets(editor,
+                    json_object_get_member(te, "range"), &main_span.start,
+                    &main_span.end)) {
+                main_span.text = g_strdup(
+                    json_object_get_string_member_with_default(te, "newText", ""));
+                have_main = TRUE;
+            }
+        }
+    }
+    if (!have_main) {
+        const char *insert = json_object_get_string_member_with_default(
+            obj, "insertText", "");
+        if (insert[0] == '\0') {
+            insert = json_object_get_string_member_with_default(
+                obj, "label", "");
+        }
+        if (insert[0] == '\0') {
+            g_array_free(spans, TRUE);
+            return FALSE;
+        }
+        int cursor = rh_editor_get_cursor_offset(editor);
+        char *text = rh_editor_get_text(editor, NULL);
+        const char *cursor_ptr = g_utf8_offset_to_pointer(text, cursor);
+        const char *prefix = cursor_ptr;
+        while (prefix > text) {
+            const char *prev = g_utf8_find_prev_char(text, prefix);
+            if (prev == NULL) {
+                break;
+            }
+            gunichar ch = g_utf8_get_char(prev);
+            if (g_unichar_isalnum(ch) || ch == '_' || ch == '$') {
+                prefix = prev;
+            } else {
+                break;
+            }
+        }
+        int prefix_chars = (int)g_utf8_pointer_to_offset(prefix, cursor_ptr);
+        main_span.start = cursor - prefix_chars;
+        main_span.end = cursor;
+        main_span.text = g_strdup(insert);
+        g_free(text);
+        have_main = TRUE;
+    }
+    if (!have_main) {
+        g_array_free(spans, TRUE);
+        return FALSE;
+    }
+    gboolean main_is_valid = main_span.start >= 0 && main_span.end >= 0;
+    if (!main_is_valid) {
+        g_free(main_span.text);
+        g_array_free(spans, TRUE);
+        return FALSE;
+    }
+    g_array_append_val(spans, main_span);
+    guint main_index = spans->len - 1;
+    if (json_object_has_member(obj, "additionalTextEdits")) {
+        append_editor_edit_array(spans, editor,
+            json_object_get_member(obj, "additionalTextEdits"));
+    }
+    int delta_before = 0;
+    for (guint i = 0; i < spans->len; i++) {
+        if (i == main_index) {
+            continue;
+        }
+        EditorEditSpan *span = &g_array_index(spans, EditorEditSpan, i);
+        if (span->start < main_span.start) {
+            int removed = span->end - span->start;
+            int inserted = (int)g_utf8_strlen(span->text, -1);
+            delta_before += inserted - removed;
+        }
+    }
+    int target_cursor = main_span.start + delta_before +
+                        (int)g_utf8_strlen(main_span.text, -1);
+    g_array_sort(spans, compare_editor_spans_desc);
+    for (guint i = 0; i < spans->len; i++) {
+        EditorEditSpan *span = &g_array_index(spans, EditorEditSpan, i);
+        rh_editor_replace_range(editor, span->start, span->end, span->text);
+        g_free(span->text);
+    }
+    g_array_free(spans, TRUE);
+    rh_editor_set_cursor_offset(editor, target_cursor);
+    return TRUE;
 }

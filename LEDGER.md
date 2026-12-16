@@ -40,3 +40,15 @@ Append-only narrative of decisions, incidents and verified results.
   members (ACP result:null). `make test` passes 19 C tests + 19 Java tests
   (38 total; ACP framing/connection/service fake-agent + real opencode
   handshake).
+
+- **2026-12-15 — 0.4.0 jdtls advanced features.** Added LSP bridge support
+  for signature help, code actions, organize imports (`java.edit.
+  organizeImports` workspace edit), document/workspace symbols and
+  completion application (including additionalTextEdits), with unified
+  WorkspaceEdit application to open editors and closed files (UTF-16 ↔ UTF-8
+  byte offsets, descending-order edits). Added filtered GTK chooser dialogs
+  and Java actions/accelerators; fixed chooser Escape handling and centered
+  query/rename dialog layouts. Live-verified organize imports (unused imports
+  removed in buffer), completion insertion, document/workspace symbol
+  search/navigation and code-action listing against real jdtls. `make test`
+  passes 19 C + 19 Java tests.

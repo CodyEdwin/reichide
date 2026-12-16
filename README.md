@@ -8,10 +8,12 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   semantic tokens, diagnostic squiggles, current-line and bracket highlight,
   auto-indent, undo/redo, atomic save, dirty tracking, workspace tree.
 - **Java language intelligence**: Eclipse JDT LS via the engine LSP client —
-  hover (F1), go to definition (F12), find references (Shift+F12), completion
-  (Ctrl+Space), format document (Ctrl+Shift+F), rename (F2), restart server;
-  Java menu and status-bar indicator; fallback regex highlighting when jdtls
-  is absent.
+  semantic highlighting, diagnostics, hover (F1), go to definition (F12), find
+  references (Shift+F12), interactive completion chooser (Ctrl+Space),
+  signature help, code actions (Ctrl+.), organize imports (Shift+Alt+O),
+  document symbols (Ctrl+Shift+L), workspace symbols (Ctrl+T), format
+  document (Ctrl+Shift+F), rename (F2), restart server; Java menu and
+  status-bar indicator; fallback regex highlighting when jdtls is absent.
 - **Settings**: all preferences persisted atomically in
   `~/.config/reichide/settings.ini` (General, Editor, Gradle, Agent,
   Language Server pages).

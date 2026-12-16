@@ -106,3 +106,23 @@ rendering and user intents. The agent starts lazily on the first prompt or
 New Chat to keep idle memory low, and stops on workspace switch, settings
 apply or app quit (`agent.stop` cancels a running prompt, closes stdin and
 waits with a kill fallback; shutdown watchdog prevents orphans).
+
+## ADR-009: WorkspaceEdit application and chooser dialogs (2026-12-15)
+
+**Decision:** All jdtls edits (formatting TextEdit[], rename, code actions,
+organize imports, completion additionalTextEdits) funnel through one
+`lsp_bridge` edit applier: edits are collected as (start, end, text) spans and
+applied in descending start order so earlier offsets remain valid. Open
+documents convert LSP (line, UTF-16) positions through
+`rh_editor_offset_from_lsp()`; unopened files convert to UTF-8 byte offsets
+via `core/textpos` and are written atomically with `g_file_set_contents`.
+Organize Imports invokes the jdtls delegate command
+`java.edit.organizeImports` with `[uri]`, which returns a WorkspaceEdit.
+Language features use one shared filtered chooser dialog (completion, code
+actions, symbols) and the workspace-symbol query dialog; Escape always closes.
+
+**Why:** One edit pipeline removes duplicated per-feature parsing, correctly
+handles UTF-16 positions and multi-edit ordering, and makes code actions that
+touch unopened files work. jdtls exposes organize imports through its delegate
+command (`java.edit.organizeImports`), not `java.action.organizeImports`
+(which is a client-command id and returns "No delegateCommandHandler").

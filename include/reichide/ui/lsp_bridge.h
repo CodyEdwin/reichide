@@ -34,12 +34,25 @@ typedef void (*RhLspHoverFunc)(RhEditor *editor, const char *text,
 /* Definition/reference targets: list of file paths + line/character. */
 typedef void (*RhLspLocationsFunc)(RhEditor *source, JsonNode *locations,
                                    gpointer user_data);
+/* Raw completion result (CompletionList or CompletionItem[]); the UI picks
+ * an item and calls rh_lsp_bridge_apply_completion(). */
+typedef void (*RhLspCompletionFunc)(RhEditor *editor, JsonNode *result,
+                                    gpointer user_data);
+/* Document/workspace symbol results (SymbolInformation[] / DocumentSymbol[]). */
+typedef void (*RhLspSymbolsFunc)(RhEditor *source, JsonNode *result,
+                                 gboolean workspace, gpointer user_data);
+/* Code-action results (Command | CodeAction array). */
+typedef void (*RhLspCodeActionsFunc)(RhEditor *editor, JsonNode *result,
+                                     gpointer user_data);
 
 typedef struct {
     RhLspStatusFunc status;
     RhLspLogFunc log;
     RhLspHoverFunc hover;
     RhLspLocationsFunc locations;
+    RhLspCompletionFunc completion;
+    RhLspSymbolsFunc symbols;
+    RhLspCodeActionsFunc code_actions;
 } RhLspCallbacks;
 
 RhLspBridge *rh_lsp_bridge_new(RhEngine *engine, const RhLspCallbacks *callbacks,
@@ -76,9 +89,27 @@ void rh_lsp_bridge_definition(RhLspBridge *self, RhEditor *editor);
 void rh_lsp_bridge_references(RhLspBridge *self, RhEditor *editor);
 /* Format the whole document by applying LSP TextEdits to the editor. */
 void rh_lsp_bridge_format(RhLspBridge *self, RhEditor *editor);
-/* Request completion at the cursor; calls callbacks.hover with a formatted
- * candidate list (the IDE inserts the chosen label from the UI layer later). */
+/* Request completion at the cursor; calls callbacks.completion with the raw
+ * result. Selecting an item calls rh_lsp_bridge_apply_completion(). */
 void rh_lsp_bridge_complete(RhLspBridge *self, RhEditor *editor);
+/* Insert a chosen CompletionItem (textEdit/insertText + word prefix +
+ * additionalTextEdits) into @editor. */
+gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
+                                        JsonNode *item);
+/* Signature help at cursor; formatted text is shown via callbacks.hover. */
+void rh_lsp_bridge_signature_help(RhLspBridge *self, RhEditor *editor);
+/* Code actions available at the cursor; calls callbacks.code_actions. */
+void rh_lsp_bridge_code_actions(RhLspBridge *self, RhEditor *editor);
+/* Apply a Command/CodeAction object (edit and/or executeCommand). */
+void rh_lsp_bridge_apply_code_action(RhLspBridge *self, RhEditor *editor,
+                                     JsonNode *action);
+/* Organize imports for the document via the JDT LS command. */
+void rh_lsp_bridge_organize_imports(RhLspBridge *self, RhEditor *editor);
+/* Document symbols for @editor or workspace symbols matching @query;
+ * calls callbacks.symbols. Workspace symbols work even with no open doc. */
+void rh_lsp_bridge_document_symbols(RhLspBridge *self, RhEditor *editor);
+void rh_lsp_bridge_workspace_symbols(RhLspBridge *self, RhEditor *editor,
+                                     const char *query);
 /* Rename symbol; applies returned WorkspaceEdit to open editors / files. */
 void rh_lsp_bridge_rename(RhLspBridge *self, RhEditor *editor,
                           const char *new_name);

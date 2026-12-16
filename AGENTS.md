@@ -136,3 +136,6 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   sandbox), GTK agent chat panel (streaming bubbles, tool/plan/permission
   cards, config popover, attach file, lazy lifecycle), fake-agent + real
   opencode tests.
+- 0.4.0 — jdtls advanced language features: completion chooser/insertion,
+  signature help, code actions, organize imports, document/workspace symbols,
+  workspace edits to open editors and closed files, Java menu actions.

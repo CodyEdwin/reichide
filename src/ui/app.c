@@ -1408,11 +1408,13 @@ static void action_java_rename(GSimpleAction *action, GVariant *parameter,
     gtk_window_set_transient_for(GTK_WINDOW(rd->window), self->window);
     gtk_window_set_modal(GTK_WINDOW(rd->window), TRUE);
     gtk_window_set_default_size(GTK_WINDOW(rd->window), 380, 100);
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_set_margin_top(box, 12);
-    gtk_widget_set_margin_bottom(box, 12);
-    gtk_widget_set_margin_start(box, 12);
-    gtk_widget_set_margin_end(box, 12);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_top(box, 16);
+    gtk_widget_set_margin_bottom(box, 16);
+    gtk_widget_set_margin_start(box, 16);
+    gtk_widget_set_margin_end(box, 16);
+    gtk_box_append(GTK_BOX(box), gtk_label_new("New symbol name:"));
     rd->entry = gtk_entry_new();
     gtk_widget_set_hexpand(rd->entry, TRUE);
     int sel_start = 0;
@@ -1433,8 +1435,11 @@ static void action_java_rename(GSimpleAction *action, GVariant *parameter,
     GtkWidget *button = gtk_button_new_with_label("Rename");
     gtk_widget_add_css_class(button, "suggested-action");
     g_signal_connect(button, "clicked", G_CALLBACK(on_rename_submit), rd);
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    gtk_box_append(GTK_BOX(buttons), button);
     gtk_box_append(GTK_BOX(box), rd->entry);
-    gtk_box_append(GTK_BOX(box), button);
+    gtk_box_append(GTK_BOX(box), buttons);
     gtk_window_set_child(GTK_WINDOW(rd->window), box);
     g_signal_connect(rd->window, "destroy", G_CALLBACK(on_rename_destroy), rd);
     gtk_window_present(GTK_WINDOW(rd->window));
@@ -1449,6 +1454,762 @@ static void action_java_restart(GSimpleAction *action, GVariant *parameter,
     }
 }
 
+
+
+/* ---- Java language feature dialogs (completion/symbols/code actions) -- */
+
+static void filter_chooser_rows(GtkWidget *list, const char *query) {
+    if (list == NULL) {
+        return;
+    }
+    char *folded = g_utf8_casefold(query != NULL ? query : "", -1);
+    for (GtkWidget *row = gtk_widget_get_first_child(list); row != NULL;
+         row = gtk_widget_get_next_sibling(row)) {
+        const char *haystack = g_object_get_data(G_OBJECT(row), "rh-search");
+        gboolean visible = folded[0] == '\0' ||
+            (haystack != NULL && strstr(haystack, folded) != NULL);
+        gtk_widget_set_visible(row, visible);
+    }
+    g_free(folded);
+}
+
+static GtkWidget *chooser_row(GtkListBox *list, const char *title,
+                              const char *detail, int indent,
+                              const char *search_text, int index) {
+    GtkWidget *row = gtk_list_box_row_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_margin_start(box, 8 + indent * 14);
+    gtk_widget_set_margin_end(box, 8);
+    gtk_widget_set_margin_top(box, 4);
+    gtk_widget_set_margin_bottom(box, 4);
+    GtkWidget *name = gtk_label_new(title != NULL ? title : "");
+    gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
+    gtk_label_set_selectable(GTK_LABEL(name), FALSE);
+    gtk_widget_add_css_class(name, "rh-dialog-title");
+    gtk_widget_set_hexpand(name, TRUE);
+    gtk_box_append(GTK_BOX(box), name);
+    if (detail != NULL && detail[0] != '\0') {
+        GtkWidget *detail_label = gtk_label_new(detail);
+        gtk_label_set_xalign(GTK_LABEL(detail_label), 1.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(detail_label), PANGO_ELLIPSIZE_END);
+        gtk_widget_add_css_class(detail_label, "rh-dialog-detail");
+        gtk_box_append(GTK_BOX(box), detail_label);
+    }
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    if (search_text != NULL) {
+        char *folded = g_utf8_casefold(search_text, -1);
+        g_object_set_data_full(G_OBJECT(row), "rh-search", folded, g_free);
+    }
+    g_object_set_data(G_OBJECT(row), "rh-idx", GINT_TO_POINTER(index + 1));
+    gtk_list_box_append(list, row);
+    return row;
+}
+
+static gboolean on_chooser_dialog_key(GtkEventControllerKey *controller,
+                                      guint keyval, guint keycode,
+                                      GdkModifierType state,
+                                      gpointer user_data) {
+    (void)controller;
+    (void)keycode;
+    (void)state;
+    if (keyval == GDK_KEY_Escape) {
+        gtk_window_destroy(GTK_WINDOW(user_data));
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static GtkWidget *chooser_dialog_shell(RhApp *self, const char *title,
+                                       const char *placeholder, int width,
+                                       int height, GtkWidget **out_search,
+                                       GtkWidget **out_list) {
+    GtkWidget *window = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(window), title);
+    gtk_window_set_transient_for(GTK_WINDOW(window), self->window);
+    gtk_window_set_modal(GTK_WINDOW(window), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(window), width, height);
+    GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_margin_top(root, 8);
+    gtk_widget_set_margin_bottom(root, 8);
+    gtk_widget_set_margin_start(root, 8);
+    gtk_widget_set_margin_end(root, 8);
+    GtkWidget *search = gtk_search_entry_new();
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), placeholder);
+    gtk_box_append(GTK_BOX(root), search);
+    GtkWidget *list = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_SINGLE);
+    gtk_widget_add_css_class(list, "rh-dialog-list");
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                   GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
+    gtk_box_append(GTK_BOX(root), scroll);
+    gtk_window_set_child(GTK_WINDOW(window), root);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_chooser_dialog_key),
+                     window);
+    gtk_widget_add_controller(window, keys);
+    *out_search = search;
+    *out_list = list;
+    return window;
+}
+
+/* ---- completion chooser ---------------------------------------------- */
+
+typedef struct {
+    RhApp *app;
+    RhEditor *editor;
+    GtkWidget *window;
+    GtkWidget *list;
+    JsonNode *result; /* owned deep copy */
+    GPtrArray *items; /* borrowed nodes into @result */
+} CompletionDialog;
+
+static void completion_dialog_free(CompletionDialog *dlg) {
+    if (dlg == NULL) {
+        return;
+    }
+    if (dlg->result != NULL) {
+        json_node_free(dlg->result);
+    }
+    if (dlg->items != NULL) {
+        g_ptr_array_unref(dlg->items);
+    }
+    g_free(dlg);
+}
+
+static void on_completion_destroy(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    completion_dialog_free(user_data);
+}
+
+static void completion_apply_row(CompletionDialog *dlg, GtkListBoxRow *row) {
+    if (dlg == NULL || row == NULL) {
+        return;
+    }
+    int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "rh-idx")) - 1;
+    if (idx < 0 || (guint)idx >= dlg->items->len) {
+        return;
+    }
+    RhEditor *editor = dlg->editor;
+    RhApp *app = dlg->app;
+    JsonNode *copy = json_node_copy(g_ptr_array_index(dlg->items, idx));
+    gtk_window_destroy(GTK_WINDOW(dlg->window));
+    rh_lsp_bridge_apply_completion(app->lsp, editor, copy);
+    json_node_free(copy);
+}
+
+static void on_completion_row_activated(GtkListBox *list, GtkListBoxRow *row,
+                                        gpointer user_data) {
+    (void)list;
+    completion_apply_row(user_data, row);
+}
+
+static void on_completion_filter_changed(GtkEditable *editable,
+                                         gpointer user_data) {
+    CompletionDialog *dlg = user_data;
+    filter_chooser_rows(dlg->list, gtk_editable_get_text(editable));
+}
+
+static void on_completion_filter_activate(GtkSearchEntry *entry,
+                                          gpointer user_data) {
+    (void)entry;
+    CompletionDialog *dlg = user_data;
+    for (GtkWidget *row = gtk_widget_get_first_child(dlg->list); row != NULL;
+         row = gtk_widget_get_next_sibling(row)) {
+        if (gtk_widget_get_visible(row)) {
+            completion_apply_row(dlg, GTK_LIST_BOX_ROW(row));
+            return;
+        }
+    }
+}
+
+static void on_lsp_completion(RhEditor *editor, JsonNode *result,
+                              gpointer user_data) {
+    RhApp *self = user_data;
+    if (editor == NULL || result == NULL) {
+        return;
+    }
+    JsonNode *copy = json_node_copy(result);
+    GPtrArray *items = g_ptr_array_new();
+    JsonArray *array = NULL;
+    if (JSON_NODE_HOLDS_ARRAY(copy)) {
+        array = json_node_get_array(copy);
+    } else if (JSON_NODE_HOLDS_OBJECT(copy)) {
+        JsonObject *obj = json_node_get_object(copy);
+        if (json_object_has_member(obj, "items")) {
+            JsonNode *in = json_object_get_member(obj, "items");
+            if (in != NULL && JSON_NODE_HOLDS_ARRAY(in)) {
+                array = json_node_get_array(in);
+            }
+        }
+    }
+    if (array != NULL) {
+        guint n = json_array_get_length(array);
+        for (guint i = 0; i < n; i++) {
+            JsonNode *item = json_array_get_element(array, i);
+            if (item != NULL && JSON_NODE_HOLDS_OBJECT(item)) {
+                g_ptr_array_add(items, item);
+            }
+        }
+    }
+    if (items->len == 0) {
+        append_output(self, "==> No completions available");
+        g_ptr_array_unref(items);
+        json_node_free(copy);
+        return;
+    }
+    CompletionDialog *dlg = g_new0(CompletionDialog, 1);
+    dlg->app = self;
+    dlg->editor = editor;
+    dlg->result = copy;
+    dlg->items = items;
+    GtkWidget *search = NULL;
+    dlg->window = chooser_dialog_shell(self, "Code Completion",
+                                       "Filter completions", 480, 380,
+                                       &search, &dlg->list);
+    for (guint i = 0; i < items->len; i++) {
+        JsonObject *item = json_node_get_object(g_ptr_array_index(items, i));
+        const char *label = json_object_get_string_member_with_default(
+            item, "label", "");
+        const char *detail = json_object_get_string_member_with_default(
+            item, "detail", "");
+        char *searchable = g_strdup_printf("%s %s", label, detail);
+        chooser_row(GTK_LIST_BOX(dlg->list), label, detail, 0, searchable,
+                    (int)i);
+        g_free(searchable);
+    }
+    g_signal_connect(dlg->list, "row-activated",
+                     G_CALLBACK(on_completion_row_activated), dlg);
+    g_signal_connect(search, "changed",
+                     G_CALLBACK(on_completion_filter_changed), dlg);
+    g_signal_connect(search, "activate",
+                     G_CALLBACK(on_completion_filter_activate), dlg);
+    g_signal_connect(dlg->window, "destroy",
+                     G_CALLBACK(on_completion_destroy), dlg);
+    gtk_window_present(GTK_WINDOW(dlg->window));
+    gtk_widget_grab_focus(search);
+}
+
+/* ---- symbols chooser ------------------------------------------------- */
+
+typedef struct {
+    char *name;
+    char *container;
+    int kind;
+    char *uri;
+    int line;
+    int character;
+    int depth;
+} SymbolEntry;
+
+static void symbol_entry_free(gpointer data) {
+    SymbolEntry *entry = data;
+    if (entry == NULL) {
+        return;
+    }
+    g_free(entry->name);
+    g_free(entry->container);
+    g_free(entry->uri);
+    g_free(entry);
+}
+
+static const char *symbol_kind_name(int kind) {
+    switch (kind) {
+    case 1: return "File";
+    case 2: return "Module";
+    case 3: return "Namespace";
+    case 4: return "Package";
+    case 5: return "Class";
+    case 6: return "Method";
+    case 7: return "Property";
+    case 8: return "Field";
+    case 9: return "Constructor";
+    case 10: return "Enum";
+    case 11: return "Interface";
+    case 12: return "Function";
+    case 13: return "Variable";
+    case 14: return "Constant";
+    case 15: return "String";
+    case 16: return "Number";
+    case 17: return "Boolean";
+    case 18: return "Array";
+    case 19: return "Object";
+    case 20: return "Key";
+    case 21: return "Null";
+    case 22: return "EnumMember";
+    case 23: return "Struct";
+    case 24: return "Event";
+    case 25: return "Operator";
+    case 26: return "TypeParameter";
+    default: return "Symbol";
+    }
+}
+
+static void parse_range_start(JsonNode *range_node, int *line, int *character) {
+    if (range_node == NULL || !JSON_NODE_HOLDS_OBJECT(range_node)) {
+        return;
+    }
+    JsonObject *range = json_node_get_object(range_node);
+    if (!json_object_has_member(range, "start")) {
+        return;
+    }
+    JsonNode *start_node = json_object_get_member(range, "start");
+    if (start_node == NULL || !JSON_NODE_HOLDS_OBJECT(start_node)) {
+        return;
+    }
+    JsonObject *start = json_node_get_object(start_node);
+    *line = (int)json_object_get_int_member_with_default(start, "line", 0);
+    *character = (int)json_object_get_int_member_with_default(start,
+                                                               "character", 0);
+}
+
+static void collect_symbols(GPtrArray *entries, JsonNode *node,
+                            const char *default_uri,
+                            const char *container_prefix, int depth) {
+    if (node == NULL) {
+        return;
+    }
+    if (JSON_NODE_HOLDS_ARRAY(node)) {
+        JsonArray *array = json_node_get_array(node);
+        guint n = json_array_get_length(array);
+        for (guint i = 0; i < n; i++) {
+            collect_symbols(entries, json_array_get_element(array, i),
+                            default_uri, container_prefix, depth);
+        }
+        return;
+    }
+    if (!JSON_NODE_HOLDS_OBJECT(node)) {
+        return;
+    }
+    JsonObject *obj = json_node_get_object(node);
+    const char *name = json_object_get_string_member_with_default(
+        obj, "name", "");
+    int kind = (int)json_object_get_int_member_with_default(obj, "kind", 0);
+    const char *container = json_object_get_string_member_with_default(
+        obj, "containerName", container_prefix != NULL ? container_prefix : "");
+    char *uri = NULL;
+    int line = 0;
+    int character = 0;
+    if (json_object_has_member(obj, "location")) {
+        JsonNode *loc_node = json_object_get_member(obj, "location");
+        if (loc_node != NULL && JSON_NODE_HOLDS_OBJECT(loc_node)) {
+            JsonObject *loc = json_node_get_object(loc_node);
+            const char *loc_uri = json_object_get_string_member_with_default(
+                loc, "uri", "");
+            if (loc_uri[0] != '\0') {
+                uri = g_strdup(loc_uri);
+            }
+            if (json_object_has_member(loc, "range")) {
+                parse_range_start(json_object_get_member(loc, "range"), &line,
+                                  &character);
+            }
+        }
+    } else {
+        if (default_uri != NULL && default_uri[0] != '\0') {
+            uri = g_strdup(default_uri);
+        }
+        if (json_object_has_member(obj, "selectionRange")) {
+            parse_range_start(json_object_get_member(obj, "selectionRange"),
+                              &line, &character);
+        } else if (json_object_has_member(obj, "range")) {
+            parse_range_start(json_object_get_member(obj, "range"), &line,
+                              &character);
+        }
+    }
+    if (name[0] != '\0' && uri != NULL && uri[0] != '\0') {
+        SymbolEntry *entry = g_new0(SymbolEntry, 1);
+        entry->name = g_strdup(name);
+        entry->container = g_strdup(container != NULL ? container : "");
+        entry->kind = kind;
+        entry->uri = uri;
+        entry->line = line;
+        entry->character = character;
+        entry->depth = depth;
+        g_ptr_array_add(entries, entry);
+        uri = NULL;
+    }
+    g_free(uri);
+    if (json_object_has_member(obj, "children")) {
+        JsonNode *children = json_object_get_member(obj, "children");
+        if (children != NULL && JSON_NODE_HOLDS_ARRAY(children)) {
+            collect_symbols(entries, children, default_uri, name, depth + 1);
+        }
+    }
+}
+
+typedef struct {
+    RhApp *app;
+    GtkWidget *window;
+    GtkWidget *list;
+    GPtrArray *entries; /* SymbolEntry* owned */
+} SymbolsDialog;
+
+static void symbols_dialog_free(SymbolsDialog *dlg) {
+    if (dlg == NULL) {
+        return;
+    }
+    if (dlg->entries != NULL) {
+        g_ptr_array_unref(dlg->entries);
+    }
+    g_free(dlg);
+}
+
+static void on_symbols_destroy(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    symbols_dialog_free(user_data);
+}
+
+static void symbols_apply_row(SymbolsDialog *dlg, GtkListBoxRow *row) {
+    if (dlg == NULL || row == NULL) {
+        return;
+    }
+    int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "rh-idx")) - 1;
+    if (idx < 0 || (guint)idx >= dlg->entries->len) {
+        return;
+    }
+    SymbolEntry *entry = g_ptr_array_index(dlg->entries, idx);
+    RhApp *app = dlg->app;
+    GError *error = NULL;
+    char *path = g_filename_from_uri(entry->uri, NULL, &error);
+    g_clear_error(&error);
+    if (path == NULL) {
+        char *msg = g_strdup_printf("==> Cannot open symbol location: %s",
+                                    entry->uri);
+        append_output(app, msg);
+        g_free(msg);
+        return;
+    }
+    LspOpenLocation *loc = g_new0(LspOpenLocation, 1);
+    loc->app = app;
+    loc->path = path;
+    loc->line = entry->line;
+    loc->character = entry->character;
+    gtk_window_destroy(GTK_WINDOW(dlg->window));
+    g_idle_add(open_location_idle, loc);
+}
+
+static void on_symbols_row_activated(GtkListBox *list, GtkListBoxRow *row,
+                                     gpointer user_data) {
+    (void)list;
+    symbols_apply_row(user_data, row);
+}
+
+static void on_symbols_filter_changed(GtkEditable *editable,
+                                      gpointer user_data) {
+    SymbolsDialog *dlg = user_data;
+    filter_chooser_rows(dlg->list, gtk_editable_get_text(editable));
+}
+
+static void on_symbols_filter_activate(GtkSearchEntry *entry,
+                                       gpointer user_data) {
+    (void)entry;
+    SymbolsDialog *dlg = user_data;
+    for (GtkWidget *row = gtk_widget_get_first_child(dlg->list); row != NULL;
+         row = gtk_widget_get_next_sibling(row)) {
+        if (gtk_widget_get_visible(row)) {
+            symbols_apply_row(dlg, GTK_LIST_BOX_ROW(row));
+            return;
+        }
+    }
+}
+
+static void on_lsp_symbols(RhEditor *source, JsonNode *result,
+                           gboolean workspace, gpointer user_data) {
+    RhApp *self = user_data;
+    if (result == NULL) {
+        if (workspace) {
+            append_output(self, "==> No workspace symbols found");
+        }
+        return;
+    }
+    GPtrArray *entries = g_ptr_array_new_with_free_func(symbol_entry_free);
+    char *default_uri = NULL;
+    if (!workspace && source != NULL) {
+        const char *path = rh_editor_get_path(source);
+        if (path != NULL && path[0] != '\0') {
+            default_uri = g_filename_to_uri(path, NULL, NULL);
+        }
+    }
+    collect_symbols(entries, result, default_uri, "", 0);
+    g_free(default_uri);
+    if (entries->len == 0) {
+        append_output(self, workspace ? "==> No workspace symbols found"
+                                      : "==> No document symbols found");
+        g_ptr_array_unref(entries);
+        return;
+    }
+    SymbolsDialog *dlg = g_new0(SymbolsDialog, 1);
+    dlg->app = self;
+    dlg->entries = entries;
+    GtkWidget *search = NULL;
+    dlg->window = chooser_dialog_shell(self,
+        workspace ? "Workspace Symbols" : "Document Symbols",
+        "Filter symbols", 520, 420, &search, &dlg->list);
+    for (guint i = 0; i < entries->len; i++) {
+        SymbolEntry *entry = g_ptr_array_index(entries, i);
+        char *detail = NULL;
+        if (entry->container[0] != '\0') {
+            detail = g_strdup_printf("%s · %s",
+                                     symbol_kind_name(entry->kind),
+                                     entry->container);
+        } else {
+            detail = g_strdup(symbol_kind_name(entry->kind));
+        }
+        char *searchable = g_strdup_printf("%s %s %s", entry->name,
+                                           symbol_kind_name(entry->kind),
+                                           entry->container);
+        chooser_row(GTK_LIST_BOX(dlg->list), entry->name, detail, entry->depth,
+                    searchable, (int)i);
+        g_free(searchable);
+        g_free(detail);
+    }
+    g_signal_connect(dlg->list, "row-activated",
+                     G_CALLBACK(on_symbols_row_activated), dlg);
+    g_signal_connect(search, "changed", G_CALLBACK(on_symbols_filter_changed),
+                     dlg);
+    g_signal_connect(search, "activate",
+                     G_CALLBACK(on_symbols_filter_activate), dlg);
+    g_signal_connect(dlg->window, "destroy", G_CALLBACK(on_symbols_destroy),
+                     dlg);
+    gtk_window_present(GTK_WINDOW(dlg->window));
+    gtk_widget_grab_focus(search);
+}
+
+/* ---- code action chooser --------------------------------------------- */
+
+typedef struct {
+    RhApp *app;
+    RhEditor *editor;
+    GtkWidget *window;
+    GtkWidget *list;
+    JsonNode *result; /* owned deep copy */
+    GPtrArray *items; /* borrowed nodes into @result */
+} CodeActionDialog;
+
+static void code_action_dialog_free(CodeActionDialog *dlg) {
+    if (dlg == NULL) {
+        return;
+    }
+    if (dlg->result != NULL) {
+        json_node_free(dlg->result);
+    }
+    if (dlg->items != NULL) {
+        g_ptr_array_unref(dlg->items);
+    }
+    g_free(dlg);
+}
+
+static void on_code_action_destroy(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    code_action_dialog_free(user_data);
+}
+
+static void code_action_apply_row(CodeActionDialog *dlg, GtkListBoxRow *row) {
+    if (dlg == NULL || row == NULL) {
+        return;
+    }
+    int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "rh-idx")) - 1;
+    if (idx < 0 || (guint)idx >= dlg->items->len) {
+        return;
+    }
+    RhApp *app = dlg->app;
+    RhEditor *editor = dlg->editor;
+    JsonNode *copy = json_node_copy(g_ptr_array_index(dlg->items, idx));
+    gtk_window_destroy(GTK_WINDOW(dlg->window));
+    rh_lsp_bridge_apply_code_action(app->lsp, editor, copy);
+    json_node_free(copy);
+}
+
+static void on_code_action_row_activated(GtkListBox *list, GtkListBoxRow *row,
+                                         gpointer user_data) {
+    (void)list;
+    code_action_apply_row(user_data, row);
+}
+
+static void on_code_action_filter_changed(GtkEditable *editable,
+                                          gpointer user_data) {
+    CodeActionDialog *dlg = user_data;
+    filter_chooser_rows(dlg->list, gtk_editable_get_text(editable));
+}
+
+static void on_code_action_filter_activate(GtkSearchEntry *entry,
+                                           gpointer user_data) {
+    (void)entry;
+    CodeActionDialog *dlg = user_data;
+    for (GtkWidget *row = gtk_widget_get_first_child(dlg->list); row != NULL;
+         row = gtk_widget_get_next_sibling(row)) {
+        if (gtk_widget_get_visible(row)) {
+            code_action_apply_row(dlg, GTK_LIST_BOX_ROW(row));
+            return;
+        }
+    }
+}
+
+static void on_lsp_code_actions(RhEditor *editor, JsonNode *result,
+                                gpointer user_data) {
+    RhApp *self = user_data;
+    if (editor == NULL || result == NULL || !JSON_NODE_HOLDS_ARRAY(result)) {
+        append_output(self, "==> No code actions available");
+        return;
+    }
+    JsonNode *copy = json_node_copy(result);
+    GPtrArray *items = g_ptr_array_new();
+    JsonArray *array = json_node_get_array(copy);
+    guint n = json_array_get_length(array);
+    for (guint i = 0; i < n; i++) {
+        JsonNode *item = json_array_get_element(array, i);
+        if (item != NULL && JSON_NODE_HOLDS_OBJECT(item)) {
+            g_ptr_array_add(items, item);
+        }
+    }
+    if (items->len == 0) {
+        append_output(self, "==> No code actions available");
+        g_ptr_array_unref(items);
+        json_node_free(copy);
+        return;
+    }
+    CodeActionDialog *dlg = g_new0(CodeActionDialog, 1);
+    dlg->app = self;
+    dlg->editor = editor;
+    dlg->result = copy;
+    dlg->items = items;
+    GtkWidget *search = NULL;
+    dlg->window = chooser_dialog_shell(self, "Code Actions",
+                                       "Filter code actions", 500, 380,
+                                       &search, &dlg->list);
+    for (guint i = 0; i < items->len; i++) {
+        JsonObject *action = json_node_get_object(g_ptr_array_index(items, i));
+        const char *title = json_object_get_string_member_with_default(
+            action, "title", "Action");
+        const char *kind = json_object_get_string_member_with_default(
+            action, "kind", "");
+        char *searchable = g_strdup_printf("%s %s", title, kind);
+        chooser_row(GTK_LIST_BOX(dlg->list), title, kind, 0, searchable,
+                    (int)i);
+        g_free(searchable);
+    }
+    g_signal_connect(dlg->list, "row-activated",
+                     G_CALLBACK(on_code_action_row_activated), dlg);
+    g_signal_connect(search, "changed",
+                     G_CALLBACK(on_code_action_filter_changed), dlg);
+    g_signal_connect(search, "activate",
+                     G_CALLBACK(on_code_action_filter_activate), dlg);
+    g_signal_connect(dlg->window, "destroy",
+                     G_CALLBACK(on_code_action_destroy), dlg);
+    gtk_window_present(GTK_WINDOW(dlg->window));
+    gtk_widget_grab_focus(search);
+}
+
+/* ---- Java action implementations ------------------------------------- */
+
+static void action_java_signature(GSimpleAction *action, GVariant *parameter,
+                                  gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_lsp_bridge_signature_help(self->lsp, editor);
+    }
+}
+
+static void action_java_code_actions(GSimpleAction *action, GVariant *parameter,
+                                     gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_lsp_bridge_code_actions(self->lsp, editor);
+    }
+}
+
+static void action_java_organize_imports(GSimpleAction *action,
+                                         GVariant *parameter,
+                                         gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_lsp_bridge_organize_imports(self->lsp, editor);
+    }
+}
+
+static void action_java_document_symbols(GSimpleAction *action,
+                                         GVariant *parameter,
+                                         gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhEditor *editor = active_editor(self);
+    if (editor != NULL) {
+        rh_lsp_bridge_document_symbols(self->lsp, editor);
+    }
+}
+
+static void on_ws_symbol_submit(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    GtkWidget *window = user_data;
+    RhApp *self = g_object_get_data(G_OBJECT(window), "rh-app");
+    GtkWidget *entry = g_object_get_data(G_OBJECT(window), "rh-entry");
+    char *query = g_strdup(gtk_editable_get_text(GTK_EDITABLE(entry)));
+    gtk_window_destroy(GTK_WINDOW(window));
+    rh_lsp_bridge_workspace_symbols(self->lsp, active_editor(self), query);
+    g_free(query);
+}
+
+static void action_java_workspace_symbols(GSimpleAction *action,
+                                          GVariant *parameter,
+                                          gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (self->workspace == NULL) {
+        append_output(self, "==> Open a folder before searching symbols");
+        return;
+    }
+    GtkWidget *dialog = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dialog), "Workspace Symbols");
+    gtk_window_set_transient_for(GTK_WINDOW(dialog), self->window);
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 460, 160);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_top(box, 16);
+    gtk_widget_set_margin_bottom(box, 16);
+    gtk_widget_set_margin_start(box, 16);
+    gtk_widget_set_margin_end(box, 16);
+    gtk_box_append(GTK_BOX(box), gtk_label_new("Search workspace symbols by name:"));
+    GtkWidget *entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry),
+                                   "Type a symbol name (e.g. App)");
+    gtk_widget_set_hexpand(entry, TRUE);
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy),
+                             dialog);
+    GtkWidget *search = gtk_button_new_with_label("Search");
+    gtk_widget_add_css_class(search, "suggested-action");
+    g_object_set_data(G_OBJECT(dialog), "rh-app", self);
+    g_object_set_data(G_OBJECT(dialog), "rh-entry", entry);
+    g_signal_connect(search, "clicked", G_CALLBACK(on_ws_symbol_submit),
+                     dialog);
+    g_signal_connect(entry, "activate", G_CALLBACK(on_ws_symbol_submit),
+                     dialog);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), search);
+    gtk_box_append(GTK_BOX(box), entry);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(dialog), box);
+    gtk_window_present(GTK_WINDOW(dialog));
+    gtk_widget_grab_focus(entry);
+}
 
 /* ---- OpenCode ACP agent panel glue ----------------------------------- */
 
@@ -2022,6 +2783,20 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.java-rename</attribute></item>"
     "      </section>"
     "      <section>"
+    "        <item><attribute name='label'>Signature Help</attribute>"
+    "          <attribute name='action'>app.java-signature</attribute></item>"
+    "        <item><attribute name='label'>Code Actions…</attribute>"
+    "          <attribute name='action'>app.java-code-actions</attribute></item>"
+    "        <item><attribute name='label'>Organize Imports</attribute>"
+    "          <attribute name='action'>app.java-organize-imports</attribute></item>"
+    "      </section>"
+    "      <section>"
+    "        <item><attribute name='label'>Document Symbols…</attribute>"
+    "          <attribute name='action'>app.java-document-symbols</attribute></item>"
+    "        <item><attribute name='label'>Workspace Symbols…</attribute>"
+    "          <attribute name='action'>app.java-workspace-symbols</attribute></item>"
+    "      </section>"
+    "      <section>"
     "        <item><attribute name='label'>Restart Language Server</attribute>"
     "          <attribute name='action'>app.java-restart</attribute></item>"
     "      </section>"
@@ -2275,6 +3050,11 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "java-format", .activate = action_java_format},
         {.name = "java-complete", .activate = action_java_complete},
         {.name = "java-rename", .activate = action_java_rename},
+        {.name = "java-signature", .activate = action_java_signature},
+        {.name = "java-code-actions", .activate = action_java_code_actions},
+        {.name = "java-organize-imports", .activate = action_java_organize_imports},
+        {.name = "java-document-symbols", .activate = action_java_document_symbols},
+        {.name = "java-workspace-symbols", .activate = action_java_workspace_symbols},
         {.name = "java-restart", .activate = action_java_restart},
         {.name = "quit", .activate = action_quit},
         {.name = "about", .activate = action_about},
@@ -2298,6 +3078,11 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {"app.java-format", "<Control><Shift>f"},
         {"app.java-complete", "<Control>space"},
         {"app.java-rename", "F2"},
+        {"app.java-signature", "<Control><Shift>space"},
+        {"app.java-code-actions", "<Control>period"},
+        {"app.java-organize-imports", "<Shift><Alt>o"},
+        {"app.java-document-symbols", "<Control><Shift>l"},
+        {"app.java-workspace-symbols", "<Control>t"},
     };
     for (size_t i = 0; i < G_N_ELEMENTS(accels); i++) {
         const char *list[] = {accels[i][1], NULL};
@@ -2417,6 +3202,9 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
         .log = on_lsp_log,
         .hover = on_lsp_hover,
         .locations = on_lsp_locations,
+        .completion = on_lsp_completion,
+        .symbols = on_lsp_symbols,
+        .code_actions = on_lsp_code_actions,
     };
     self->lsp = rh_lsp_bridge_new(self->engine, &lsp_callbacks, self);
     return self;

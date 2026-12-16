@@ -2,6 +2,27 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.4.0 — 2026-12-15
+
+- **Java editor power**: interactive code-completion chooser with filtering,
+  insertText/label/word-prefix replacement, additionalTextEdits (auto-import)
+  and cursor placement; signature help popup; code-action chooser applying
+  WorkspaceEdit edits or executing commands; Organize Imports via
+  `java.edit.organizeImports` returning a WorkspaceEdit; document-symbol and
+  workspace-symbol choosers with filtering and jump-to-symbol; Java menu,
+  accelerators and Escape-to-close dialogs.
+- **Workspace edit application** in `lsp_bridge`: TextEdit arrays sorted
+  descending and applied to open editors (UTF-16 ↔ buffer offsets), plus
+  closed files via UTF-8 byte offsets with atomic `g_file_set_contents`;
+  supports `changes`, `documentChanges`, and completion `additionalTextEdits`.
+  Handles formatting, rename, code actions and organize imports uniformly.
+- Dialogs: workspace-symbol query form and rename form use centered vertical
+  layouts that remain usable under the compositor's window sizing.
+- Verified live under Wayland with real jdtls: Organize Imports removed unused
+  imports in the editor buffer, completion chooser inserted `ANSWER`, document
+  and workspace symbol dialogs listed and navigated symbols, code actions
+  listed cursor actions. `make test`: 19 C + 19 Java tests pass.
+
 ## 0.3.0 — 2026-12-15
 
 - **OpenCode ACP engine client** (`engine/.../agent`): `OpencodeDiscovery`
