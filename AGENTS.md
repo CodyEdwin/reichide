@@ -145,3 +145,5 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   Replace All with confirmation and editor reload; jdtls problems panel.
 - 0.7.0 — core/textedit line editing + editor actions (toggle comment,
   duplicate, move lines, selection indent/outdent) with shortcuts and tests.
+- 0.8.0 — core/fuzzy scorer, reusable ui/quick_pick, async workspace Quick
+  Open (Ctrl+P) and action Command Palette (Ctrl+Shift+P).

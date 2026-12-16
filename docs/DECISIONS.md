@@ -167,3 +167,20 @@ and mixed comment selections only add comments to uncommented lines.
 typing. Tab on a multiline selection indents touched lines, Shift+Tab
 outdents (one tab or up to one indent width of spaces), and Tab with no
 selection keeps the existing space-insertion behavior.
+
+## ADR-013: Fuzzy scoring for quick navigation and async file index (2026-12-15)
+
+**Decision:** Quick navigation uses a pure `core/fuzzy` subsequence scorer over
+Unicode codepoints with O(query × candidate) dynamic programming. Scores
+reward consecutive runs, path/word boundaries, camelCase humps and basename
+matches, penalize gaps linearly and long candidates slightly, and add
+prefix/exact-stem basename bonuses; equal scores preserve insertion order.
+`ui/quick_pick` is a reusable modal picker (search entry, ranked title/detail
+rows, keyboard selection/activation, status footer) that takes ownership of
+itself on presentation and calls a destroy callback first so async producers
+can clear their pointer safely. `ui/quick_open` scans the workspace for files
+on a GTask worker using `core/workspace` (hidden/ignored dirs skipped,
+symlinks and known binary extensions omitted, 20k cap), then adds relative-path
+items on the main thread with the absolute path as the activation id. The
+Command Palette reuses the same picker with a static table of parameterless
+application actions and invokes them through `GActionGroup`.

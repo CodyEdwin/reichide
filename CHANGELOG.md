@@ -2,6 +2,31 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.8.0 — 2026-12-15
+
+- **Core fuzzy matcher** (`core/fuzzy`): pure, case-insensitive Unicode
+  subsequence scoring with consecutive/boundary/camelCase/basename bonuses,
+  gap and path-length penalties, and prefix/exact-stem basename boosts;
+  unit-tested (`tests/test_fuzzy`).
+- **Reusable quick picker** (`ui/quick_pick`): modal search entry + ranked
+  rows (title and dim detail) using `core/fuzzy`; Up/Down/PageUp/PageDown
+  move the visible selection, Enter activates the selected/first row, Escape
+  closes, and the footer shows match/item counts. Async producers can add
+  items while open and drop their pointer safely via a destroy callback.
+- **Quick Open** (`ui/quick_open`, Ctrl+P / File → Quick Open…): indexes the
+  workspace on a GTask worker using `core/workspace` rules (hidden/ignored
+  dirs skipped, symlinks and binary extensions omitted, 20k file cap),
+  shows basename + relative directory, filters by name or path, and opens
+  the selected file in a tab.
+- **Command Palette** (Ctrl+Shift+P / View → Command Palette…): fuzzy search
+  over 34 menu actions across File/Edit/View/Gradle/Java/Help with category
+  details; activates the chosen application action.
+- Verified live under Wayland: Quick Open listed 3 project files, `gradle`
+  filtered to 2 matches, Down selected `settings.gradle`, Enter opened it;
+  Command Palette filtered 34 commands, Enter on “Open Settings…” presented
+  the settings dialog, and “Show Problems” switched the sidebar page.
+  `make test` passes 32 C + 19 Java tests; smoke clean; version 0.8.0.
+
 ## 0.7.0 — 2026-12-15
 
 - **Core line-editing primitives** (`core/textedit`): pure UTF-8-codepoint

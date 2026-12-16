@@ -29,6 +29,8 @@
 #include "reichide/ui/find_replace.h"
 #include "reichide/ui/lsp_bridge.h"
 #include "reichide/ui/problems_panel.h"
+#include "reichide/ui/quick_open.h"
+#include "reichide/ui/quick_pick.h"
 #include "reichide/ui/project_tree.h"
 #include "reichide/ui/search_panel.h"
 #include "reichide/ui/settings_dialog.h"
@@ -1624,6 +1626,109 @@ static void action_show_problems(GSimpleAction *action, GVariant *parameter,
     show_sidebar_page(user_data, SIDEBAR_PAGE_PROBLEMS);
 }
 
+/* ---- Quick open and command palette ---------------------------------- */
+
+static void on_quick_open_activate(const char *path, gpointer user_data) {
+    RhApp *self = user_data;
+    if (path != NULL && path[0] != '\0') {
+        open_file(self, path);
+    }
+}
+
+static void action_quick_open(GSimpleAction *action, GVariant *parameter,
+                              gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    rh_quick_open_present(self->window, self->workspace,
+                          on_quick_open_activate, self);
+}
+
+typedef struct {
+    const char *action;
+    const char *label;
+    const char *category;
+} CommandDef;
+
+static const CommandDef COMMAND_DEFS[] = {
+    {"open-folder", "Open Folder…", "File"},
+    {"open-file", "Open File…", "File"},
+    {"new-file", "New File", "File"},
+    {"save", "Save", "File"},
+    {"save-as", "Save As…", "File"},
+    {"close-tab", "Close Tab", "File"},
+    {"undo", "Undo", "Edit"},
+    {"redo", "Redo", "Edit"},
+    {"find", "Find…", "Edit"},
+    {"replace", "Find and Replace…", "Edit"},
+    {"goto-line", "Go to Line…", "Edit"},
+    {"find-in-files", "Find in Files…", "Edit"},
+    {"editor-comment", "Toggle Comment", "Edit"},
+    {"editor-duplicate", "Duplicate Line/Selection", "Edit"},
+    {"editor-move-up", "Move Lines Up", "Edit"},
+    {"editor-move-down", "Move Lines Down", "Edit"},
+    {"show-problems", "Show Problems", "View"},
+    {"settings", "Open Settings…", "View"},
+    {"gradle-sync", "Sync Project", "Gradle"},
+    {"gradle-run", "Run Task…", "Gradle"},
+    {"gradle-cancel", "Cancel Build", "Gradle"},
+    {"java-hover", "Show Hover", "Java"},
+    {"java-definition", "Go to Definition", "Java"},
+    {"java-references", "Find References", "Java"},
+    {"java-format", "Format Document", "Java"},
+    {"java-complete", "Code Completion", "Java"},
+    {"java-rename", "Rename Symbol", "Java"},
+    {"java-signature", "Signature Help", "Java"},
+    {"java-code-actions", "Code Actions…", "Java"},
+    {"java-organize-imports", "Organize Imports", "Java"},
+    {"java-document-symbols", "Document Symbols…", "Java"},
+    {"java-workspace-symbols", "Workspace Symbols…", "Java"},
+    {"java-restart", "Restart Language Server", "Java"},
+    {"about", "About ReichIDE", "Help"},
+};
+
+static void on_command_palette_activate(const char *id, gpointer user_data) {
+    RhApp *self = user_data;
+    if (id == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < G_N_ELEMENTS(COMMAND_DEFS); i++) {
+        if (g_strcmp0(COMMAND_DEFS[i].action, id) == 0) {
+            g_action_group_activate_action(G_ACTION_GROUP(self->gtk_app),
+                                           id, NULL);
+            return;
+        }
+    }
+    char *msg = g_strdup_printf("==> Unknown command: %s", id);
+    append_output(self, msg);
+    g_free(msg);
+}
+
+static void action_command_palette(GSimpleAction *action,
+                                   GVariant *parameter,
+                                   gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhQuickPickOptions opts = rh_quick_pick_options_default();
+    opts.title = "Command Palette";
+    opts.placeholder = "Type a command";
+    opts.empty_text = "No matching commands";
+    opts.width = 560;
+    opts.height = 420;
+    RhQuickPick *picker = rh_quick_pick_new(self->window, &opts);
+    for (size_t i = 0; i < G_N_ELEMENTS(COMMAND_DEFS); i++) {
+        char *search = g_strdup_printf("%s %s", COMMAND_DEFS[i].label,
+                                       COMMAND_DEFS[i].category);
+        rh_quick_pick_add(picker, COMMAND_DEFS[i].action,
+                          COMMAND_DEFS[i].label, COMMAND_DEFS[i].category,
+                          search);
+        g_free(search);
+    }
+    rh_quick_pick_present(picker, on_command_palette_activate, self, NULL,
+                          NULL);
+}
+
 /* ---- Editor line actions --------------------------------------------- */
 
 static void action_editor_comment(GSimpleAction *action, GVariant *parameter,
@@ -3089,6 +3194,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.open-folder</attribute></item>"
     "        <item><attribute name='label'>Open File…</attribute>"
     "          <attribute name='action'>app.open-file</attribute></item>"
+    "        <item><attribute name='label'>Quick Open…</attribute>"
+    "          <attribute name='action'>app.quick-open</attribute></item>"
     "        <item><attribute name='label'>New File</attribute>"
     "          <attribute name='action'>app.new-file</attribute></item>"
     "      </section>"
@@ -3136,6 +3243,10 @@ static const char *const MENU_XML =
     "    </submenu>"
     "    <submenu>"
     "      <attribute name='label'>View</attribute>"
+    "      <section>"
+    "        <item><attribute name='label'>Command Palette…</attribute>"
+    "          <attribute name='action'>app.command-palette</attribute></item>"
+    "      </section>"
     "      <section>"
     "        <item><attribute name='label'>Toggle Sidebar</attribute>"
     "          <attribute name='action'>app.toggle-sidebar</attribute></item>"
@@ -3431,6 +3542,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
     const GActionEntry actions[] = {
         {.name = "open-folder", .activate = action_open_folder},
         {.name = "open-file", .activate = action_open_file},
+        {.name = "quick-open", .activate = action_quick_open},
         {.name = "new-file", .activate = action_new_file},
         {.name = "save", .activate = action_save},
         {.name = "save-as", .activate = action_save_as},
@@ -3442,6 +3554,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "goto-line", .activate = action_goto_line},
         {.name = "find-in-files", .activate = action_find_in_files},
         {.name = "show-problems", .activate = action_show_problems},
+        {.name = "command-palette", .activate = action_command_palette},
         {.name = "editor-comment", .activate = action_editor_comment},
         {.name = "editor-duplicate", .activate = action_editor_duplicate},
         {.name = "editor-move-up", .activate = action_editor_move_up},
@@ -3476,6 +3589,8 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
     const char *accels[][2] = {
         {"app.open-folder", "<Control>o"},
         {"app.open-file", "<Control><Shift>o"},
+        {"app.quick-open", "<Control>p"},
+        {"app.command-palette", "<Control><Shift>p"},
         {"app.new-file", "<Control>n"},
         {"app.save", "<Control>s"},
         {"app.save-as", "<Control><Shift>s"},

@@ -12,6 +12,10 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   Tab/Shift+Tab block indent/outdent for selections.
 - **Problems panel**: jdtls diagnostics for open and unopened files, sorted by
   file/line, clickable to jump to the error, plus severity-colored messages.
+- **Navigation**: Quick Open (Ctrl+P) scans the workspace asynchronously and
+  fuzzy-ranks files by name/path with keyboard selection; Command Palette
+  (Ctrl+Shift+P) fuzzy-searches and runs IDE actions across File/Edit/View/
+  Gradle/Java/Help.
 - **Editor**: tabs, line numbers, Java syntax highlighting plus jdtls
   semantic tokens, diagnostic squiggles, current-line and bracket highlight,
   auto-indent, undo/redo, atomic save, dirty tracking, workspace tree.
@@ -36,7 +40,7 @@ OpenCode ACP integration, and zero heavyweight runtimes.
 - **JDKs**: always Eclipse Temurin — JDK 21 (`/opt/temurin/jdk-21`) for the
   engine, Gradle and projects, JDK 25 (`/opt/temurin/jdk-25`) as the jdtls
   runtime.
-- **Roadmap**: Gradle version/JVM selection UI, code actions/symbols,
+- **Roadmap**: Gradle version/JVM selection UI, run configurations,
   terminal, debugger; see `INTENT.md`, `VERSIONING.md`,
   `docs/ARCHITECTURE.md`.
 

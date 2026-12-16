@@ -103,3 +103,19 @@ Append-only narrative of decisions, incidents and verified results.
   uncomment line 9, Ctrl+D duplicate, Alt+Up/Down swap, multiline Tab then
   Shift+Tab restored disk after Ctrl+S, jdtls diagnostics live-updated.
   `make test` passes 28 C + 19 Java tests; smoke clean; version 0.7.0.
+
+- **2026-12-15 — 0.8.0 Quick Open and Command Palette.** Added `core/fuzzy`
+  + `test_fuzzy` (Unicode case-insensitive subsequence DP with consecutive,
+  boundary, camelCase, basename, gap/length and prefix/exact-stem scoring),
+  reusable `ui/quick_pick` modal picker (fuzzy filtering, title/detail rows,
+  Up/Down/PageUp/PageDown selection with scroll-into-view, Enter activate,
+  Escape close, status footer, self-freeing with destroy callback), async
+  `ui/quick_open` (GTask workspace file index, hidden/ignored/symlink/binary
+  filtering, 20k cap, basename+dir display, opens full path), and Command
+  Palette table over 34 app actions. Wired File → Quick Open (Ctrl+P), View →
+  Command Palette (Ctrl+Shift+P). Live-verified under Wayland: Quick Open
+  listed App.java/build.gradle/settings.gradle, `gradle` filtered to two
+  matches, Down selected settings.gradle, Enter opened it; palette filtered
+  commands to Open Settings… and launched settings, and Show Problems switched
+  the sidebar page. `make test` passes 32 C + 19 Java tests; smoke clean;
+  version 0.8.0.
