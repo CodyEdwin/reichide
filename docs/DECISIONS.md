@@ -243,3 +243,20 @@ already forwards `args` (plus `--offline` when enabled) to
 Settings persist `gradle.last_task` and `gradle.last_args`; the picker Re-run
 row and F9 replay both. Engine tests assert a real Gradle run with
 `args: ["--info"]` emits verbose output.
+
+## ADR-018: Named saved Gradle run configurations in their own INI file (2026-12-15)
+
+**Decision:** Saved run configurations live in a dedicated
+`~/.config/reichide/run-configs.ini` managed by pure `core/run_configs`
+(GKeyFile `[meta] count` plus `[configN]` groups with name/tasks/args) so the
+list can grow without bloating settings and remains atomically written.
+Validation trims fields, requires non-empty name and tasks, rejects
+case-insensitive duplicate names, and rejects malformed files with a clear
+error while leaving the in-memory list empty. The modal
+`ui/run_configs_dialog` edits a clone and only calls back on Apply; the app
+replaces its list with a clone, saves atomically, and exposes **Run
+Configuration…** (fuzzy picker via `ui/quick_pick`, opening the manager
+directly when empty) plus **Manage Run Configurations…**. Running a saved
+configuration feeds its tasks/args through the same `start_gradle_task` path
+as one-off runs, so tokenization, validation, `--info`-style arguments and
+last_task/last_args persistence stay identical.

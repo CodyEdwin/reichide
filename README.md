@@ -45,6 +45,10 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   execution) are validated and passed to Gradle as tasks + `withArguments`.
   The last launched task and its arguments are persisted and shown as a Re-run
   row plus **Run Last Task (F9)** in the Gradle menu and command palette.
+  Saved **Run Configurations** (named task/argument presets stored atomically
+  in `~/.config/reichide/run-configs.ini`) can be created, edited and deleted
+  in the Run Configurations manager and launched from a fuzzy picker via
+  Gradle → Run Configuration… / Manage Run Configurations….
 - **OpenCode agent (ACP)**: integrated right-hand chat panel talking to
   `opencode acp` through the engine's ACP client — lazy start, streaming
   messages/thoughts, tool-call and plan cards, permission prompts, model /

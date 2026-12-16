@@ -156,3 +156,5 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
 - 0.12.0 — core/argv tokenizer, two-field Tasks/Gradle arguments run dialog,
   Run Task with Arguments action, persisted last_args and rerun of args,
   engine test passing --info to real Gradle.
+- 0.13.0 — core/run_configs + atomic run-configs.ini, Run Configurations
+  manager dialog, saved config fuzzy picker and menu/command actions.

@@ -21,6 +21,7 @@
 #include "reichide/ui/app.h"
 
 #include "reichide/core/argv.h"
+#include "reichide/core/run_configs.h"
 #include "reichide/core/settings.h"
 #include "reichide/core/util.h"
 #include "reichide/core/workspace.h"
@@ -32,6 +33,7 @@
 #include "reichide/ui/problems_panel.h"
 #include "reichide/ui/quick_open.h"
 #include "reichide/ui/quick_pick.h"
+#include "reichide/ui/run_configs_dialog.h"
 #include "reichide/ui/project_tree.h"
 #include "reichide/ui/search_panel.h"
 #include "reichide/ui/settings_dialog.h"
@@ -103,6 +105,7 @@ struct _RhApp {
     gboolean pending_agent_attach;
 
     RhSettingsDialog *settings_dialog;
+    RhRunConfigs *run_configs;
     gboolean settings_gradle_done;
     gboolean settings_gradle_ok;
     guint settings_gradle_count;
@@ -176,6 +179,19 @@ static void save_settings_file(RhApp *self) {
     GError *error = NULL;
     if (!rh_settings_save(self->settings, path, &error)) {
         GString *msg = g_string_new("==> Could not save settings: ");
+        g_string_append(msg, error != NULL ? error->message : "unknown error");
+        append_output(self, msg->str);
+        g_string_free(msg, TRUE);
+        g_clear_error(&error);
+    }
+    g_free(path);
+}
+
+static void save_run_configs_file(RhApp *self) {
+    char *path = rh_run_configs_default_path();
+    GError *error = NULL;
+    if (!rh_run_configs_save(self->run_configs, path, &error)) {
+        GString *msg = g_string_new("==> Could not save run configurations: ");
         g_string_append(msg, error != NULL ? error->message : "unknown error");
         append_output(self, msg->str);
         g_string_free(msg, TRUE);
@@ -1388,6 +1404,99 @@ static void action_gradle_custom(GSimpleAction *action, GVariant *parameter,
     show_gradle_custom_task_dialog(self);
 }
 
+static void on_run_configs_saved(const RhRunConfigs *configs,
+                                 gpointer user_data) {
+    RhApp *self = user_data;
+    RhRunConfigs *copy = rh_run_configs_clone(configs);
+    rh_run_configs_free(self->run_configs);
+    self->run_configs = copy;
+    save_run_configs_file(self);
+    append_output(self, "==> Run configurations saved");
+}
+
+static void open_run_configs_manager(RhApp *self) {
+    rh_run_configs_dialog_present(self->window, self->run_configs,
+                                  on_run_configs_saved, self);
+}
+
+static void on_run_config_activated(const char *id, gpointer user_data) {
+    RhApp *self = user_data;
+    if (id == NULL) {
+        return;
+    }
+    if (g_strcmp0(id, "@manage") == 0) {
+        open_run_configs_manager(self);
+        return;
+    }
+    guint index = 0;
+    if (!rh_run_configs_find(self->run_configs, id, &index)) {
+        char *msg = g_strdup_printf("==> Unknown run configuration: %s", id);
+        append_output(self, msg);
+        g_free(msg);
+        return;
+    }
+    RhRunConfigView view = {0};
+    if (rh_run_configs_get(self->run_configs, index, &view)) {
+        start_gradle_task(self, view.tasks, view.args);
+    }
+}
+
+static void present_run_config_picker(RhApp *self) {
+    RhQuickPickOptions opts = rh_quick_pick_options_default();
+    opts.title = "Run Gradle Configuration";
+    opts.placeholder = "Search saved run configurations";
+    opts.empty_text = "No saved run configurations";
+    opts.width = 640;
+    opts.height = 440;
+    opts.max_results = 200;
+    RhQuickPick *picker = rh_quick_pick_new(self->window, &opts);
+    guint count = rh_run_configs_count(self->run_configs);
+    for (guint i = 0; i < count; i++) {
+        RhRunConfigView view = {0};
+        if (!rh_run_configs_get(self->run_configs, i, &view)) {
+            continue;
+        }
+        char *detail = view.args != NULL && view.args[0] != '\0'
+                           ? g_strdup_printf("%s %s", view.tasks, view.args)
+                           : g_strdup(view.tasks);
+        char *search = g_strdup_printf("%s %s %s", view.name, view.tasks,
+                                       view.args);
+        rh_quick_pick_add(picker, view.name, view.name, detail, search);
+        g_free(search);
+        g_free(detail);
+    }
+    rh_quick_pick_add(picker, "@manage",
+                      "Manage run configurations\xE2\x80\xA6",
+                      "Create, edit or delete saved configurations",
+                      "manage edit delete new run configurations");
+    rh_quick_pick_present(picker, on_run_config_activated, self, NULL, NULL);
+}
+
+static void action_gradle_configs(GSimpleAction *action, GVariant *parameter,
+                                  gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (self->workspace == NULL) {
+        append_output(self, "==> Open a folder before running Gradle");
+        return;
+    }
+    if (rh_run_configs_count(self->run_configs) == 0) {
+        open_run_configs_manager(self);
+        return;
+    }
+    present_run_config_picker(self);
+}
+
+static void action_gradle_manage_configs(GSimpleAction *action,
+                                         GVariant *parameter,
+                                         gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    open_run_configs_manager(self);
+}
+
 typedef struct {
     RhApp *app;
 } QuitConfirmContext;
@@ -1502,6 +1611,10 @@ static void settings_discovery_reset(RhApp *self) {
     self->settings_jdk_done = FALSE;
     self->settings_jdk_ok = FALSE;
     self->settings_jdk_count = 0;
+    if (self->run_configs != NULL) {
+        rh_run_configs_free(self->run_configs);
+        self->run_configs = NULL;
+    }
     g_clear_pointer(&self->settings_gradle_error, g_free);
     g_clear_pointer(&self->settings_jdk_error, g_free);
 }
@@ -2288,6 +2401,8 @@ static const CommandDef COMMAND_DEFS[] = {
     {"gradle-sync", "Sync Project", "Gradle"},
     {"gradle-run", "Run Task…", "Gradle"},
     {"gradle-custom", "Run Task with Arguments…", "Gradle"},
+    {"gradle-configs", "Run Configuration…", "Gradle"},
+    {"gradle-manage-configs", "Manage Run Configurations…", "Gradle"},
     {"gradle-rerun", "Run Last Task", "Gradle"},
     {"gradle-cancel", "Cancel Build", "Gradle"},
     {"java-hover", "Show Hover", "Java"},
@@ -3928,6 +4043,10 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.gradle-custom</attribute></item>"
     "        <item><attribute name='label'>Run Last Task</attribute>"
     "          <attribute name='action'>app.gradle-rerun</attribute></item>"
+    "        <item><attribute name='label'>Run Configuration…</attribute>"
+    "          <attribute name='action'>app.gradle-configs</attribute></item>"
+    "        <item><attribute name='label'>Manage Run Configurations…</attribute>"
+    "          <attribute name='action'>app.gradle-manage-configs</attribute></item>"
     "        <item><attribute name='label'>Cancel Build</attribute>"
     "          <attribute name='action'>app.gradle-cancel</attribute></item>"
     "      </section>"
@@ -4191,6 +4310,8 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "gradle-sync", .activate = action_gradle_sync},
         {.name = "gradle-run", .activate = action_gradle_run},
         {.name = "gradle-custom", .activate = action_gradle_custom},
+        {.name = "gradle-configs", .activate = action_gradle_configs},
+        {.name = "gradle-manage-configs", .activate = action_gradle_manage_configs},
         {.name = "gradle-rerun", .activate = action_gradle_rerun},
         {.name = "gradle-cancel", .activate = action_gradle_cancel},
         {.name = "java-hover", .activate = action_java_hover},
@@ -4354,6 +4475,14 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
     }
     g_free(settings_path);
     self->tabs = g_ptr_array_new();
+    self->run_configs = rh_run_configs_new();
+    char *run_configs_path = rh_run_configs_default_path();
+    GError *run_configs_error = NULL;
+    if (!rh_run_configs_load(self->run_configs, run_configs_path,
+                             &run_configs_error)) {
+        g_clear_error(&run_configs_error);
+    }
+    g_free(run_configs_path);
     self->gradle_tasks = g_ptr_array_new_with_free_func(gradle_task_free);
     self->initial_paths = g_ptr_array_new_with_free_func(g_free);
     self->build_log_display = g_string_new(NULL);

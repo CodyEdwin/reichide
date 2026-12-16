@@ -2,6 +2,29 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.13.0 — 2026-12-15
+
+- **Saved Gradle run configurations**: new pure `core/run_configs` module owns
+  an ordered list of named invocations (name/tasks/args), validates trimmed
+  fields, rejects empty/duplicate names case-insensitively, supports
+  add/update/remove/find/clone, and loads/saves atomically to
+  `~/.config/reichide/run-configs.ini`; covered by `tests/test_run_configs`
+  (CRUD/validation, save/load/malformed-file/clone, default path).
+- **Run Configurations manager** (`ui/run_configs_dialog`): modal list + form
+  (Name, Tasks, Gradle arguments) with New/Save/Delete, row selection
+  prefilling, inline status/validation errors and Cancel/Apply semantics
+  (edits are drafted locally and applied via callback).
+- **Gradle menu / command palette**: added **Run Configuration…** (fuzzy picker
+  over saved configurations showing tasks + args with a Manage row; opens the
+  manager directly when none exist) and **Manage Run Configurations…**;
+  choosing a configuration runs its tasks and args through the same
+  `gradle.run` path (recording last_task/last_args for F9/Re-run).
+- Live-verified under Wayland: created “Say Hello” (`hello` + `--info
+  --offline`), applied to `run-configs.ini`, ran it from the Run
+  Configuration picker and saw verbose `--info` output plus “Gradle build
+  finished successfully”. `make test` passes 38 C + 20 Java tests; smoke
+  clean; version 0.13.0.
+
 ## 0.12.0 — 2026-12-15
 
 - **Gradle run arguments**: added pure `core/argv` shell-like tokenizer

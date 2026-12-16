@@ -171,3 +171,16 @@ Append-only narrative of decisions, incidents and verified results.
   lines and finished successfully; empty Tasks showed inline validation
   without closing; settings stored both fields. `make test` passes 35 C +
   20 Java tests; smoke clean; version 0.12.0.
+
+- **2026-12-15 — 0.13.0 Saved Gradle run configurations.** Added
+  `core/run_configs.h/.c` + `test_run_configs` (name/tasks/args CRUD,
+  case-insensitive duplicate/empty validation, atomic GKeyFile INI
+  load/save, malformed-file handling, clone, default path),
+  `ui/run_configs_dialog` modal manager (list + Name/Tasks/Gradle arguments
+  form, New/Save/Delete, inline status/error, Apply/Cancel draft), app load/
+  save hooks, **Run Configuration…** fuzzy picker plus **Manage Run
+  Configurations…** actions/menu/command palette entries, and execution via
+  shared start_gradle_task. Live-verified under Wayland: created “Say Hello”
+  (`hello`, `--info --offline`), saved to run-configs.ini, ran from picker
+  with verbose `--info` output and successful finish. `make test` passes
+  38 C + 20 Java tests; smoke clean; version 0.13.0.
