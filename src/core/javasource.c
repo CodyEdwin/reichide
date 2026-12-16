@@ -1067,3 +1067,680 @@ gboolean rh_symbol_kind_matches(int lsp_kind, const char *kind_filter) {
     }
     return TRUE;
 }
+
+
+/* ---- local variable / field suggestions ----------------------------- */
+
+void rh_java_variable_free(gpointer data) {
+    RhJavaVariable *var = data;
+    if (var == NULL) {
+        return;
+    }
+    g_free(var->name);
+    g_free(var->type);
+    g_free(var);
+}
+
+void rh_java_variables_free(GPtrArray *vars) {
+    if (vars != NULL) {
+        g_ptr_array_unref(vars);
+    }
+}
+
+static gboolean java_reserved_word(const char *word) {
+    static const char *const words[] = {
+        "abstract", "assert", "boolean", "break", "byte", "case", "catch",
+        "char", "class", "const", "continue", "default", "do", "double",
+        "else", "enum", "extends", "final", "finally", "float", "for",
+        "goto", "if", "implements", "import", "instanceof", "int",
+        "interface", "long", "native", "new", "package", "private",
+        "protected", "public", "return", "short", "static", "strictfp",
+        "super", "switch", "synchronized", "this", "throw", "throws",
+        "transient", "try", "void", "volatile", "while", "true", "false",
+        "null", "record", "sealed", "permits", "yield",
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(words); i++) {
+        if (g_strcmp0(word, words[i]) == 0) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static gboolean java_modifier_word(const char *word) {
+    static const char *const words[] = {
+        "public", "protected", "private", "static", "final", "transient",
+        "volatile", "abstract", "default", "sealed", "synchronized",
+        "native", "strictfp",
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(words); i++) {
+        if (g_strcmp0(word, words[i]) == 0) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static gboolean java_primitive_word(const char *word) {
+    static const char *const words[] = {
+        "boolean", "byte", "char", "short", "int", "long", "float", "double",
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(words); i++) {
+        if (g_strcmp0(word, words[i]) == 0) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static gboolean tok_is_word_ident(const char *cleaned, const TokList *tl,
+                                  int idx) {
+    if (idx < 0 || idx >= tl->len || tl->items[idx].kind != TOK_IDENT) {
+        return FALSE;
+    }
+    unsigned char c = (unsigned char)cleaned[tl->items[idx].start];
+    return !g_ascii_isdigit(c);
+}
+
+static char *join_type_tokens(const char *cleaned, const TokList *tl,
+                              int a, int b) {
+    GString *out = g_string_new(NULL);
+    for (int i = a; i < b && i < tl->len; i++) {
+        if (i < 0) {
+            continue;
+        }
+        char *part = tok_str(cleaned, tl, i);
+        if (out->len > 0 && part[0] != '\0') {
+            char last = out->str[out->len - 1];
+            gboolean no_space = part[0] == '.' || part[0] == ',' ||
+                                part[0] == '>' || part[0] == ']' ||
+                                part[0] == '[' || part[0] == ')' ||
+                                part[0] == '?' || part[0] == '&';
+            if (last == '.' || last == '<' || last == '[' || last == '(' ||
+                last == '@' || last == '?' || last == '&') {
+                no_space = TRUE;
+            }
+            if (part[0] == '<' || part[0] == '>') {
+                no_space = TRUE;
+            }
+            if (!no_space) {
+                g_string_append_c(out, ' ');
+            }
+        }
+        g_string_append(out, part);
+        g_free(part);
+        if (tok_is(cleaned, tl, i, ",")) {
+            g_string_append_c(out, ' ');
+        }
+    }
+    return g_string_free(out, FALSE);
+}
+
+/* Skip annotations/modifiers starting at @p within [@p, @end). */
+static int skip_annotations_modifiers(const char *cleaned, const TokList *tl,
+                                      int p, int end) {
+    while (p < end) {
+        if (tok_is(cleaned, tl, p, "@")) {
+            p++;
+            if (p < end && tok_is_word_ident(cleaned, tl, p)) {
+                p++;
+                while (p + 1 < end && tok_is(cleaned, tl, p, ".") &&
+                       tok_is_word_ident(cleaned, tl, p + 1)) {
+                    p += 2;
+                }
+                if (p < end && tok_is(cleaned, tl, p, "(") &&
+                    tl->match[p] > p) {
+                    p = tl->match[p] + 1;
+                }
+            }
+            continue;
+        }
+        if (tok_is_word_ident(cleaned, tl, p)) {
+            char *w = tok_str(cleaned, tl, p);
+            gboolean mod = java_modifier_word(w);
+            g_free(w);
+            if (mod) {
+                p++;
+                continue;
+            }
+        }
+        break;
+    }
+    return p;
+}
+
+static int find_top_level(const char *cleaned, const TokList *tl, int a,
+                          int end, const char *needle, gboolean stop_at_assign) {
+    int angle = 0;
+    int square = 0;
+    for (int i = a; i < end; i++) {
+        if (tok_is(cleaned, tl, i, "<")) {
+            angle++;
+        } else if (tok_is(cleaned, tl, i, ">")) {
+            if (angle > 0) {
+                angle--;
+            }
+        } else if (tok_is(cleaned, tl, i, "[")) {
+            square++;
+        } else if (tok_is(cleaned, tl, i, "]")) {
+            if (square > 0) {
+                square--;
+            }
+        }
+        if (angle != 0 || square != 0) {
+            continue;
+        }
+        if (tok_is(cleaned, tl, i, needle)) {
+            return i;
+        }
+        if (stop_at_assign && tok_is(cleaned, tl, i, "=")) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static gboolean variable_name_ok(const char *cleaned, const TokList *tl,
+                                 int idx) {
+    if (!tok_is_word_ident(cleaned, tl, idx)) {
+        return FALSE;
+    }
+    char *name = tok_str(cleaned, tl, idx);
+    gboolean ok = name[0] != '\0' && !java_reserved_word(name) &&
+                  !java_modifier_word(name);
+    if (ok && g_strcmp0(name, "var") != 0) {
+        /* identifiers starting with digit were already rejected */
+    }
+    g_free(name);
+    return ok;
+}
+
+static gboolean name_present(GPtrArray *out, const char *name) {
+    for (guint i = 0; out != NULL && i < out->len; i++) {
+        RhJavaVariable *var = g_ptr_array_index(out, i);
+        if (g_strcmp0(var->name, name) == 0) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+typedef struct {
+    RhJavaVariable *var;
+    int depth;
+} ScopedVar;
+
+/* scoped is a GArray of ScopedVar. */
+static gboolean scoped_has_name(GArray *scoped, const char *name) {
+    for (guint i = 0; scoped != NULL && i < scoped->len; i++) {
+        ScopedVar *sv = &g_array_index(scoped, ScopedVar, i);
+        if (g_strcmp0(sv->var->name, name) == 0) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static void scoped_remove_from(GArray *scoped, int depth) {
+    for (guint i = scoped->len; i > 0; i--) {
+        ScopedVar *sv = &g_array_index(scoped, ScopedVar, i - 1);
+        if (sv->depth >= depth) {
+            rh_java_variable_free(sv->var);
+            g_array_remove_index(scoped, i - 1);
+        }
+    }
+}
+
+static void append_variable(GPtrArray *out, const char *name,
+                            const char *type, RhJavaVarKind kind,
+                            int line) {
+    RhJavaVariable *var = g_new0(RhJavaVariable, 1);
+    var->name = g_strdup(name);
+    var->type = g_strdup(type != NULL ? type : "");
+    var->kind = kind;
+    var->line = line;
+    g_ptr_array_add(out, var);
+}
+
+/* Parse one declaration part [a,@b) (no top-level commas) and append the
+ * variable. @inherited_type is used for subsequent comma-separated names.
+ * *out_type is set to the parsed type for reuse by later parts. */
+static void parse_decl_part(const char *cleaned, const TokList *tl, int a,
+                            int b, RhJavaVarKind kind, int line_hint,
+                            const char *inherited_type, char **out_type,
+                            GPtrArray *out) {
+    if (out_type != NULL) {
+        *out_type = NULL;
+    }
+    if (a < 0 || b <= a) {
+        return;
+    }
+    int p = skip_annotations_modifiers(cleaned, tl, a, b);
+    if (p >= b) {
+        return;
+    }
+    int assign = find_top_level(cleaned, tl, p, b, "=", FALSE);
+    int decl_end = assign >= 0 ? assign : b;
+    /* Trim trailing array brackets and find the declared name. */
+    int name_idx = decl_end - 1;
+    while (name_idx >= p && tok_is(cleaned, tl, name_idx, "]")) {
+        int open = tl->match[name_idx];
+        if (open < p) {
+            return;
+        }
+        name_idx = open - 1;
+    }
+    if (name_idx < p || !variable_name_ok(cleaned, tl, name_idx)) {
+        return;
+    }
+    /* Reject method calls / casts before the name. */
+    for (int i = p; i < name_idx; i++) {
+        if (tok_is(cleaned, tl, i, "(") || tok_is(cleaned, tl, i, ")") ||
+            tok_is(cleaned, tl, i, "+") || tok_is(cleaned, tl, i, "-") ||
+            tok_is(cleaned, tl, i, "*") || tok_is(cleaned, tl, i, "/") ||
+            tok_is(cleaned, tl, i, "%") || tok_is(cleaned, tl, i, "!") ||
+            tok_is(cleaned, tl, i, "~")) {
+            return;
+        }
+        if (tok_is_word_ident(cleaned, tl, i)) {
+            char *w = tok_str(cleaned, tl, i);
+            gboolean bad = java_reserved_word(w) && !java_primitive_word(w) &&
+                           g_strcmp0(w, "var") != 0;
+            g_free(w);
+            if (bad && i == p) {
+                return;
+            }
+        }
+    }
+    /* Word boundary sanity: predecessor is not member access. */
+    if (name_idx > p && (tok_is(cleaned, tl, name_idx - 1, ".") ||
+                         tok_is(cleaned, tl, name_idx - 1, "::"))) {
+        return;
+    }
+    char *name = tok_str(cleaned, tl, name_idx);
+    char *type = NULL;
+    if (p == name_idx) {
+        if (inherited_type == NULL || inherited_type[0] == '\0') {
+            g_free(name);
+            return;
+        }
+        type = g_strdup(inherited_type);
+    } else {
+        if (!tok_is_word_ident(cleaned, tl, p)) {
+            g_free(name);
+            return;
+        }
+        char *first = tok_str(cleaned, tl, p);
+        gboolean first_ok = tok_is_word_ident(cleaned, tl, p) &&
+            (!java_reserved_word(first) || java_primitive_word(first) ||
+             g_strcmp0(first, "var") == 0);
+        g_free(first);
+        if (!first_ok) {
+            g_free(name);
+            return;
+        }
+        type = join_type_tokens(cleaned, tl, p, name_idx);
+        if (type[0] == '\0') {
+            g_free(type);
+            g_free(name);
+            return;
+        }
+    }
+    int line = line_hint > 0 ? line_hint : tl->items[name_idx].line;
+    if (!name_present(out, name)) {
+        append_variable(out, name, type, kind, line);
+    }
+    if (out_type != NULL) {
+        *out_type = g_strdup(type);
+    }
+    g_free(type);
+    g_free(name);
+}
+
+static void move_vars_to_scoped(GPtrArray *tmp, GArray *scoped, int depth,
+                                GPtrArray *out) {
+    for (guint v = 0; v < tmp->len; v++) {
+        RhJavaVariable *var = g_ptr_array_index(tmp, v);
+        if (scoped_has_name(scoped, var->name) ||
+            name_present(out, var->name)) {
+            continue;
+        }
+        RhJavaVariable *copy = g_new0(RhJavaVariable, 1);
+        copy->name = g_strdup(var->name);
+        copy->type = g_strdup(var->type);
+        copy->kind = var->kind;
+        copy->line = var->line;
+        ScopedVar sv = {.var = copy, .depth = depth};
+        g_array_append_val(scoped, sv);
+    }
+    g_ptr_array_unref(tmp);
+}
+
+/* Parse comma-separated declarations in token range [a,@b). */
+static void parse_decl_list(const char *cleaned, const TokList *tl, int a,
+                            int b, RhJavaVarKind kind, int line_hint,
+                            GPtrArray *out) {
+    if (a >= b) {
+        return;
+    }
+    int angle = 0;
+    int square = 0;
+    int start = a;
+    char *inherited_type = NULL;
+    for (int i = a; i <= b; i++) {
+        gboolean at_end = i == b;
+        gboolean split = FALSE;
+        if (!at_end) {
+            if (tok_is(cleaned, tl, i, "<")) {
+                angle++;
+            } else if (tok_is(cleaned, tl, i, ">")) {
+                if (angle > 0) {
+                    angle--;
+                }
+            } else if (tok_is(cleaned, tl, i, "[")) {
+                square++;
+            } else if (tok_is(cleaned, tl, i, "]")) {
+                if (square > 0) {
+                    square--;
+                }
+            }
+            if (angle == 0 && square == 0 &&
+                tok_is(cleaned, tl, i, ",")) {
+                split = TRUE;
+            }
+        }
+        if (at_end || split) {
+            char *part_type = NULL;
+            parse_decl_part(cleaned, tl, start, i, kind, line_hint,
+                            inherited_type, &part_type, out);
+            if (part_type != NULL) {
+                g_clear_pointer(&inherited_type, g_free);
+                inherited_type = g_strdup(part_type);
+                g_free(part_type);
+            }
+            start = i + 1;
+        }
+    }
+    g_free(inherited_type);
+}
+
+static int find_token_at_or_after_byte(const TokList *tl, int byte_off,
+                                       int from) {
+    for (int i = from; i < tl->len; i++) {
+        if (tl->items[i].start >= byte_off) {
+            return i;
+        }
+    }
+    return tl->len;
+}
+
+GPtrArray *rh_java_variables(const char *text, int cursor_char) {
+    GPtrArray *out = g_ptr_array_new_with_free_func(rh_java_variable_free);
+    if (text == NULL || text[0] == '\0') {
+        return out;
+    }
+    int total_chars = (int)g_utf8_strlen(text, -1);
+    if (cursor_char < 0) {
+        cursor_char = 0;
+    }
+    if (cursor_char > total_chars) {
+        cursor_char = total_chars;
+    }
+    const char *cursor_ptr = g_utf8_offset_to_pointer(text, cursor_char);
+    int cursor_byte = (int)(cursor_ptr - text);
+
+    GPtrArray *symbols = rh_java_outline(text);
+    char *cleaned = strip_java_noise(text);
+    TokList *tl = tokenize(cleaned);
+    GArray *local_vars = g_array_new(FALSE, FALSE, sizeof(ScopedVar));
+
+    /* Innermost method/constructor containing the cursor. */
+    RhJavaSymbol *method = NULL;
+    for (guint i = 0; i < symbols->len; i++) {
+        RhJavaSymbol *sym = g_ptr_array_index(symbols, i);
+        if (sym->kind != RH_JAVA_KIND_METHOD &&
+            sym->kind != RH_JAVA_KIND_CONSTRUCTOR) {
+            continue;
+        }
+        if (cursor_char < sym->start_char || cursor_char > sym->end_char) {
+            continue;
+        }
+        if (method == NULL ||
+            (sym->end_char - sym->start_char) <
+                (method->end_char - method->start_char)) {
+            method = sym;
+        }
+    }
+    if (method != NULL) {
+        int sym_start_byte = (int)(g_utf8_offset_to_pointer(
+            text, method->start_char) - text);
+        int sym_end_byte = (int)(g_utf8_offset_to_pointer(
+            text, method->end_char) - text);
+        int open = -1;
+        for (int i = 0; i < tl->len; i++) {
+            if (tl->items[i].start < sym_start_byte) {
+                continue;
+            }
+            if (tl->items[i].start >= sym_end_byte) {
+                break;
+            }
+            if (tok_is(cleaned, tl, i, method->name) &&
+                i + 1 < tl->len && tok_is(cleaned, tl, i + 1, "(")) {
+                open = i + 1;
+                break;
+            }
+        }
+        if (open > 0 && tl->match[open] > open) {
+            int close = tl->match[open];
+            parse_decl_list(cleaned, tl, open + 1, close,
+                            RH_JAVA_VAR_PARAMETER, 0, out);
+            int body = -1;
+            for (int i = close + 1; i < tl->len &&
+                 tl->items[i].start < sym_end_byte; i++) {
+                if (tok_is(cleaned, tl, i, "{") && tl->match[i] > i) {
+                    body = i;
+                    break;
+                }
+            }
+            if (body > 0) {
+                int body_close = tl->match[body];
+                int depth = 1;
+                int stmt_start = body + 1;
+                for (int k = body + 1; k < body_close; k++) {
+                    if (tl->items[k].start >= cursor_byte) {
+                        break;
+                    }
+                    if ((tok_is(cleaned, tl, k, "for") ||
+                         tok_is(cleaned, tl, k, "catch") ||
+                         tok_is(cleaned, tl, k, "try")) &&
+                        k + 1 < tl->len &&
+                        tok_is(cleaned, tl, k + 1, "(") &&
+                        tl->match[k + 1] > k + 1) {
+                        int hopen = k + 1;
+                        int hclose = tl->match[hopen];
+                        if (tok_is(cleaned, tl, k, "for")) {
+                            int colon = -1;
+                            int angle = 0;
+                            int nested = 0;
+                            for (int j = hopen + 1; j < hclose; j++) {
+                                if (tok_is(cleaned, tl, j, "<")) {
+                                    angle++;
+                                } else if (tok_is(cleaned, tl, j, ">")) {
+                                    if (angle > 0) {
+                                        angle--;
+                                    }
+                                } else if (tok_is(cleaned, tl, j, "(") ||
+                                           tok_is(cleaned, tl, j, "[")) {
+                                    nested++;
+                                } else if (tok_is(cleaned, tl, j, ")") ||
+                                           tok_is(cleaned, tl, j, "]")) {
+                                    if (nested > 0) {
+                                        nested--;
+                                    }
+                                }
+                                if (angle == 0 && nested == 0 &&
+                                    tok_is(cleaned, tl, j, ":")) {
+                                    colon = j;
+                                    break;
+                                }
+                            }
+                            if (colon > 0) {
+                                GPtrArray *tmp = g_ptr_array_new_with_free_func(
+                                    rh_java_variable_free);
+                                parse_decl_list(cleaned, tl, hopen + 1, colon,
+                                                RH_JAVA_VAR_LOCAL, 0, tmp);
+                                move_vars_to_scoped(tmp, local_vars,
+                                                    depth + 1, out);
+                            } else {
+                                int semi = -1;
+                                for (int j = hopen + 1; j < hclose; j++) {
+                                    if (tok_is(cleaned, tl, j, ";")) {
+                                        semi = j;
+                                        break;
+                                    }
+                                }
+                                int end = semi > 0 ? semi : hclose;
+                                GPtrArray *tmp = g_ptr_array_new_with_free_func(
+                                    rh_java_variable_free);
+                                parse_decl_list(cleaned, tl, hopen + 1, end,
+                                                RH_JAVA_VAR_LOCAL, 0, tmp);
+                                move_vars_to_scoped(tmp, local_vars,
+                                                    depth + 1, out);
+                            }
+                        } else if (tok_is(cleaned, tl, k, "catch")) {
+                            GPtrArray *tmp = g_ptr_array_new_with_free_func(
+                                rh_java_variable_free);
+                            parse_decl_list(cleaned, tl, hopen + 1, hclose,
+                                            RH_JAVA_VAR_PARAMETER, 0, tmp);
+                            move_vars_to_scoped(tmp, local_vars, depth + 1,
+                                                out);
+                        } else {
+                            /* try-with-resources: semicolon separated */
+                            int start = hopen + 1;
+                            for (int j = hopen + 1; j <= hclose; j++) {
+                                if (j == hclose || tok_is(cleaned, tl, j, ";")) {
+                                    GPtrArray *tmp = g_ptr_array_new_with_free_func(
+                                        rh_java_variable_free);
+                                    parse_decl_list(cleaned, tl, start, j,
+                                                    RH_JAVA_VAR_LOCAL, 0,
+                                                    tmp);
+                                    move_vars_to_scoped(tmp, local_vars,
+                                                        depth + 1, out);
+                                    start = j + 1;
+                                }
+                            }
+                        }
+                        k = hclose;
+                        stmt_start = k + 1;
+                        continue;
+                    }
+                    if (tok_is(cleaned, tl, k, "{")) {
+                        depth++;
+                        stmt_start = k + 1;
+                        continue;
+                    }
+                    if (tok_is(cleaned, tl, k, "}")) {
+                        scoped_remove_from(local_vars, depth);
+                        if (depth > 1) {
+                            depth--;
+                        }
+                        stmt_start = k + 1;
+                        continue;
+                    }
+                    if (tok_is(cleaned, tl, k, ";")) {
+                        GPtrArray *tmp = g_ptr_array_new_with_free_func(
+                            rh_java_variable_free);
+                        parse_decl_list(cleaned, tl, stmt_start, k,
+                                        RH_JAVA_VAR_LOCAL, 0, tmp);
+                        for (guint v = 0; v < tmp->len; v++) {
+                            RhJavaVariable *var = g_ptr_array_index(tmp, v);
+                            if (scoped_has_name(local_vars, var->name) ||
+                                name_present(out, var->name)) {
+                                continue;
+                            }
+                            ScopedVar sv = {
+                                .var = g_memdup2(var, sizeof(*var)),
+                                .depth = depth,
+                            };
+                            sv.var->name = g_strdup(var->name);
+                            sv.var->type = g_strdup(var->type);
+                            g_array_append_val(local_vars, sv);
+                        }
+                        g_ptr_array_unref(tmp);
+                        stmt_start = k + 1;
+                        continue;
+                    }
+                }
+                for (guint v = 0; v < local_vars->len; v++) {
+                    ScopedVar *sv = &g_array_index(local_vars, ScopedVar, v);
+                    if (!name_present(out, sv->var->name)) {
+                        append_variable(out, sv->var->name, sv->var->type,
+                                        sv->var->kind, sv->var->line);
+                    }
+                }
+            }
+        }
+    }
+    for (guint v = 0; v < local_vars->len; v++) {
+        ScopedVar *sv = &g_array_index(local_vars, ScopedVar, v);
+        rh_java_variable_free(sv->var);
+    }
+    g_array_free(local_vars, TRUE);
+
+    /* Fields of types whose scope encloses the cursor. A field belongs to
+     * the smallest type symbol that contains its declaration, so nested or
+     * sibling types never leak fields into each other. */
+    for (guint f = 0; f < symbols->len; f++) {
+        RhJavaSymbol *field = g_ptr_array_index(symbols, f);
+        if (field->kind != RH_JAVA_KIND_FIELD ||
+            name_present(out, field->name)) {
+            continue;
+        }
+        RhJavaSymbol *owner = NULL;
+        for (guint t = 0; t < symbols->len; t++) {
+            RhJavaSymbol *type = g_ptr_array_index(symbols, t);
+            if (type->kind != RH_JAVA_KIND_CLASS &&
+                type->kind != RH_JAVA_KIND_INTERFACE &&
+                type->kind != RH_JAVA_KIND_ENUM &&
+                type->kind != RH_JAVA_KIND_RECORD &&
+                type->kind != RH_JAVA_KIND_ANNOTATION) {
+                continue;
+            }
+            if (field->start_char < type->start_char ||
+                field->start_char > type->end_char) {
+                continue;
+            }
+            if (owner == NULL ||
+                (type->end_char - type->start_char) <
+                    (owner->end_char - owner->start_char)) {
+                owner = type;
+            }
+        }
+        if (owner == NULL || cursor_char < owner->start_char ||
+            cursor_char > owner->end_char) {
+            continue;
+        }
+        int byte_start = (int)(g_utf8_offset_to_pointer(
+            text, field->start_char) - text);
+        int tok = find_token_at_or_after_byte(tl, byte_start, 0);
+        int semi = -1;
+        for (int j = tok; j < tl->len; j++) {
+            if (tok_is(cleaned, tl, j, ";")) {
+                semi = j;
+                break;
+            }
+            if (tl->items[j].start > byte_start + 2000) {
+                break;
+            }
+        }
+        if (semi > tok) {
+            parse_decl_list(cleaned, tl, tok, semi, RH_JAVA_VAR_FIELD,
+                            field->line, out);
+        }
+    }
+
+    g_free(cleaned);
+    tokens_free(tl);
+    rh_java_outline_free(symbols);
+    return out;
+}

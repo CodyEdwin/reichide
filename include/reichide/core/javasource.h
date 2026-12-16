@@ -79,6 +79,31 @@ char *rh_java_update_package(const char *text, const char *new_package);
  * containing the package hierarchy). Returns "" when not under source_root. */
 char *rh_java_package_for_path(const char *source_root, const char *path);
 
+/* ---- local variable / field suggestions ----------------------------- */
+
+typedef enum {
+    RH_JAVA_VAR_FIELD = 0,
+    RH_JAVA_VAR_LOCAL,
+    RH_JAVA_VAR_PARAMETER,
+} RhJavaVarKind;
+
+typedef struct {
+    char *name;   /* declared identifier */
+    char *type;   /* declared type text (best-effort, may be "") */
+    RhJavaVarKind kind;
+    int line;     /* 1-based declaration line */
+} RhJavaVariable;
+
+void rh_java_variable_free(gpointer data);
+void rh_java_variables_free(GPtrArray *vars);
+
+/* Collect fields of enclosing types plus parameters and local variables in
+ * scope at @cursor_char (codepoint offset) in @text. Used by completion
+ * fallback to suggest local/field names; deterministic declaration order
+ * (parameters, locals, then fields), deduplicated by name. Caller frees with
+ * rh_java_variables_free(). */
+GPtrArray *rh_java_variables(const char *text, int cursor_char);
+
 /* ---- symbol query filters ------------------------------------------- */
 
 /* Parse a symbol search query with optional kind filter prefixes:

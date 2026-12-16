@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.25.1).
+ReichIDE (as of 0.26.0).
 
 ---
 
@@ -46,7 +46,7 @@ ReichIDE (as of 0.25.1).
 - [x] Format-on-save and organize-imports-on-save
 - [~] Auto-insert semicolon/braces options
 - [~] "Smart semicolon" at line end / outside parens
-- [ ] Surround-with templates and selection templates
+- [x] Surround-with templates and selection templates
 - [x] Word completion from open editors (fallback completion)
 - [ ] Spell-check / typo quick fixes (Eclipse built-in, outside jdtls)
 - [~] Move/rename file updates and package declaration fixes on drag-drop
@@ -74,7 +74,7 @@ ReichIDE (as of 0.25.1).
 - [x] Javadoc in completion popup (`completionItem/resolve` lazily)
 - [x] Constructor completion (`new ` trigger) and override/implementation completions
 - [x] Guess method arguments ("Guess Method Arguments" content assist setting)
-- [ ] Local variable and field name suggestions (`name`/`newName` proposals)
+- [x] Local variable and field name suggestions (`name`/`newName` proposals)
 - [ ] Template variable resolution (date, user, enclosing type)
 
 ## 4. Signature Help
@@ -141,7 +141,7 @@ ReichIDE (as of 0.25.1).
 - [x] Duplicate/conflicting import and unresolved type quick fixes from Problems
 - [x] Project build path errors surfaced as workspace diagnostics
 - [x] Task markers / Eclipse problem categories and filters
-- [~] Error hover with source/code and quick fix links
+- [x] Error hover with source/code and quick fix links
 
 ## 9. Code Actions & Quick Fixes
 

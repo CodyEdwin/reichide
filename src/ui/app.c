@@ -31,6 +31,7 @@
 #include "reichide/core/session.h"
 #include "reichide/core/syntax.h"
 #include "reichide/core/tasks.h"
+#include "reichide/core/templates.h"
 #include "reichide/core/word_completion.h"
 #include "reichide/core/fileops.h"
 #include "reichide/core/project.h"
@@ -253,6 +254,7 @@ struct _RhApp {
     gboolean open_task_picker_after_sync;
     RhEngine *engine;
     RhLspBridge *lsp;
+    GHashTable *diagnostics_by_path; /* canonical path -> JsonNode array copy */
     gboolean engine_started;
     gboolean syncing;
     GString *build_log_display; /* reserved for future paging */
@@ -423,6 +425,8 @@ static void action_java_refactor_actions(GSimpleAction *action,
                                          gpointer user_data);
 static void action_java_quick_assist(GSimpleAction *action,
                                      GVariant *parameter, gpointer user_data);
+static void action_java_surround(GSimpleAction *action,
+                                 GVariant *parameter, gpointer user_data);
 static void action_java_fold_toggle(GSimpleAction *action,
                                     GVariant *parameter, gpointer user_data);
 static void action_java_fold_all(GSimpleAction *action, GVariant *parameter,
@@ -1296,6 +1300,7 @@ static void on_editor_context_menu(GtkGestureClick *gesture, int n_press,
         {"Source Actions…", "app.java-source-actions"},
         {"Refactor…", "app.java-refactor-actions"},
         {"Quick Assist / Quick Fix…", "app.java-quick-assist"},
+        {"Surround With…", "app.java-surround"},
         {"Format Document", "app.java-format"},
         {"Format Selection / Line", "app.java-format-range"},
         {"Organize Imports", "app.java-organize-imports"},
@@ -1309,12 +1314,12 @@ static void on_editor_context_menu(GtkGestureClick *gesture, int n_press,
     }
     g_menu_append_section(menu, NULL, G_MENU_MODEL(section1));
     GMenu *section2 = g_menu_new();
-    for (size_t i = 8; i < 14; i++) {
+    for (size_t i = 8; i < 15; i++) {
         g_menu_append(section2, items[i].label, items[i].action);
     }
     g_menu_append_section(menu, NULL, G_MENU_MODEL(section2));
     GMenu *section3 = g_menu_new();
-    for (size_t i = 14; i < G_N_ELEMENTS(items); i++) {
+    for (size_t i = 15; i < G_N_ELEMENTS(items); i++) {
         g_menu_append(section3, items[i].label, items[i].action);
     }
     g_menu_append_section(menu, NULL, G_MENU_MODEL(section3));
@@ -3421,12 +3426,203 @@ static void on_editor_edit(RhEditor *editor, gpointer user_data) {
     }
 }
 
+static JsonNode *find_diagnostic_at(RhApp *self, RhEditor *editor,
+                                    int offset, int *out_line,
+                                    int *out_character, int *out_end_line,
+                                    int *out_end_character) {
+    if (self == NULL || editor == NULL || self->diagnostics_by_path == NULL ||
+        offset < 0) {
+        return NULL;
+    }
+    const char *path = rh_editor_get_path(editor);
+    if (path == NULL || path[0] == '\0') {
+        return NULL;
+    }
+    char *canonical = g_canonicalize_filename(path, NULL);
+    JsonNode *array_node = g_hash_table_lookup(self->diagnostics_by_path,
+                                               canonical);
+    g_free(canonical);
+    if (array_node == NULL || !JSON_NODE_HOLDS_ARRAY(array_node)) {
+        return NULL;
+    }
+    JsonArray *array = json_node_get_array(array_node);
+    guint n = json_array_get_length(array);
+    JsonNode *best = NULL;
+    int best_len = INT_MAX;
+    int best_severity = 99;
+    for (guint i = 0; i < n; i++) {
+        JsonNode *node = json_array_get_element(array, i);
+        if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+            continue;
+        }
+        JsonObject *obj = json_node_get_object(node);
+        if (!json_object_has_member(obj, "range")) {
+            continue;
+        }
+        JsonNode *range_node = json_object_get_member(obj, "range");
+        if (range_node == NULL || !JSON_NODE_HOLDS_OBJECT(range_node)) {
+            continue;
+        }
+        JsonObject *range = json_node_get_object(range_node);
+        JsonObject *start = json_object_has_member(range, "start")
+            ? json_object_get_object_member(range, "start") : NULL;
+        JsonObject *end = json_object_has_member(range, "end")
+            ? json_object_get_object_member(range, "end") : start;
+        if (start == NULL || end == NULL) {
+            continue;
+        }
+        int sl = (int)json_object_get_int_member_with_default(start, "line", 0);
+        int sc = (int)json_object_get_int_member_with_default(start,
+                                                              "character", 0);
+        int el = (int)json_object_get_int_member_with_default(end, "line", sl);
+        int ec = (int)json_object_get_int_member_with_default(end, "character",
+                                                              sc);
+        int start_offset = rh_editor_offset_from_lsp(editor, sl, sc);
+        int end_offset = rh_editor_offset_from_lsp(editor, el, ec);
+        if (start_offset < 0 || end_offset < start_offset) {
+            continue;
+        }
+        if (offset < start_offset || offset > end_offset) {
+            continue;
+        }
+        int length = end_offset - start_offset;
+        int severity = (int)json_object_get_int_member_with_default(
+            obj, "severity", 1);
+        if (best == NULL || length < best_len ||
+            (length == best_len && severity < best_severity)) {
+            best = node;
+            best_len = length;
+            best_severity = severity;
+            if (out_line != NULL) {
+                *out_line = sl;
+            }
+            if (out_character != NULL) {
+                *out_character = sc;
+            }
+            if (out_end_line != NULL) {
+                *out_end_line = el;
+            }
+            if (out_end_character != NULL) {
+                *out_end_character = ec;
+            }
+        }
+    }
+    return best;
+}
+
+static char *json_value_to_text(JsonNode *node) {
+    if (node == NULL || !JSON_NODE_HOLDS_VALUE(node)) {
+        return NULL;
+    }
+    GType type = json_node_get_value_type(node);
+    if (type == G_TYPE_STRING) {
+        return g_strdup(json_node_get_string(node));
+    }
+    if (type == G_TYPE_INT64) {
+        return g_strdup_printf("%" G_GINT64_FORMAT, json_node_get_int(node));
+    }
+    if (type == G_TYPE_DOUBLE) {
+        return g_strdup_printf("%g", json_node_get_double(node));
+    }
+    return NULL;
+}
+
+static char *build_diagnostic_markup(JsonNode *diagnostic) {
+    if (diagnostic == NULL || !JSON_NODE_HOLDS_OBJECT(diagnostic)) {
+        return g_strdup("");
+    }
+    JsonObject *obj = json_node_get_object(diagnostic);
+    int severity = (int)json_object_get_int_member_with_default(obj, "severity",
+                                                                 1);
+    const char *label = severity == 1 ? "Error" :
+                        severity == 2 ? "Warning" :
+                        severity == 3 ? "Info" : "Hint";
+    const char *color = severity == 1 ? "#e05a5a" :
+                        severity == 2 ? "#e0a53a" :
+                        severity == 3 ? "#6fa8ff" : "#c9ffdd";
+    const char *message = json_object_get_string_member_with_default(
+        obj, "message", "");
+    const char *source = json_object_get_string_member_with_default(
+        obj, "source", "");
+    char *code = NULL;
+    if (json_object_has_member(obj, "code")) {
+        code = json_value_to_text(json_object_get_member(obj, "code"));
+    }
+    char *escaped_message = g_markup_escape_text(message, -1);
+    GString *out = g_string_new(NULL);
+    g_string_append_printf(out,
+                           "<span foreground=\"%s\" weight=\"bold\">%s</span>",
+                           color, label);
+    if (source[0] != '\0' || (code != NULL && code[0] != '\0')) {
+        g_string_append(out, " <span foreground=\"#7f9b8c\">");
+        if (source[0] != '\0') {
+            char *esc_source = g_markup_escape_text(source, -1);
+            g_string_append(out, esc_source);
+            g_free(esc_source);
+        }
+        if (code != NULL && code[0] != '\0') {
+            char *esc_code = g_markup_escape_text(code, -1);
+            if (source[0] != '\0') {
+                g_string_append(out, " ");
+            }
+            g_string_append_printf(out, "[%s]", esc_code);
+            g_free(esc_code);
+        }
+        g_string_append(out, "</span>");
+    }
+    if (escaped_message[0] != '\0') {
+        g_string_append(out, "\n");
+        g_string_append(out, escaped_message);
+    }
+    if (json_object_has_member(obj, "relatedInformation")) {
+        JsonNode *rel_node = json_object_get_member(obj, "relatedInformation");
+        if (rel_node != NULL && JSON_NODE_HOLDS_ARRAY(rel_node)) {
+            JsonArray *rel = json_node_get_array(rel_node);
+            guint rn = json_array_get_length(rel);
+            for (guint i = 0; i < rn && i < 4; i++) {
+                JsonNode *item = json_array_get_element(rel, i);
+                if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) {
+                    continue;
+                }
+                const char *rm = json_object_get_string_member_with_default(
+                    json_node_get_object(item), "message", "");
+                if (rm[0] != '\0') {
+                    char *esc = g_markup_escape_text(rm, -1);
+                    g_string_append_printf(out, "\n↳ %s", esc);
+                    g_free(esc);
+                }
+            }
+        }
+    }
+    g_free(escaped_message);
+    g_free(code);
+    return g_string_free(out, FALSE);
+}
+
+static gboolean show_diagnostic_hover(RhApp *self, RhEditor *editor,
+                                      int offset) {
+    JsonNode *diag = find_diagnostic_at(self, editor, offset, NULL, NULL,
+                                        NULL, NULL);
+    if (diag == NULL) {
+        return FALSE;
+    }
+    char *markup = build_diagnostic_markup(diag);
+    rh_editor_show_quickfix_popup_at(editor, offset, markup);
+    g_free(markup);
+    return TRUE;
+}
+
 static void on_editor_hover(RhEditor *editor, int char_offset,
                             gpointer user_data) {
     RhEditorTab *tab = user_data;
     RhApp *self = tab != NULL ? tab->app : NULL;
-    if (self == NULL || editor == NULL || editor != active_editor(self) ||
-        !rh_lsp_bridge_is_ready(self->lsp)) {
+    if (self == NULL || editor == NULL || editor != active_editor(self)) {
+        return;
+    }
+    if (show_diagnostic_hover(self, editor, char_offset)) {
+        return;
+    }
+    if (!rh_lsp_bridge_is_ready(self->lsp)) {
         return;
     }
     self->hover_from_mouse = TRUE;
@@ -3734,11 +3930,16 @@ static void action_java_hover(GSimpleAction *action, GVariant *parameter,
     (void)action; (void)parameter;
     RhApp *self = user_data;
     RhEditor *editor = active_editor(self);
-    if (editor != NULL) {
-        self->hover_from_mouse = FALSE;
-        rh_editor_hide_popup(editor);
-        rh_lsp_bridge_hover(self->lsp, editor);
+    if (editor == NULL) {
+        return;
     }
+    int offset = rh_editor_get_cursor_offset(editor);
+    if (show_diagnostic_hover(self, editor, offset)) {
+        return;
+    }
+    self->hover_from_mouse = FALSE;
+    rh_editor_hide_popup(editor);
+    rh_lsp_bridge_hover(self->lsp, editor);
 }
 
 static void action_java_definition(GSimpleAction *action, GVariant *parameter,
@@ -4004,6 +4205,165 @@ static void action_java_format_range(GSimpleAction *action,
     if (editor != NULL) {
         rh_lsp_bridge_format_range(self->lsp, editor);
     }
+}
+
+static int text_line_start_offset(const char *text, int offset) {
+    int count = (int)g_utf8_strlen(text, -1);
+    offset = MAX(0, MIN(offset, count));
+    const char *point = g_utf8_offset_to_pointer(text, offset);
+    const char *start = point;
+    while (start > text && start[-1] != '\n') {
+        start--;
+    }
+    return (int)g_utf8_pointer_to_offset(text, start);
+}
+
+static int text_line_end_offset(const char *text, int offset) {
+    int count = (int)g_utf8_strlen(text, -1);
+    offset = MAX(0, MIN(offset, count));
+    const char *point = g_utf8_offset_to_pointer(text, offset);
+    const char *end = point;
+    while (*end != '\0' && *end != '\n') {
+        end++;
+    }
+    if (end > point && end[-1] == '\r') {
+        end--;
+    }
+    return (int)g_utf8_pointer_to_offset(text, end);
+}
+
+static void apply_surround_template(RhApp *self, const char *template_id) {
+    RhEditor *editor = active_editor(self);
+    if (self == NULL || editor == NULL || template_id == NULL) {
+        return;
+    }
+    char *text = rh_editor_get_text(editor, NULL);
+    if (text == NULL) {
+        return;
+    }
+    int cursor = rh_editor_get_cursor_offset(editor);
+    int sel_start = cursor;
+    int sel_end = cursor;
+    gboolean has_selection = rh_editor_get_selection(editor, &sel_start,
+                                                     &sel_end) &&
+                             sel_end > sel_start;
+    int block_start = 0;
+    int block_end = 0;
+    if (!has_selection) {
+        block_start = text_line_start_offset(text, cursor);
+        block_end = text_line_end_offset(text, cursor);
+    } else {
+        block_start = text_line_start_offset(text, sel_start);
+        const char *end_point = g_utf8_offset_to_pointer(text, sel_end);
+        if (sel_end > sel_start && end_point > text &&
+            end_point[-1] == '\n') {
+            /* Selection ended at the start of the next line: keep the
+             * previous line's content only. */
+            const char *newline = end_point - 1;
+            const char *line_start = newline;
+            while (line_start > text && line_start[-1] != '\n') {
+                line_start--;
+            }
+            const char *line_end = newline;
+            if (line_end > line_start && line_end[-1] == '\r') {
+                line_end--;
+            }
+            block_end = (int)g_utf8_pointer_to_offset(text, line_end);
+        } else {
+            block_end = text_line_end_offset(text, sel_end);
+        }
+    }
+    if (block_end < block_start) {
+        block_end = block_start;
+    }
+    const char *start_ptr = g_utf8_offset_to_pointer(text, block_start);
+    const char *end_ptr = g_utf8_offset_to_pointer(text, block_end);
+    char *selected = g_strndup(start_ptr, (gsize)(end_ptr - start_ptr));
+    gboolean blank = TRUE;
+    for (const char *p = selected; *p != '\0'; p++) {
+        if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+            blank = FALSE;
+            break;
+        }
+    }
+    GString *indent = g_string_new(NULL);
+    for (const char *p = start_ptr;
+         p < end_ptr && (*p == ' ' || *p == '\t'); p++) {
+        g_string_append_c(indent, *p);
+    }
+    char *unit = NULL;
+    if (rh_settings_get_insert_spaces(self->settings)) {
+        int width = rh_settings_get_tab_width(self->settings);
+        unit = g_strnfill((gsize)MAX(1, width), ' ');
+    } else {
+        unit = g_strdup("\t");
+    }
+    RhSnippetResult result = {0};
+    gboolean built = rh_surround_build(template_id, blank ? "" : selected,
+                                       indent->str, unit, &result);
+    g_free(unit);
+    g_string_free(indent, TRUE);
+    g_free(selected);
+    g_free(text);
+    if (!built) {
+        append_output(self, "==> Unknown surround template");
+        return;
+    }
+    guint nstops = result.stops != NULL ? result.stops->len : 0;
+    RhEditorSnippetStop *stops = nstops > 0
+        ? g_new0(RhEditorSnippetStop, nstops) : NULL;
+    for (guint i = 0; i < nstops; i++) {
+        RhSnippetStop *rel = &g_array_index(result.stops, RhSnippetStop, i);
+        stops[i].start_char = block_start + rel->start;
+        stops[i].end_char = block_start + rel->end;
+    }
+    rh_editor_replace_range(editor, block_start, block_end, result.text);
+    rh_editor_select_range(editor, block_start + result.sel_start,
+                           block_start + result.sel_end);
+    if (nstops > 0) {
+        rh_editor_begin_snippet(editor, stops, nstops,
+                                block_start + result.exit_pos);
+    } else {
+        rh_editor_end_snippet(editor);
+    }
+    g_free(stops);
+    rh_snippet_result_clear(&result);
+    rh_editor_focus(editor);
+}
+
+static void on_surround_pick_activate(const char *id, gpointer user_data) {
+    RhApp *self = user_data;
+    if (id != NULL) {
+        apply_surround_template(self, id);
+    }
+}
+
+static void action_java_surround(GSimpleAction *action, GVariant *parameter,
+                                 gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (active_editor(self) == NULL) {
+        append_output(self, "==> Open an editor to surround code");
+        return;
+    }
+    RhQuickPickOptions opts = rh_quick_pick_options_default();
+    opts.title = "Surround With";
+    opts.placeholder = "Select a surround template";
+    opts.empty_text = "No surround templates";
+    opts.width = 480;
+    opts.height = 360;
+    RhQuickPick *picker = rh_quick_pick_new(self->window, &opts);
+    guint count = rh_surround_template_count();
+    for (guint i = 0; i < count; i++) {
+        const char *id = rh_surround_template_id(i);
+        const char *label = rh_surround_template_label(i);
+        const char *detail = rh_surround_template_detail(i);
+        if (id != NULL && label != NULL) {
+            rh_quick_pick_add(picker, id, label, detail, NULL);
+        }
+    }
+    rh_quick_pick_present(picker, on_surround_pick_activate, self, NULL, NULL);
 }
 
 static void run_filtered_code_actions(RhApp *self, const char *kind) {
@@ -6029,9 +6389,40 @@ static void on_search_replace_finished(GPtrArray *changed_paths,
     }
 }
 
+static void update_diagnostic_cache(RhApp *self, const char *uri,
+                                    JsonNode *diagnostics) {
+    if (self == NULL || self->diagnostics_by_path == NULL) {
+        return;
+    }
+    if (uri == NULL) {
+        g_hash_table_remove_all(self->diagnostics_by_path);
+        return;
+    }
+    GError *error = NULL;
+    char *path = g_filename_from_uri(uri, NULL, &error);
+    g_clear_error(&error);
+    if (path == NULL || path[0] == '\0') {
+        g_free(path);
+        return;
+    }
+    char *canonical = g_canonicalize_filename(path, NULL);
+    g_free(path);
+    gboolean empty = diagnostics == NULL ||
+        (JSON_NODE_HOLDS_ARRAY(diagnostics) &&
+         json_array_get_length(json_node_get_array(diagnostics)) == 0);
+    if (empty) {
+        g_hash_table_remove(self->diagnostics_by_path, canonical);
+    } else {
+        g_hash_table_replace(self->diagnostics_by_path, g_strdup(canonical),
+                             json_node_copy(diagnostics));
+    }
+    g_free(canonical);
+}
+
 static void on_lsp_diagnostics(const char *uri, JsonNode *diagnostics,
                                gpointer user_data) {
     RhApp *self = user_data;
+    update_diagnostic_cache(self, uri, diagnostics);
     if (self->problems_panel == NULL) {
         return;
     }
@@ -6166,6 +6557,7 @@ static const CommandDef COMMAND_DEFS[] = {
     {"java-source-actions", "Source Actions…", "Java"},
     {"java-refactor-actions", "Refactor…", "Java"},
     {"java-quick-assist", "Quick Assist / Quick Fix…", "Java"},
+    {"java-surround", "Surround With…", "Java"},
     {"java-fold-toggle", "Toggle Fold at Cursor", "Java"},
     {"java-fold-all", "Fold All", "Java"},
     {"java-unfold-all", "Unfold All", "Java"},
@@ -6656,6 +7048,112 @@ static char *word_prefix_at_cursor(RhEditor *editor) {
     return prefix;
 }
 
+static char *java_variable_detail(const RhJavaVariable *var) {
+    const char *kind = var->kind == RH_JAVA_VAR_FIELD ? "Field" :
+                       var->kind == RH_JAVA_VAR_PARAMETER ? "Parameter" :
+                       "Local";
+    if (var->type != NULL && var->type[0] != '\0') {
+        return g_strdup_printf("%s: %s", kind, var->type);
+    }
+    return g_strdup(kind);
+}
+
+static int java_variable_lsp_kind(const RhJavaVariable *var) {
+    if (var->kind == RH_JAVA_VAR_FIELD) {
+        return 5; /* CompletionItemKind.Field */
+    }
+    return 6; /* CompletionItemKind.Variable */
+}
+
+static GPtrArray *collect_visible_java_variables(RhEditor *editor) {
+    if (editor == NULL) {
+        return NULL;
+    }
+    char *text = rh_editor_get_text(editor, NULL);
+    if (text == NULL) {
+        return NULL;
+    }
+    int cursor = rh_editor_get_cursor_offset(editor);
+    GPtrArray *vars = rh_java_variables(text, cursor);
+    g_free(text);
+    return vars;
+}
+
+static gboolean editor_cursor_after_dot(RhEditor *editor) {
+    if (editor == NULL) {
+        return FALSE;
+    }
+    char *text = rh_editor_get_text(editor, NULL);
+    if (text == NULL) {
+        return FALSE;
+    }
+    int cursor = rh_editor_get_cursor_offset(editor);
+    int count = (int)g_utf8_strlen(text, -1);
+    gboolean dot = FALSE;
+    if (cursor > 0 && cursor <= count) {
+        const char *end = g_utf8_offset_to_pointer(text, cursor);
+        const char *prev = g_utf8_find_prev_char(text, end);
+        if (prev != NULL && *prev == '.') {
+            dot = TRUE;
+        }
+    }
+    g_free(text);
+    return dot;
+}
+
+static JsonObject *make_variable_completion_item(RhJavaVariable *var) {
+    char *detail = java_variable_detail(var);
+    JsonObject *item = json_object_new();
+    json_object_set_string_member(item, "label", var->name);
+    json_object_set_string_member(item, "insertText", var->name);
+    json_object_set_string_member(item, "filterText", var->name);
+    json_object_set_string_member(item, "detail", detail);
+    json_object_set_int_member(item, "kind", java_variable_lsp_kind(var));
+    g_free(detail);
+    return item;
+}
+
+static void append_variable_completion_items(RhEditor *editor,
+                                              JsonArray *array) {
+    if (editor == NULL || array == NULL || !editor_is_java_source(editor) ||
+        editor_cursor_after_dot(editor)) {
+        return;
+    }
+    GPtrArray *vars = collect_visible_java_variables(editor);
+    if (vars == NULL || vars->len == 0) {
+        if (vars != NULL) {
+            rh_java_variables_free(vars);
+        }
+        return;
+    }
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                             NULL);
+    guint n = json_array_get_length(array);
+    for (guint i = 0; i < n; i++) {
+        JsonNode *node = json_array_get_element(array, i);
+        if (node != NULL && JSON_NODE_HOLDS_OBJECT(node)) {
+            const char *label = json_object_get_string_member_with_default(
+                json_node_get_object(node), "label", "");
+            if (label[0] != '\0') {
+                g_hash_table_add(seen, g_strdup(label));
+            }
+        }
+    }
+    guint added = 0;
+    for (guint i = 0; i < vars->len && added < 100; i++) {
+        RhJavaVariable *var = g_ptr_array_index(vars, i);
+        if (var == NULL || var->name == NULL || var->name[0] == '\0' ||
+            g_hash_table_contains(seen, var->name)) {
+            continue;
+        }
+        g_hash_table_add(seen, g_strdup(var->name));
+        json_array_add_object_element(array, make_variable_completion_item(var));
+        added++;
+    }
+    g_hash_table_destroy(seen);
+    rh_java_variables_free(vars);
+}
+
 static void show_word_completions(RhApp *self, RhEditor *editor,
                                   gboolean manual) {
     if (self == NULL || editor == NULL || editor != active_editor(self)) {
@@ -6675,27 +7173,53 @@ static void show_word_completions(RhApp *self, RhEditor *editor,
         (const char *const *)texts->pdata, texts->len, prefix, 200);
     g_ptr_array_unref(texts);
     g_free(prefix);
-    if (candidates == NULL || candidates->len == 0) {
-        if (candidates != NULL) {
-            rh_word_completions_free(candidates);
+    GPtrArray *vars = editor_is_java_source(editor)
+        ? collect_visible_java_variables(editor) : NULL;
+    JsonArray *items_arr = json_array_new();
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                             NULL);
+    guint variable_count = 0;
+    if (vars != NULL) {
+        for (guint i = 0; i < vars->len && variable_count < 100; i++) {
+            RhJavaVariable *var = g_ptr_array_index(vars, i);
+            if (var == NULL || var->name == NULL || var->name[0] == '\0' ||
+                g_hash_table_contains(seen, var->name)) {
+                continue;
+            }
+            g_hash_table_add(seen, g_strdup(var->name));
+            json_array_add_object_element(items_arr,
+                                          make_variable_completion_item(var));
+            variable_count++;
         }
+        rh_java_variables_free(vars);
+    }
+    guint word_count = 0;
+    if (candidates != NULL) {
+        for (guint i = 0; i < candidates->len; i++) {
+            RhWordCandidate *c = g_ptr_array_index(candidates, i);
+            if (g_hash_table_contains(seen, c->word)) {
+                continue;
+            }
+            g_hash_table_add(seen, g_strdup(c->word));
+            JsonObject *item = json_object_new();
+            json_object_set_string_member(item, "label", c->word);
+            json_object_set_string_member(item, "insertText", c->word);
+            json_object_set_string_member(item, "filterText", c->word);
+            json_object_set_string_member(item, "detail", "Word");
+            json_array_add_object_element(items_arr, item);
+            word_count++;
+        }
+        rh_word_completions_free(candidates);
+    }
+    g_hash_table_destroy(seen);
+    if (variable_count == 0 && word_count == 0) {
+        json_array_unref(items_arr);
         rh_editor_hide_completions(editor);
         if (manual) {
             append_output(self, "==> No completions available");
         }
         return;
     }
-    JsonArray *items_arr = json_array_new();
-    for (guint i = 0; i < candidates->len; i++) {
-        RhWordCandidate *c = g_ptr_array_index(candidates, i);
-        JsonObject *item = json_object_new();
-        json_object_set_string_member(item, "label", c->word);
-        json_object_set_string_member(item, "insertText", c->word);
-        json_object_set_string_member(item, "filterText", c->word);
-        json_object_set_string_member(item, "detail", "Word");
-        json_array_add_object_element(items_arr, item);
-    }
-    rh_word_completions_free(candidates);
     JsonNode *root = json_node_new(JSON_NODE_ARRAY);
     json_node_init_array(root, items_arr);
     json_array_unref(items_arr);
@@ -6714,7 +7238,8 @@ static void show_word_completions(RhApp *self, RhEditor *editor,
         JsonObject *obj = json_node_get_object(item);
         entries[i].label = json_object_get_string_member_with_default(
             obj, "label", "");
-        entries[i].detail = "Word";
+        entries[i].detail = json_object_get_string_member_with_default(
+            obj, "detail", "Word");
         entries[i].filter_text = entries[i].label;
         entries[i].index = (int)i;
     }
@@ -7200,6 +7725,15 @@ static void on_editor_hover_action(RhEditor *editor, int action,
         rh_lsp_bridge_definition(self->lsp, editor);
     } else if (action == RH_EDITOR_HOVER_ACTION_DECLARATION) {
         rh_lsp_bridge_declaration(self->lsp, editor);
+    } else if (action == RH_EDITOR_HOVER_ACTION_QUICK_FIX) {
+        int line = 0, character = 0, end_line = 0, end_character = 0;
+        JsonNode *diag = find_diagnostic_at(self, editor, char_offset,
+                                            &line, &character, &end_line,
+                                            &end_character);
+        const char *path = rh_editor_get_path(editor);
+        if (diag != NULL && path != NULL && path[0] != '\0') {
+            on_problem_quickfix(path, line, character, diag, self);
+        }
     }
 }
 
@@ -7469,6 +8003,7 @@ static void on_lsp_completion(RhEditor *editor, JsonNode *result,
         }
     }
     if (array != NULL) {
+        append_variable_completion_items(editor, array);
         guint n = json_array_get_length(array);
         for (guint i = 0; i < n; i++) {
             JsonNode *item = json_array_get_element(array, i);
@@ -9214,6 +9749,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.java-refactor-actions</attribute></item>"
     "        <item><attribute name='label'>Quick Assist / Quick Fix…</attribute>"
     "          <attribute name='action'>app.java-quick-assist</attribute></item>"
+    "        <item><attribute name='label'>Surround With…</attribute>"
+    "          <attribute name='action'>app.java-surround</attribute></item>"
     "        <item><attribute name='label'>Undo Last Refactoring</attribute>"
     "          <attribute name='action'>app.undo-refactoring</attribute></item>"
     "        <item><attribute name='label'>Format Selection / Line</attribute>"
@@ -10241,6 +10778,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "java-source-actions", .activate = action_java_source_actions},
         {.name = "java-refactor-actions", .activate = action_java_refactor_actions},
         {.name = "java-quick-assist", .activate = action_java_quick_assist},
+        {.name = "java-surround", .activate = action_java_surround},
         {.name = "java-fold-toggle", .activate = action_java_fold_toggle},
         {.name = "java-fold-all", .activate = action_java_fold_all},
         {.name = "java-unfold-all", .activate = action_java_unfold_all},
@@ -10423,6 +10961,12 @@ void rh_app_add_initial_path(RhApp *self, const char *path) {
     }
 }
 
+static void json_node_gfree(gpointer data) {
+    if (data != NULL) {
+        json_node_free(data);
+    }
+}
+
 RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
     RhApp *self = g_new0(RhApp, 1);
     self->gtk_app = gtk_app;
@@ -10457,6 +11001,8 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
     self->completion_selected_index = -1;
     self->completion_docs = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                   g_free, g_free);
+    self->diagnostics_by_path = g_hash_table_new_full(
+        g_str_hash, g_str_equal, g_free, json_node_gfree);
     self->nav_history = g_ptr_array_new_with_free_func(nav_entry_free);
     self->nav_index = -1;
     self->breakpoints = g_ptr_array_new_with_free_func(app_breakpoint_free);
@@ -10555,6 +11101,10 @@ void rh_app_free(RhApp *self) {
     if (self->completion_docs != NULL) {
         g_hash_table_destroy(self->completion_docs);
         self->completion_docs = NULL;
+    }
+    if (self->diagnostics_by_path != NULL) {
+        g_hash_table_destroy(self->diagnostics_by_path);
+        self->diagnostics_by_path = NULL;
     }
     if (self->code_lens_result != NULL) {
         json_node_free(self->code_lens_result);

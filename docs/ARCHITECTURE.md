@@ -33,7 +33,7 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 
 | Package | Files | Responsibility |
 | --- | --- | --- |
-| `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy, argv, run_configs, fileops, project, projects, pty, snippet, markdown, word_completion, javasource, javagen, tasks, cleanup, diff, session, history, keymap, zip | pure GLib/OS modules; no GTK; unit/integration-tested |
+| `core` | util, settings, workspace, syntax, textpos, search, textedit, fuzzy, argv, run_configs, fileops, project, projects, pty, snippet, markdown, word_completion, javasource, javagen, tasks, cleanup, diff, session, history, keymap, zip, multicursor, junit_results, templates | pure GLib/OS modules; no GTK; unit/integration-tested |
 | `engine` | engine.c | spawn/restart Java engine (exe-relative dev classpath, entry validation), line framing, pending response table with exit failure, event dispatch |
 | `ui` | theme, editor, project_tree, project_selector, file_chooser, workspace_launcher, new_project_dialog, new_java_dialog, keybindings_dialog, jar_viewer, import_project_dialog, terminal_panel, settings_dialog, run_configs_dialog, find_replace, search_panel, problems_panel, outline_panel, tasks_panel, tests_panel, debug_panel, diff_dialog, quick_pick, quick_open, lsp_bridge, agent_panel, app | GTK4 widgets, controller, project/workspace UI, tree actions, terminal, find/search/problems/outline/tasks/tests/debug views, compare dialog, Java wizards, quick-pick/run-configs/LSP/ACP glue, folding/inlay/code-lens overlays, in-editor completion/hover popups |
 

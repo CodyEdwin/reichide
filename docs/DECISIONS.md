@@ -574,3 +574,25 @@ wlroots dropping the initial pre-map xdg set_maximized request and leaves GTK's
 maximized state consistent, so the CSD maximize/restore button works. The
 compositor also honours pending initial maximize/fullscreen at map time so any
 client requesting maximize before presenting opens correctly.
+
+## ADR-035: Surround templates, scoped variable suggestions, diagnostic hover (2026-12-16)
+
+**Decision:** Surround With logic lives in `core/templates` as pure text
+construction producing `RhSnippetResult` (text, selected first placeholder,
+tabstop stops, exit offset), so indentation/normalization and snippet navigation
+are unit-tested without GTK. The app expands the selection to complete lines,
+passes the base indent and configured indent unit, replaces the line block, and
+starts the editor's existing snippet navigation.
+
+`core/javasource` exposes `rh_java_variables(text, cursor)` using the existing
+Java noise stripper/tokenizer and outline symbols: method parameters, locals
+tracked with a per-brace scope stack, and fields owned by enclosing types
+(fields are attributed to the smallest type containing their declaration so
+nested/sibling types do not leak names). Completion paths append these only for
+Java buffers not after `.`, deduplicated by label.
+
+The app keeps a canonical-path diagnostic cache updated from
+`publishDiagnostics`; mouse/F1 hover checks the smallest diagnostic range
+containing the offset before requesting LSP hover. Diagnostic popups reuse the
+window-overlay hover popup with direct Pango markup and a Quick Fix button that
+invokes the existing diagnostic code-action flow.

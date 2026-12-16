@@ -157,6 +157,87 @@ static void test_junit_discovery(void) {
     rh_java_tests_free(tests);
 }
 
+static int find_var(GPtrArray *vars, const char *name) {
+    for (guint i = 0; i < vars->len; i++) {
+        RhJavaVariable *v = g_ptr_array_index(vars, i);
+        if (g_strcmp0(v->name, name) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static void test_variable_suggestions(void) {
+    const char *src =
+        "package p;\n"
+        "import java.util.List;\n"
+        "public class Demo {\n"
+        "  private int count;\n"
+        "  private String name = \"x\";\n"
+        "  public void run(int arg, final String other) {\n"
+        "    int local = 1;\n"
+        "    final List<String> items = null;\n"
+        "    for (int i = 0; i < 3; i++) {\n"
+        "      int inner = i;\n"
+        "      int markerInside = inner;\n"
+        "      markerInside++;\n"
+        "    }\n"
+        "    int markerAfter = local;\n"
+        "    markerAfter++;\n"
+        "  }\n"
+        "}\n";
+    const char *inside = strstr(src, "markerInside++");
+    int inside_char = (int)g_utf8_pointer_to_offset(src, inside);
+    GPtrArray *vars = rh_java_variables(src, inside_char);
+    RH_CHECK(vars != NULL);
+    int idx = find_var(vars, "arg");
+    RH_CHECK(idx >= 0);
+    RhJavaVariable *v = g_ptr_array_index(vars, idx);
+    RH_CHECK_INT_EQ(v->kind, RH_JAVA_VAR_PARAMETER);
+    RH_CHECK_STR_EQ(v->type, "int");
+    v = g_ptr_array_index(vars, find_var(vars, "other"));
+    RH_CHECK_STR_EQ(v->type, "String");
+    v = g_ptr_array_index(vars, find_var(vars, "local"));
+    RH_CHECK_INT_EQ(v->kind, RH_JAVA_VAR_LOCAL);
+    RH_CHECK_STR_EQ(v->type, "int");
+    v = g_ptr_array_index(vars, find_var(vars, "items"));
+    RH_CHECK_STR_EQ(v->type, "List<String>");
+    v = g_ptr_array_index(vars, find_var(vars, "inner"));
+    RH_CHECK_INT_EQ(v->kind, RH_JAVA_VAR_LOCAL);
+    RH_CHECK(find_var(vars, "count") >= 0);
+    v = g_ptr_array_index(vars, find_var(vars, "count"));
+    RH_CHECK_INT_EQ(v->kind, RH_JAVA_VAR_FIELD);
+    RH_CHECK_STR_EQ(v->type, "int");
+    RH_CHECK(find_var(vars, "name") >= 0);
+    RH_CHECK(find_var(vars, "i") >= 0);
+    rh_java_variables_free(vars);
+
+    const char *after = strstr(src, "markerAfter++");
+    int after_char = (int)g_utf8_pointer_to_offset(src, after);
+    vars = rh_java_variables(src, after_char);
+    RH_CHECK(find_var(vars, "local") >= 0);
+    RH_CHECK(find_var(vars, "count") >= 0);
+    RH_CHECK(find_var(vars, "inner") < 0);
+    RH_CHECK(find_var(vars, "i") < 0);
+    rh_java_variables_free(vars);
+
+    /* Comments and strings must not create bogus declarations. */
+    vars = rh_java_variables("class A { void f() { int x = 1; // int y = 2;\n"
+                              " String s = \"int z = 3;\"; } }", 60);
+    RH_CHECK(find_var(vars, "x") >= 0);
+    RH_CHECK(find_var(vars, "y") < 0);
+    RH_CHECK(find_var(vars, "z") < 0);
+    rh_java_variables_free(vars);
+
+    /* Cursor at method/class boundaries stays safe. */
+    vars = rh_java_variables("class A { }", 0);
+    RH_CHECK(vars != NULL);
+    rh_java_variables_free(vars);
+    vars = rh_java_variables(NULL, 5);
+    RH_CHECK(vars != NULL && vars->len == 0);
+    rh_java_variables_free(vars);
+}
+
 static void test_symbol_query(void) {
     char *kind = NULL;
     char *text = NULL;
@@ -193,4 +274,5 @@ RH_TEST_MAIN("javasource", {
     RH_RUN(test_update_package);
     RH_RUN(test_junit_discovery);
     RH_RUN(test_symbol_query);
+    RH_RUN(test_variable_suggestions);
 })

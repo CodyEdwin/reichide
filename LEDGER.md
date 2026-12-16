@@ -445,3 +445,14 @@ Append-only narrative of decisions, incidents and verified results.
   fit 270 px, Agent pane pinned from the right (~360 px), debug panel min width
   reduced. Verified via live screenshots and IPC geometry (maximize/restore).
   `make test` passes 109 C + 23 Java tests (132 total); smoke clean.
+
+- **2026-12-16 — 0.26.0 Surround With, variable suggestions, diagnostic hover.**
+  Added `core/templates` (10 surround templates with indentation + snippet
+  placeholders) wired to Java menu / command palette / context menu quick
+  picker; extended `core/javasource` with `rh_java_variables()` scoped
+  parameter/local/field discovery merged into word and LSP completion; added
+  diagnostic hover popup with source/code/related info and Quick Fix button
+  backed by an app diagnostic cache. `make test` passes 91 C + 23 Java = 114
+  test cases (0 failed; C suite count corrected from earlier mislabeled notes);
+  smoke clean. Live-verified picker filtering/apply on Main.java and error hover
+  → Quick Fix → Code Actions dialog.

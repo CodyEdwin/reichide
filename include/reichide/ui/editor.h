@@ -141,6 +141,10 @@ gboolean rh_editor_replace_range(RhEditor *self, int start_char, int end_char,
 void rh_editor_show_popup(RhEditor *self, const char *text);
 void rh_editor_show_popup_at(RhEditor *self, int char_offset,
                              const char *text);
+/* Show a diagnostic popover with Pango @markup and a "Quick Fix…" action
+ * button (delivered via the hover action callback as QUICK_FIX). */
+void rh_editor_show_quickfix_popup_at(RhEditor *self, int char_offset,
+                                      const char *markup);
 void rh_editor_hide_popup(RhEditor *self);
 /* Highlight the LSP hover range; cleared automatically when popup hides or
  * when set with an invalid/empty range. */
@@ -197,6 +201,7 @@ char *rh_editor_get_selection_text(const RhEditor *self);
 typedef enum {
     RH_EDITOR_HOVER_ACTION_DEFINITION = 1,
     RH_EDITOR_HOVER_ACTION_DECLARATION = 2,
+    RH_EDITOR_HOVER_ACTION_QUICK_FIX = 3,
 } RhEditorHoverAction;
 typedef void (*RhEditorHoverActionFunc)(RhEditor *editor, int action,
                                         int char_offset, gpointer user_data);

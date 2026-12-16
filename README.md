@@ -91,8 +91,10 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   `codeAction/resolve`, hover range highlight, `workspace/executeClientCommand`
   handling, Alt+Click multi-cursor editing, refactoring undo snapshots for
   multi-file workspace edits with stale-version guards, live Problems/Tasks
-  filtering, window-level popup overlays above all panels, and reliable
-  maximized startup/titlebar maximize-restore with resizable side panels.
+  filtering, window-level popup overlays above all panels, reliable
+  maximized startup/titlebar maximize-restore with resizable side panels,
+  Surround With code templates, local/field/parameter completion suggestions,
+  and diagnostic hover popovers with source/code and Quick Fix actions.
 - **Engine**: newline-delimited JSON-RPC over stdio; Gradle installation
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader

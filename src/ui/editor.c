@@ -83,6 +83,9 @@ struct _RhEditor {
     guint highlight_source;
     guint gutter_source;
     GtkWidget *popup;
+    GtkWidget *hover_def_btn;
+    GtkWidget *hover_decl_btn;
+    GtkWidget *hover_quickfix_btn;
     GtkWidget *signature_popup;
     GtkWidget *signature_label;
     char *signature_text;
@@ -2296,6 +2299,9 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     self->completion_scroll = NULL;
     self->completion_list = NULL;
     self->popup = NULL;
+    self->hover_def_btn = NULL;
+    self->hover_decl_btn = NULL;
+    self->hover_quickfix_btn = NULL;
     self->signature_popup = NULL;
     self->signature_label = NULL;
     g_clear_pointer(&self->signature_text, g_free);
@@ -2879,7 +2885,8 @@ static void on_hover_action_button(GtkButton *button, gpointer user_data) {
 }
 
 static void show_hover_popup_internal(RhEditor *self, int char_offset,
-                                      const char *text) {
+                                      const char *text, gboolean raw_markup,
+                                      gboolean quickfix_mode) {
     if (self == NULL || self->text_view == NULL || self->buffer == NULL ||
         self->root == NULL || text == NULL) {
         return;
@@ -2908,9 +2915,14 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
         struct {
             const char *label;
             int action;
+            GtkWidget **slot;
         } buttons[] = {
-            {"Go to Definition", RH_EDITOR_HOVER_ACTION_DEFINITION},
-            {"Open Declaration", RH_EDITOR_HOVER_ACTION_DECLARATION},
+            {"Go to Definition", RH_EDITOR_HOVER_ACTION_DEFINITION,
+             &self->hover_def_btn},
+            {"Open Declaration", RH_EDITOR_HOVER_ACTION_DECLARATION,
+             &self->hover_decl_btn},
+            {"Quick Fix\xE2\x80\xA6", RH_EDITOR_HOVER_ACTION_QUICK_FIX,
+             &self->hover_quickfix_btn},
         };
         for (size_t i = 0; i < G_N_ELEMENTS(buttons); i++) {
             GtkWidget *button = gtk_button_new_with_label(buttons[i].label);
@@ -2920,17 +2932,33 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
             g_signal_connect(button, "clicked",
                              G_CALLBACK(on_hover_action_button), self);
             gtk_box_append(GTK_BOX(actions), button);
+            if (buttons[i].slot != NULL) {
+                *buttons[i].slot = button;
+            }
         }
         gtk_box_append(GTK_BOX(self->popup), actions);
         gtk_overlay_add_overlay(GTK_OVERLAY(popup_layer(self)), self->popup);
         gtk_widget_set_visible(self->popup, FALSE);
     }
     GtkWidget *label = gtk_widget_get_first_child(self->popup);
-    char *raw = truncate_utf8_bytes(text, 520);
-    char *markup = rh_markdown_to_pango(raw);
-    gtk_label_set_markup(GTK_LABEL(label), markup);
-    g_free(markup);
-    g_free(raw);
+    if (raw_markup) {
+        gtk_label_set_markup(GTK_LABEL(label), text);
+    } else {
+        char *raw = truncate_utf8_bytes(text, 520);
+        char *markup = rh_markdown_to_pango(raw);
+        gtk_label_set_markup(GTK_LABEL(label), markup);
+        g_free(markup);
+        g_free(raw);
+    }
+    if (self->hover_def_btn != NULL) {
+        gtk_widget_set_visible(self->hover_def_btn, !quickfix_mode);
+    }
+    if (self->hover_decl_btn != NULL) {
+        gtk_widget_set_visible(self->hover_decl_btn, !quickfix_mode);
+    }
+    if (self->hover_quickfix_btn != NULL) {
+        gtk_widget_set_visible(self->hover_quickfix_btn, quickfix_mode);
+    }
     int count = gtk_text_buffer_get_char_count(self->buffer);
     int anchor_offset = char_offset >= 0 ? MIN(char_offset, count)
                                          : rh_editor_get_cursor_offset(self);
@@ -2970,12 +2998,17 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
 }
 
 void rh_editor_show_popup(RhEditor *self, const char *text) {
-    show_hover_popup_internal(self, -1, text);
+    show_hover_popup_internal(self, -1, text, FALSE, FALSE);
 }
 
 void rh_editor_show_popup_at(RhEditor *self, int char_offset,
                              const char *text) {
-    show_hover_popup_internal(self, char_offset, text);
+    show_hover_popup_internal(self, char_offset, text, FALSE, FALSE);
+}
+
+void rh_editor_show_quickfix_popup_at(RhEditor *self, int char_offset,
+                                      const char *markup) {
+    show_hover_popup_internal(self, char_offset, markup, TRUE, TRUE);
 }
 
 void rh_editor_hide_popup(RhEditor *self) {

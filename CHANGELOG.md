@@ -2,6 +2,30 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.26.0 — 2026-12-16
+
+- **Surround With templates.** New `core/templates` module provides if /
+  if-else / for / for-each / while / do-while / try-catch /
+  try-with-resources / synchronized / block surround templates. Java →
+  Surround With… (also command palette and editor context menu) opens a fuzzy
+  template picker, re-indents the selected lines (or current line) inside the
+  block, and starts snippet-navigation placeholders for the condition / loop
+  header / catch parameter with Tab/Shift+Tab cycling and Escape cancel.
+- **Local variable & field completion suggestions.** Extended
+  `core/javasource` with `rh_java_variables()` to extract visible parameters,
+  enclosing-block locals (respecting brace scope and declaration order) and
+  enclosing-type fields (excluding sibling/nested type fields). Offline word
+  completion and LSP completion results now include missing variables with
+  `Parameter` / `Local` / `Field` detail and declared type.
+- **Diagnostic hover with Quick Fix.** Hovering a squiggle or pressing F1 on a
+  diagnostic now shows a severity-colored popup with message, source, code and
+  related information plus a Quick Fix… button that opens code actions for that
+  diagnostic. Cached diagnostics update on every publishDiagnostics.
+- **Tests.** Added `tests/test_templates.c` and javasource variable-suggestion
+  coverage. `make test` passes 91 C + 23 Java = 114 test cases (0 failed); smoke
+  clean; live-verified Surround With picker/application and diagnostic hover →
+  Code Actions dialog.
+
 ## 0.25.1 — 2026-12-16
 
 - **Editor popups above all panels.** Completion, signature-help and hover
