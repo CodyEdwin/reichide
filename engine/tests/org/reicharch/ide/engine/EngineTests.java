@@ -43,11 +43,13 @@ import org.reicharch.ide.engine.util.Argv;
 import org.reicharch.ide.engine.util.Json;
 import org.reicharch.ide.engine.util.LineOutputStream;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
@@ -1470,6 +1472,88 @@ public final class EngineTests {
         }
     }
 
+    private static void testDebugServiceAttach() throws Exception {
+        Path dir = tempDir("rh-debug-attach-");
+        Path src = dir.resolve("DebugMain.java");
+        Path classes = dir.resolve("classes");
+        Files.createDirectories(classes);
+        Files.writeString(src,
+                "public class DebugMain {\n"
+                + "    public static void main(String[] args) {\n"
+                + "        int value = 7;\n"
+                + "        value++;\n"
+                + "        System.out.println(\"VALUE=\" + value);\n"
+                + "    }\n"
+                + "}\n");
+        String javac = System.getProperty("java.home") + "/bin/javac";
+        Process compile = new ProcessBuilder(javac, "-g", "-d", classes.toString(),
+                src.toString()).redirectErrorStream(true).start();
+        String compileOut = new String(compile.getInputStream().readAllBytes(),
+                StandardCharsets.UTF_8);
+        checkEq(compile.waitFor(), 0, "attach debug program compiled: " + compileOut);
+        int port;
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+            port = socket.getLocalPort();
+        }
+        String javaExe = System.getProperty("java.home") + "/bin/java";
+        Process target = new ProcessBuilder(javaExe,
+                "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:" + port,
+                "-cp", classes.toString(), "DebugMain")
+                .redirectErrorStream(true).start();
+        CaptureSink sink = new CaptureSink();
+        DebugService debug = new DebugService(sink);
+        try {
+            BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    target.getInputStream(), StandardCharsets.UTF_8));
+            String listening = null;
+            for (int i = 0; i < 10; i++) {
+                String line = reader.readLine();
+                if (line == null) {
+                    break;
+                }
+                if (line.contains("Listening for transport dt_socket")) {
+                    listening = line;
+                    break;
+                }
+            }
+            check(listening != null, "debuggee reported JDWP listening line");
+            JsonObject attach = Json.object();
+            attach.addProperty("host", "127.0.0.1");
+            attach.addProperty("port", port);
+            debug.attach(attach);
+            JsonObject started = waitForEvent(sink.events, "debug.started",
+                    d -> d.has("attached") && d.get("attached").getAsBoolean(), 3000);
+            check(started != null, "debug.started attached event emitted");
+            JsonObject bp = Json.object();
+            bp.addProperty("class_name", "DebugMain");
+            bp.addProperty("line", 4);
+            debug.setBreakpoint(bp);
+            JsonObject suspended = waitForEvent(sink.events, "debug.suspended",
+                    d -> "breakpoint".equals(Json.stringOr(d, "reason", "")), 15000);
+            check(suspended != null, "attached debugger hit breakpoint");
+            boolean sawValue = false;
+            for (JsonElement e : suspended.getAsJsonArray("variables")) {
+                JsonObject v = e.getAsJsonObject();
+                if ("value".equals(Json.stringOr(v, "name", ""))) {
+                    sawValue = true;
+                }
+            }
+            check(sawValue, "attached debugger exposes local value");
+            JsonObject evalParams = Json.object();
+            evalParams.addProperty("expression", "value");
+            JsonObject eval = debug.evaluate(evalParams).getAsJsonObject();
+            checkEq(Json.stringOr(eval, "value", ""), "7", "attached evaluate value");
+            debug.disconnect(Json.object());
+        } finally {
+            debug.close();
+            if (target.isAlive()) {
+                target.destroyForcibly();
+                target.waitFor(3, TimeUnit.SECONDS);
+            }
+            cleanup(dir);
+        }
+    }
+
     private static void testAcpFraming() throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         String line = "{\"jsonrpc\":\"2.0\",\"text\":\"héllo\"}";
@@ -2636,6 +2720,7 @@ public final class EngineTests {
         test("lsp service basics", EngineTests::testLspServiceBasics);
         test("lsp service with jdtls", EngineTests::testLspServiceWithJdtls);
         test("debug service", EngineTests::testDebugService);
+        test("debug service attach", EngineTests::testDebugServiceAttach);
         test("acp framing", EngineTests::testAcpFraming);
         test("acp connection", EngineTests::testAcpConnection);
         test("acp service", EngineTests::testAcpService);

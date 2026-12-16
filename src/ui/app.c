@@ -49,6 +49,7 @@
 #include "reichide/ui/import_project_dialog.h"
 #include "reichide/ui/keybindings_dialog.h"
 #include "reichide/ui/jar_viewer.h"
+#include "reichide/ui/junit_results_dialog.h"
 #include "reichide/ui/lsp_bridge.h"
 #include "reichide/ui/new_java_dialog.h"
 #include "reichide/ui/new_project_dialog.h"
@@ -325,6 +326,8 @@ static void app_breakpoint_free(gpointer data);
 static void refresh_editor_breakpoint_markers(RhApp *self, RhEditor *editor);
 static void refresh_tasks_panel(RhApp *self);
 static void refresh_tests_panel(RhApp *self);
+static void present_junit_failures(RhApp *self);
+static gboolean resume_after_test_attach(gpointer user_data);
 static RhEditor *active_editor(RhApp *self);
 static void show_word_completions(RhApp *self, RhEditor *editor,
                                   gboolean manual);
@@ -342,6 +345,11 @@ static void on_lsp_linked_editing(RhEditor *editor, JsonNode *result,
                                   gpointer user_data);
 static void on_lsp_peek(RhEditor *editor, JsonNode *result,
                         gboolean references, gpointer user_data);
+static void on_lsp_hover_range(RhEditor *editor, int start_char,
+                               int end_char, gpointer user_data);
+static void on_lsp_code_action_resolved(RhEditor *editor, JsonNode *action,
+                                        gpointer user_data);
+static void on_lsp_client_command(JsonNode *data, gpointer user_data);
 static void on_editor_hover_action(RhEditor *editor, int action,
                                    int char_offset, gpointer user_data);
 static void on_editor_ctrl_click(RhEditor *editor, int char_offset,
@@ -421,6 +429,8 @@ static void action_debug_java(GSimpleAction *action, GVariant *parameter,
                               gpointer user_data);
 static void action_run_java(GSimpleAction *action, GVariant *parameter,
                             gpointer user_data);
+static void action_debug_attach(GSimpleAction *action, GVariant *parameter,
+                                gpointer user_data);
 static void action_new_java_type(GSimpleAction *action, GVariant *parameter,
                                  gpointer user_data);
 static void action_new_java_package(GSimpleAction *action, GVariant *parameter,
@@ -589,6 +599,9 @@ static void on_engine_event(RhEngine *engine, const char *event,
                 : success ? "Tests: passed" : "Tests: failed");
             show_toast(self, success ? "Gradle tests passed"
                                      : "Gradle tests failed");
+            if (!success && !cancelled) {
+                present_junit_failures(self);
+            }
         } else if (success) {
             show_toast(self, "Gradle build succeeded");
         }
@@ -5011,6 +5024,109 @@ static void debug_launch_java(RhApp *self, gboolean debug_mode) {
     g_free(main_class);
 }
 
+typedef struct {
+    RhApp *app;
+    GtkWidget *window;
+    GtkWidget *host;
+    GtkWidget *port;
+    GtkLabel *error;
+} AttachDialog;
+
+static void on_attach_dialog_destroy(gpointer user_data) {
+    g_free(user_data);
+}
+
+static void on_attach_submit(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    AttachDialog *dlg = user_data;
+    RhApp *self = dlg->app;
+    const char *host = gtk_editable_get_text(GTK_EDITABLE(dlg->host));
+    const char *port_text = gtk_editable_get_text(GTK_EDITABLE(dlg->port));
+    int port = atoi(port_text);
+    if (host == NULL || host[0] == '\0' || port <= 0 || port > 65535) {
+        gtk_label_set_text(dlg->error,
+            "Enter a valid host and port (1-65535)");
+        return;
+    }
+    if (!ensure_engine(self)) {
+        return;
+    }
+    JsonObject *params = json_object_new();
+    json_object_set_string_member(params, "host", host);
+    json_object_set_int_member(params, "port", port);
+    self->debug_starting = TRUE;
+    self->debug_run_mode = FALSE;
+    self->debug_install_bps = TRUE;
+    gtk_window_destroy(GTK_WINDOW(dlg->window));
+    char *msg = g_strdup_printf("==> Attaching debugger to %s:%d", host, port);
+    append_output(self, msg);
+    g_free(msg);
+    debug_call(self, "debug.attach", params, on_debug_launch_response, self);
+}
+
+static void action_debug_attach(GSimpleAction *action, GVariant *parameter,
+                                gpointer user_data) {
+    (void)action; (void)parameter;
+    RhApp *self = user_data;
+    AttachDialog *dlg = g_new0(AttachDialog, 1);
+    dlg->app = self;
+    dlg->window = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dlg->window), "Attach Debugger (JDWP)");
+    gtk_window_set_transient_for(GTK_WINDOW(dlg->window), self->window);
+    gtk_window_set_modal(GTK_WINDOW(dlg->window), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg->window), 360, 170);
+    g_object_set_data_full(G_OBJECT(dlg->window), "rh-attach", dlg,
+                           on_attach_dialog_destroy);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_top(box, 14);
+    gtk_widget_set_margin_bottom(box, 14);
+    gtk_widget_set_margin_start(box, 14);
+    gtk_widget_set_margin_end(box, 14);
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
+    GtkWidget *host_label = gtk_label_new("Host");
+    gtk_label_set_xalign(GTK_LABEL(host_label), 0.0f);
+    dlg->host = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(dlg->host), "127.0.0.1");
+    gtk_widget_set_hexpand(dlg->host, TRUE);
+    gtk_grid_attach(GTK_GRID(grid), host_label, 0, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), dlg->host, 1, 0, 1, 1);
+    GtkWidget *port_label = gtk_label_new("Port");
+    gtk_label_set_xalign(GTK_LABEL(port_label), 0.0f);
+    dlg->port = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(dlg->port), "5005");
+    gtk_widget_set_hexpand(dlg->port, TRUE);
+    gtk_grid_attach(GTK_GRID(grid), port_label, 0, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), dlg->port, 1, 1, 1, 1);
+    gtk_box_append(GTK_BOX(box), grid);
+    GtkWidget *hint = gtk_label_new(
+        "Start the target JVM with -agentlib:jdwp=transport=dt_socket,"
+        "server=y,suspend=n,address=127.0.0.1:5005");
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_widget_add_css_class(hint, "dim-label");
+    gtk_box_append(GTK_BOX(box), hint);
+    dlg->error = GTK_LABEL(gtk_label_new(""));
+    gtk_label_set_xalign(dlg->error, 0.0f);
+    gtk_widget_add_css_class(GTK_WIDGET(dlg->error), "rh-dialog-error");
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(dlg->error));
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy),
+                             dlg->window);
+    GtkWidget *attach = gtk_button_new_with_label("Attach");
+    gtk_widget_add_css_class(attach, "suggested-action");
+    g_signal_connect(attach, "clicked", G_CALLBACK(on_attach_submit), dlg);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), attach);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(dlg->window), box);
+    g_signal_connect(dlg->port, "activate", G_CALLBACK(on_attach_submit), dlg);
+    gtk_window_present(GTK_WINDOW(dlg->window));
+}
+
 static void action_debug_java(GSimpleAction *action, GVariant *parameter,
                               gpointer user_data) {
     (void)action; (void)parameter;
@@ -5438,6 +5554,138 @@ static void on_tests_refresh(gpointer user_data) {
     refresh_tests_panel(user_data);
 }
 
+static void on_junit_rerun(GPtrArray *filters, gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || filters == NULL || filters->len == 0) {
+        return;
+    }
+    GString *task = g_string_new("test");
+    for (guint i = 0; i < filters->len && i < 30; i++) {
+        const char *filter = g_ptr_array_index(filters, i);
+        if (filter != NULL && filter[0] != '\0') {
+            g_string_append_printf(task, " --tests %s", filter);
+        }
+    }
+    self->test_run_active = TRUE;
+    g_free(self->test_status_text);
+    self->test_status_text = g_strdup("Tests: running");
+    update_status(self);
+    append_output(self, "==> Re-running failed tests");
+    start_gradle_task(self, task->str, "");
+    g_string_free(task, TRUE);
+}
+
+static void present_junit_failures(RhApp *self) {
+    const char *root = project_root(self);
+    if (root == NULL) {
+        return;
+    }
+    char *dir_path = g_build_filename(root, "build", "test-results", "test",
+                                      NULL);
+    GPtrArray *failures = g_ptr_array_new_with_free_func(rh_junit_failure_free);
+    GDir *dir = g_dir_open(dir_path, 0, NULL);
+    if (dir != NULL) {
+        const char *name = NULL;
+        while ((name = g_dir_read_name(dir)) != NULL) {
+            if (!g_str_has_suffix(name, ".xml")) {
+                continue;
+            }
+            char *path = g_build_filename(dir_path, name, NULL);
+            GError *error = NULL;
+            GPtrArray *parsed = rh_junit_failures_parse_path(path, &error);
+            if (parsed != NULL) {
+                for (guint i = 0; i < parsed->len; i++) {
+                    RhJunitFailure *f = g_ptr_array_index(parsed, i);
+                    g_ptr_array_add(failures, f);
+                    g_ptr_array_index(parsed, i) = NULL;
+                }
+                g_ptr_array_unref(parsed);
+            }
+            g_clear_error(&error);
+            g_free(path);
+        }
+        g_dir_close(dir);
+    }
+    g_free(dir_path);
+    if (failures->len == 0) {
+        g_ptr_array_unref(failures);
+        return;
+    }
+    char *msg = g_strdup_printf("==> %u JUnit failure%s reported", failures->len,
+                                failures->len == 1 ? "" : "s");
+    append_output(self, msg);
+    g_free(msg);
+    rh_junit_results_dialog_present(self->window, "Test Failures", failures,
+                                    on_junit_rerun, self);
+}
+
+typedef struct {
+    RhApp *self;
+    int attempts;
+} TestAttachRetry;
+static gboolean resume_after_test_attach(gpointer user_data);
+
+static void test_attach_try(TestAttachRetry *retry);
+
+static gboolean test_attach_retry_cb(gpointer user_data) {
+    TestAttachRetry *retry = user_data;
+    retry->attempts++;
+    test_attach_try(retry);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_test_attach_response(RhEngine *engine, gboolean ok,
+                                    JsonNode *result,
+                                    const char *error_message,
+                                    gpointer user_data) {
+    (void)engine; (void)result; (void)error_message;
+    TestAttachRetry *retry = user_data;
+    RhApp *self = retry->self;
+    if (ok) {
+        self->debug_active = TRUE;
+        self->debug_install_bps = TRUE;
+        debug_install_breakpoints(self);
+        g_timeout_add(300, resume_after_test_attach, self);
+        g_free(retry);
+        return;
+    }
+    if (retry->attempts < 30) {
+        g_timeout_add(500, test_attach_retry_cb, retry);
+    } else {
+        append_output(self, "==> Could not attach debugger to test JVM on port 5005");
+        g_free(retry);
+    }
+}
+
+static gboolean resume_after_test_attach(gpointer user_data) {
+    RhApp *self = user_data;
+    if (self != NULL && self->debug_active) {
+        JsonObject *params = json_object_new();
+        debug_call(self, "debug.resume", params, NULL, NULL);
+        if (self->debug_panel != NULL) {
+            rh_debug_panel_set_status(self->debug_panel, "Running tests");
+        }
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void test_attach_try(TestAttachRetry *retry) {
+    JsonObject *params = json_object_new();
+    json_object_set_string_member(params, "host", "127.0.0.1");
+    json_object_set_int_member(params, "port", 5005);
+    json_object_set_boolean_member(params, "resume", FALSE);
+    debug_call(retry->self, "debug.attach", params, on_test_attach_response,
+               retry);
+}
+
+static gboolean schedule_test_attach(gpointer user_data) {
+    RhApp *self = user_data;
+    TestAttachRetry *retry = g_new0(TestAttachRetry, 1);
+    retry->self = self;
+    test_attach_try(retry);
+    return G_SOURCE_REMOVE;
+}
+
 static void on_test_run(const char *path, const char *class_name,
                         const char *method, gboolean debug,
                         gpointer user_data) {
@@ -5446,29 +5694,35 @@ static void on_test_run(const char *path, const char *class_name,
     if (self == NULL || class_name == NULL) {
         return;
     }
-    if (debug) {
-        append_output(self, "==> Debugging a JUnit test is not available yet "
-                            "(JDWP debugger not configured)");
-        return;
-    }
     const char *root = project_root(self);
     if (root == NULL || !rh_project_is_gradle(root)) {
         append_output(self, "==> JUnit tests require a Gradle project in "
                             "this version");
         return;
     }
+    if (debug) {
+        append_output(self, "==> Starting JUnit test with --debug-jvm "
+                            "(JDWP port 5005)");
+        self->debug_install_bps = TRUE;
+        self->debug_run_mode = FALSE;
+    }
     char *filter = method != NULL && method[0] != '\0'
         ? g_strdup_printf("%s.%s", class_name, method)
         : g_strdup(class_name);
     char *task = g_strdup_printf("test --tests %s", filter);
-    char *msg = g_strdup_printf("==> Running JUnit test: %s", filter);
-    append_output(self, msg);
-    g_free(msg);
+    if (!debug) {
+        char *msg = g_strdup_printf("==> Running JUnit test: %s", filter);
+        append_output(self, msg);
+        g_free(msg);
+    }
     self->test_run_active = TRUE;
     g_free(self->test_status_text);
-    self->test_status_text = g_strdup("Tests: running");
+    self->test_status_text = g_strdup(debug ? "Tests: debugging" : "Tests: running");
     update_status(self);
-    start_gradle_task(self, task, "");
+    start_gradle_task(self, task, debug ? "--debug-jvm" : "");
+    if (debug) {
+        g_timeout_add(700, schedule_test_attach, self);
+    }
     g_free(task);
     g_free(filter);
 }
@@ -5699,6 +5953,7 @@ static const CommandDef COMMAND_DEFS[] = {
     {"debug-toggle-breakpoint", "Toggle Breakpoint", "Run"},
     {"run-java", "Run Java File", "Run"},
     {"debug-java", "Debug Java File", "Run"},
+    {"debug-attach", "Attach Debugger to JVM…", "Run"},
     {"new-java-type", "New Java Type…", "File"},
     {"new-java-package", "New Java Package…", "File"},
     {"new-junit-test", "New JUnit Test Case…", "File"},
@@ -6558,6 +6813,152 @@ static void on_editor_ctrl_click(RhEditor *editor, int char_offset,
     }
 }
 
+static void on_lsp_hover_range(RhEditor *editor, int start_char,
+                               int end_char, gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || editor == NULL || editor != active_editor(self)) {
+        return;
+    }
+    rh_editor_set_hover_range(editor, start_char, end_char);
+}
+
+static void on_lsp_code_action_resolved(RhEditor *editor, JsonNode *action,
+                                        gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || editor == NULL || action == NULL) {
+        return;
+    }
+    rh_lsp_bridge_apply_code_action(self->lsp, editor, action);
+}
+
+static void client_command_collect(JsonNode *node, char **uri, int *line,
+                                   int *character, int *depth) {
+    if (node == NULL || *depth > 8) {
+        return;
+    }
+    (*depth)++;
+    if (JSON_NODE_HOLDS_OBJECT(node)) {
+        JsonObject *obj = json_node_get_object(node);
+        const char *keys[] = {"uri", "file", "path", "fileUri", "file_uri"};
+        for (size_t i = 0; i < G_N_ELEMENTS(keys) && *uri == NULL; i++) {
+            const char *value = json_object_get_string_member_with_default(
+                obj, keys[i], "");
+            if (value[0] != '\0' && strstr(value, "://") != NULL) {
+                *uri = g_strdup(value);
+            } else if (value[0] != '\0' && *uri == NULL &&
+                       g_file_test(value, G_FILE_TEST_EXISTS)) {
+                GError *error = NULL;
+                *uri = g_filename_to_uri(value, NULL, &error);
+                g_clear_error(&error);
+            }
+        }
+        if (json_object_has_member(obj, "line")) {
+            *line = (int)json_object_get_int_member_with_default(obj, "line",
+                                                                 *line);
+        }
+        if (json_object_has_member(obj, "character")) {
+            *character = (int)json_object_get_int_member_with_default(
+                obj, "character", *character);
+        } else if (json_object_has_member(obj, "column")) {
+            *character = (int)json_object_get_int_member_with_default(
+                obj, "column", *character);
+        }
+        if (json_object_has_member(obj, "range")) {
+            client_command_collect(json_object_get_member(obj, "range"), uri,
+                                   line, character, depth);
+        }
+        GList *members = json_object_get_members(obj);
+        for (GList *l = members; l != NULL && *uri == NULL; l = l->next) {
+            client_command_collect(json_object_get_member(obj, l->data), uri,
+                                   line, character, depth);
+        }
+        g_list_free(members);
+    } else if (JSON_NODE_HOLDS_ARRAY(node)) {
+        JsonArray *arr = json_node_get_array(node);
+        guint n = json_array_get_length(arr);
+        guint numeric_index = 0;
+        for (guint i = 0; i < n && *uri == NULL; i++) {
+            JsonNode *item = json_array_get_element(arr, i);
+            if (JSON_NODE_HOLDS_VALUE(item) &&
+                json_node_get_value_type(item) == G_TYPE_STRING) {
+                const char *value = json_node_get_string(item);
+                if (*uri == NULL && g_str_has_prefix(value, "file://")) {
+                    *uri = g_strdup(value);
+                    continue;
+                }
+                if (numeric_index == 0 && atoi(value) > 0 &&
+                    strspn(value, "0123456789") == strlen(value)) {
+                    *line = atoi(value);
+                    numeric_index++;
+                }
+            } else if (JSON_NODE_HOLDS_OBJECT(item) && *uri == NULL) {
+                client_command_collect(item, uri, line, character, depth);
+            } else if (JSON_NODE_HOLDS_ARRAY(item) && *uri == NULL) {
+                client_command_collect(item, uri, line, character, depth);
+            }
+        }
+    } else if (JSON_NODE_HOLDS_VALUE(node) &&
+               json_node_get_value_type(node) == G_TYPE_STRING) {
+        const char *value = json_node_get_string(node);
+        if (value != NULL && g_str_has_prefix(value, "file://")) {
+            *uri = g_strdup(value);
+        }
+    }
+}
+
+static void on_lsp_client_command(JsonNode *data, gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || data == NULL) {
+        return;
+    }
+    JsonNode *root = data;
+    if (JSON_NODE_HOLDS_OBJECT(data)) {
+        JsonObject *obj = json_node_get_object(data);
+        if (json_object_has_member(obj, "params") &&
+            JSON_NODE_HOLDS_OBJECT(json_object_get_member(obj, "params"))) {
+            root = json_object_get_member(obj, "params");
+        }
+    }
+    const char *command = "";
+    if (JSON_NODE_HOLDS_OBJECT(root)) {
+        command = json_object_get_string_member_with_default(
+            json_node_get_object(root), "command", "");
+        if (command[0] == '\0' &&
+            json_object_has_member(json_node_get_object(root), "arguments")) {
+            JsonNode *args = json_object_get_member(json_node_get_object(root),
+                                                    "arguments");
+            if (JSON_NODE_HOLDS_OBJECT(args)) {
+                command = json_object_get_string_member_with_default(
+                    json_node_get_object(args), "command", "");
+            }
+        }
+    }
+    char *uri = NULL;
+    int line = 0;
+    int character = 0;
+    int depth = 0;
+    client_command_collect(root, &uri, &line, &character, &depth);
+    if (uri != NULL) {
+        GError *error = NULL;
+        char *path = g_filename_from_uri(uri, NULL, &error);
+        g_clear_error(&error);
+        if (path != NULL && g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+            navigate_to_path(self, path, MAX(0, line), MAX(0, character), TRUE);
+            char *msg = g_strdup_printf("==> Client command: %s",
+                                        command[0] != '\0' ? command
+                                                            : "open location");
+            append_output(self, msg);
+            g_free(msg);
+        }
+        g_free(path);
+        g_free(uri);
+    } else if (command[0] != '\0') {
+        char *msg = g_strdup_printf("[jdtls] client command: %s", command);
+        append_output(self, msg);
+        g_free(msg);
+    }
+}
+
 static void on_editor_hover_action(RhEditor *editor, int action,
                                    int char_offset, gpointer user_data) {
     RhApp *self = user_data;
@@ -7312,7 +7713,15 @@ static void code_action_apply_row(CodeActionDialog *dlg, GtkListBoxRow *row) {
     RhEditor *editor = dlg->editor;
     JsonNode *copy = json_node_copy(g_ptr_array_index(dlg->items, idx));
     gtk_window_destroy(GTK_WINDOW(dlg->window));
-    rh_lsp_bridge_apply_code_action(app->lsp, editor, copy);
+    if (JSON_NODE_HOLDS_OBJECT(copy)) {
+        JsonObject *action = json_node_get_object(copy);
+        if (json_object_has_member(action, "edit") ||
+            json_object_has_member(action, "command")) {
+            rh_lsp_bridge_apply_code_action(app->lsp, editor, copy);
+        } else {
+            rh_lsp_bridge_resolve_code_action(app->lsp, editor, copy);
+        }
+    }
     json_node_free(copy);
 }
 
@@ -7379,10 +7788,27 @@ static void on_lsp_code_actions(RhEditor *editor, JsonNode *result,
             action, "title", "Action");
         const char *kind = json_object_get_string_member_with_default(
             action, "kind", "");
-        char *searchable = g_strdup_printf("%s %s", title, kind);
-        chooser_row(GTK_LIST_BOX(dlg->list), title, kind, 0, searchable,
-                    (int)i);
+        gboolean preferred = json_object_get_boolean_member_with_default(
+            action, "isPreferred", FALSE);
+        const char *disabled = "";
+        if (json_object_has_member(action, "disabled")) {
+            JsonNode *dn = json_object_get_member(action, "disabled");
+            if (dn != NULL && JSON_NODE_HOLDS_VALUE(dn) &&
+                json_node_get_value_type(dn) == G_TYPE_STRING) {
+                disabled = json_node_get_string(dn);
+            }
+        }
+        char *display_title = preferred
+            ? g_strdup_printf("★ %s", title) : g_strdup(title);
+        char *detail = disabled[0] != '\0'
+            ? g_strdup_printf("%s · disabled: %s", kind, disabled)
+            : g_strdup(kind);
+        char *searchable = g_strdup_printf("%s %s %s", title, kind, disabled);
+        chooser_row(GTK_LIST_BOX(dlg->list), display_title, detail, 0,
+                    searchable, (int)i);
         g_free(searchable);
+        g_free(detail);
+        g_free(display_title);
     }
     g_signal_connect(dlg->list, "row-activated",
                      G_CALLBACK(on_code_action_row_activated), dlg);
@@ -8621,6 +9047,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.run-java</attribute></item>"
     "        <item><attribute name='label'>Debug Java File</attribute>"
     "          <attribute name='action'>app.debug-java</attribute></item>"
+    "        <item><attribute name='label'>Attach Debugger to JVM…</attribute>"
+    "          <attribute name='action'>app.debug-attach</attribute></item>"
     "        <item><attribute name='label'>Toggle Breakpoint</attribute>"
     "          <attribute name='action'>app.debug-toggle-breakpoint</attribute></item>"
     "      </section>"
@@ -9555,6 +9983,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "debug-toggle-breakpoint", .activate = action_debug_toggle_breakpoint},
         {.name = "run-java", .activate = action_run_java},
         {.name = "debug-java", .activate = action_debug_java},
+        {.name = "debug-attach", .activate = action_debug_attach},
         {.name = "new-java-type", .activate = action_new_java_type},
         {.name = "new-java-package", .activate = action_new_java_package},
         {.name = "new-junit-test", .activate = action_new_junit_test},
@@ -9752,6 +10181,9 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
         .linked_editing = on_lsp_linked_editing,
         .peek = on_lsp_peek,
         .edit_applied = on_lsp_document_edited,
+        .hover_range = on_lsp_hover_range,
+        .code_action_resolved = on_lsp_code_action_resolved,
+        .client_command = on_lsp_client_command,
     };
     self->lsp = rh_lsp_bridge_new(self->engine, &lsp_callbacks, self);
     return self;

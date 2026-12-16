@@ -20,6 +20,7 @@
 #include "reichide/core/fuzzy.h"
 #include "reichide/core/javasource.h"
 #include "reichide/core/markdown.h"
+#include "reichide/core/multicursor.h"
 #include "reichide/core/syntax.h"
 #include "reichide/core/textedit.h"
 #include "reichide/core/textpos.h"
@@ -70,6 +71,7 @@ struct _RhEditor {
     GtkTextTag *current_line_tag;
     GtkTextTag *bracket_tag;
     GtkTextTag *occurrence_tag;
+    GtkTextTag *hover_range_tag;
     GtkTextTag *fold_tag;
     GtkTextTag *unnecessary_tag;
     GtkTextTag *deprecated_tag;
@@ -126,6 +128,9 @@ struct _RhEditor {
     GArray *fold_ranges; /* RhEditorFoldRange */
     GPtrArray *diag_marks; /* DiagMark* */
     GArray *breakpoint_lines; /* int 0-based lines */
+    GArray *extra_cursors; /* int char offsets */
+    GPtrArray *extra_cursor_widgets; /* GtkWidget* aligned with extra_cursors */
+    gboolean multi_cursor_applying;
     gboolean breadcrumbs_enabled;
 
     /* copied preferences */
@@ -153,6 +158,11 @@ static void apply_fold_tags(RhEditor *self);
 static void clear_fold_tags(RhEditor *self);
 static int fold_range_index_at_line(RhEditor *self, int line0);
 static gboolean signature_cycle(RhEditor *self, int delta);
+static void clear_extra_cursors(RhEditor *self);
+static void refresh_extra_cursor_overlays(RhEditor *self);
+static void reposition_extra_cursor_overlays(RhEditor *self);
+static gboolean multi_cursor_key(RhEditor *self, guint keyval,
+                                 GdkModifierType state);
 
 static const char *const SEMANTIC_TYPES[] = {
     "namespace", "type", "class", "enum", "interface", "struct",
@@ -410,6 +420,7 @@ static void on_vadjustment_changed(GtkAdjustment *adj, gpointer user_data) {
     RhEditor *self = user_data;
     gtk_widget_queue_draw(self->gutter);
     reposition_overlays(self);
+    reposition_extra_cursor_overlays(self);
 }
 
 static gboolean gutter_redraw_cb(gpointer data) {
@@ -1573,6 +1584,18 @@ static void on_text_clicked(GtkGestureClick *gesture, int n_press,
     if ((state & GDK_CONTROL_MASK) != 0 && self->ctrl_click_cb != NULL) {
         clicked_offset = word_offset_at_pointer(self, x, y);
     }
+    int exact_offset = -1;
+    if ((state & GDK_ALT_MASK) != 0 && (state & GDK_CONTROL_MASK) == 0) {
+        int bx = 0, by = 0;
+        gtk_text_view_window_to_buffer_coords(GTK_TEXT_VIEW(self->text_view),
+                                              GTK_TEXT_WINDOW_WIDGET,
+                                              (int)x, (int)y, &bx, &by);
+        GtkTextIter iter;
+        if (gtk_text_view_get_iter_at_location(
+                GTK_TEXT_VIEW(self->text_view), &iter, bx, by)) {
+            exact_offset = gtk_text_iter_get_offset(&iter);
+        }
+    }
     cancel_hover_timer(self);
     self->hover_target_offset = -1;
     rh_editor_hide_popup(self);
@@ -1581,11 +1604,34 @@ static void on_text_clicked(GtkGestureClick *gesture, int n_press,
     if (self->completion_showing) {
         rh_editor_hide_completions(self);
     }
-    if (clicked_offset >= 0 && self->ctrl_click_cb != NULL) {
+    if (exact_offset >= 0) {
+        int primary = rh_editor_get_cursor_offset(self);
+        if (exact_offset != primary) {
+            gboolean exists = FALSE;
+            for (guint i = 0; i < self->extra_cursors->len; i++) {
+                if (g_array_index(self->extra_cursors, int, i) == exact_offset) {
+                    exists = TRUE;
+                    break;
+                }
+            }
+            if (!exists) {
+                g_array_append_val(self->extra_cursors, exact_offset);
+            }
+            refresh_extra_cursor_overlays(self);
+        }
+        gtk_gesture_set_state(GTK_GESTURE(gesture),
+                              GTK_EVENT_SEQUENCE_CLAIMED);
+        return;
+    }
+    if ((state & GDK_CONTROL_MASK) != 0 && clicked_offset >= 0 &&
+        self->ctrl_click_cb != NULL) {
+        clear_extra_cursors(self);
         self->ctrl_click_cb(self, clicked_offset, self->ctrl_click_data);
         gtk_gesture_set_state(GTK_GESTURE(gesture),
                               GTK_EVENT_SEQUENCE_CLAIMED);
+        return;
     }
+    clear_extra_cursors(self);
 }
 
 static void hide_hover_on_edit(RhEditor *self) {
@@ -1603,6 +1649,9 @@ static void on_buffer_changed(GtkTextBuffer *buffer, gpointer user_data) {
         return;
     }
     self->dirty = TRUE;
+    if (!self->multi_cursor_applying) {
+        clear_extra_cursors(self);
+    }
     rh_editor_clear_semantic_spans(self);
     rh_editor_clear_highlight_spans(self);
     schedule_highlight(self);
@@ -1631,6 +1680,9 @@ static void on_mark_set(GtkTextBuffer *buffer, GtkTextIter *iter,
     RhEditor *self = user_data;
     if (mark != gtk_text_buffer_get_insert(buffer)) {
         return;
+    }
+    if (!self->multi_cursor_applying) {
+        clear_extra_cursors(self);
     }
     update_current_line_tag(self);
     update_bracket_highlight(self);
@@ -1924,6 +1976,10 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller,
     (void)controller;
     (void)keycode;
     RhEditor *self = user_data;
+    if (self->extra_cursors != NULL && self->extra_cursors->len > 0 &&
+        multi_cursor_key(self, keyval, state)) {
+        return TRUE;
+    }
     if (self->completion_showing) {
         if (keyval == GDK_KEY_Escape) {
             rh_editor_hide_completions(self);
@@ -2141,6 +2197,10 @@ static void create_syntax_tags(RhEditor *self) {
     self->occurrence_tag = gtk_text_buffer_create_tag(
         self->buffer, "rh_occurrence", "background",
         colors->editor_bracket_bg, NULL);
+    self->hover_range_tag = gtk_text_buffer_create_tag(
+        self->buffer, "rh_hover_range", "underline",
+        PANGO_UNDERLINE_SINGLE, "background", colors->editor_current_line,
+        NULL);
     self->fold_tag = gtk_text_buffer_create_tag(
         self->buffer, "rh_fold", "invisible", TRUE, NULL);
     self->unnecessary_tag = gtk_text_buffer_create_tag(
@@ -2196,6 +2256,14 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     if (self->diag_marks != NULL) {
         g_ptr_array_unref(self->diag_marks);
         self->diag_marks = NULL;
+    }
+    if (self->extra_cursors != NULL) {
+        g_array_unref(self->extra_cursors);
+        self->extra_cursors = NULL;
+    }
+    if (self->extra_cursor_widgets != NULL) {
+        g_ptr_array_unref(self->extra_cursor_widgets);
+        self->extra_cursor_widgets = NULL;
     }
     if (self->snippet_stops != NULL) {
         g_ptr_array_unref(self->snippet_stops);
@@ -2282,6 +2350,8 @@ RhEditor *rh_editor_new(const RhSettings *settings) {
     self->diag_marks = g_ptr_array_new_with_free_func(g_free);
     self->fold_ranges = g_array_new(FALSE, FALSE, sizeof(RhEditorFoldRange));
     self->breakpoint_lines = g_array_new(FALSE, FALSE, sizeof(int));
+    self->extra_cursors = g_array_new(FALSE, FALSE, sizeof(int));
+    self->extra_cursor_widgets = g_ptr_array_new();
 
     GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(
         GTK_SCROLLED_WINDOW(self->scrolled));
@@ -2347,6 +2417,14 @@ void rh_editor_free(RhEditor *self) {
     if (self->breakpoint_lines != NULL) {
         g_array_unref(self->breakpoint_lines);
         self->breakpoint_lines = NULL;
+    }
+    if (self->extra_cursors != NULL) {
+        g_array_unref(self->extra_cursors);
+        self->extra_cursors = NULL;
+    }
+    if (self->extra_cursor_widgets != NULL) {
+        g_ptr_array_unref(self->extra_cursor_widgets);
+        self->extra_cursor_widgets = NULL;
     }
     g_free(self->path);
     g_free(self);
@@ -2843,6 +2921,34 @@ void rh_editor_hide_popup(RhEditor *self) {
     if (self != NULL && self->popup != NULL) {
         gtk_widget_set_visible(self->popup, FALSE);
     }
+    if (self != NULL) {
+        rh_editor_set_hover_range(self, -1, -1);
+    }
+}
+
+void rh_editor_set_hover_range(RhEditor *self, int start_char, int end_char) {
+    if (self == NULL || self->buffer == NULL || self->hover_range_tag == NULL) {
+        return;
+    }
+    GtkTextIter all_start;
+    GtkTextIter all_end;
+    gtk_text_buffer_get_bounds(self->buffer, &all_start, &all_end);
+    gtk_text_buffer_remove_tag(self->buffer, self->hover_range_tag,
+                               &all_start, &all_end);
+    if (start_char < 0 || end_char <= start_char) {
+        return;
+    }
+    int count = gtk_text_buffer_get_char_count(self->buffer);
+    int start = MAX(0, MIN(start_char, count));
+    int end = MAX(start, MIN(end_char, count));
+    if (end <= start) {
+        return;
+    }
+    GtkTextIter a;
+    GtkTextIter b;
+    gtk_text_buffer_get_iter_at_offset(self->buffer, &a, start);
+    gtk_text_buffer_get_iter_at_offset(self->buffer, &b, end);
+    gtk_text_buffer_apply_tag(self->buffer, self->hover_range_tag, &a, &b);
 }
 
 void rh_editor_set_ctrl_click_callback(RhEditor *self,
@@ -3535,4 +3641,193 @@ void rh_editor_set_breakpoints(RhEditor *self, const int *lines0,
     if (self->gutter != NULL) {
         gtk_widget_queue_draw(self->gutter);
     }
+}
+
+/* ---- multi-cursor editing --------------------------------------------- */
+
+static gint compare_ints(gconstpointer a, gconstpointer b) {
+    int ia = *(const int *)a;
+    int ib = *(const int *)b;
+    return ia - ib;
+}
+
+static void clear_extra_cursor_widgets(RhEditor *self) {
+    if (self == NULL || self->extra_cursor_widgets == NULL) {
+        return;
+    }
+    for (guint i = 0; i < self->extra_cursor_widgets->len; i++) {
+        GtkWidget *widget = g_ptr_array_index(self->extra_cursor_widgets, i);
+        if (widget != NULL && gtk_widget_get_parent(widget) != NULL) {
+            gtk_widget_unparent(widget);
+        }
+    }
+    g_ptr_array_set_size(self->extra_cursor_widgets, 0);
+}
+
+static void clear_extra_cursors(RhEditor *self) {
+    if (self == NULL || self->extra_cursors == NULL) {
+        return;
+    }
+    if (self->extra_cursors->len > 0) {
+        g_array_set_size(self->extra_cursors, 0);
+    }
+    clear_extra_cursor_widgets(self);
+}
+
+static void position_extra_cursor_widgets(RhEditor *self) {
+    if (self == NULL || self->extra_cursors == NULL ||
+        self->extra_cursor_widgets == NULL) {
+        return;
+    }
+    guint count = MIN(self->extra_cursors->len,
+                      self->extra_cursor_widgets->len);
+    for (guint i = 0; i < count; i++) {
+        GtkWidget *widget = g_ptr_array_index(self->extra_cursor_widgets, i);
+        int offset = g_array_index(self->extra_cursors, int, i);
+        int x = 0, y = 0, h = 18;
+        editor_offset_to_overlay(self, offset, &x, &y, &h);
+        gtk_widget_set_margin_start(widget, MAX(0, x));
+        gtk_widget_set_margin_top(widget, MAX(0, y));
+    }
+}
+
+static void reposition_extra_cursor_overlays(RhEditor *self) {
+    position_extra_cursor_widgets(self);
+}
+
+static void refresh_extra_cursor_overlays(RhEditor *self) {
+    if (self == NULL || self->root == NULL) {
+        return;
+    }
+    clear_extra_cursor_widgets(self);
+    if (self->extra_cursors == NULL || self->extra_cursors->len == 0) {
+        return;
+    }
+    for (guint i = 0; i < self->extra_cursors->len; i++) {
+        GtkWidget *cursor = gtk_label_new("▏");
+        gtk_widget_add_css_class(cursor, "rh-multi-cursor");
+        gtk_widget_set_halign(cursor, GTK_ALIGN_START);
+        gtk_widget_set_valign(cursor, GTK_ALIGN_START);
+        gtk_widget_set_can_target(cursor, FALSE);
+        gtk_overlay_add_overlay(GTK_OVERLAY(self->root), cursor);
+        g_ptr_array_add(self->extra_cursor_widgets, cursor);
+    }
+    position_extra_cursor_widgets(self);
+}
+
+static gboolean apply_multi_cursor_edit(RhEditor *self, int op,
+                                        const char *insert_text) {
+    if (self == NULL || self->buffer == NULL || self->extra_cursors == NULL) {
+        return FALSE;
+    }
+    char *text = rh_editor_get_text(self, NULL);
+    if (text == NULL) {
+        return FALSE;
+    }
+    int primary = rh_editor_get_cursor_offset(self);
+    GArray *positions = g_array_new(FALSE, FALSE, sizeof(int));
+    g_array_append_val(positions, primary);
+    for (guint i = 0; i < self->extra_cursors->len; i++) {
+        int pos = g_array_index(self->extra_cursors, int, i);
+        g_array_append_val(positions, pos);
+    }
+    g_array_sort(positions, compare_ints);
+    int *unique = g_new0(int, positions->len);
+    guint n_unique = 0;
+    int primary_unique = 0;
+    for (guint i = 0; i < positions->len; i++) {
+        int p = g_array_index(positions, int, i);
+        if (n_unique == 0 || unique[n_unique - 1] != p) {
+            unique[n_unique++] = p;
+        }
+        if (p == primary) {
+            int idx = 0;
+            while (idx < (int)n_unique && unique[idx] != primary) {
+                idx++;
+            }
+            primary_unique = idx;
+        }
+    }
+    int *next_positions = g_new0(int, n_unique);
+    char *next_text = NULL;
+    if (op == 0) {
+        next_text = rh_multicursor_insert(text, unique, n_unique,
+                                          insert_text, next_positions);
+    } else if (op == 1) {
+        next_text = rh_multicursor_backspace(text, unique, n_unique,
+                                             next_positions);
+    } else {
+        next_text = rh_multicursor_delete(text, unique, n_unique,
+                                          next_positions);
+    }
+    int old_count = (int)g_utf8_strlen(text, -1);
+    self->multi_cursor_applying = TRUE;
+    rh_editor_replace_range(self, 0, old_count, next_text);
+    int new_primary = next_positions[primary_unique];
+    rh_editor_set_cursor_offset(self, new_primary);
+    g_array_set_size(self->extra_cursors, 0);
+    for (guint i = 0; i < n_unique; i++) {
+        if ((int)i != primary_unique) {
+            int p = next_positions[i];
+            g_array_append_val(self->extra_cursors, p);
+        }
+    }
+    self->multi_cursor_applying = FALSE;
+    refresh_extra_cursor_overlays(self);
+    g_free(next_positions);
+    g_free(unique);
+    g_array_free(positions, TRUE);
+    g_free(next_text);
+    g_free(text);
+    return TRUE;
+}
+
+static gboolean multi_cursor_key(RhEditor *self, guint keyval,
+                                 GdkModifierType state) {
+    if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK)) != 0) {
+        clear_extra_cursors(self);
+        return FALSE;
+    }
+    if (keyval == GDK_KEY_Escape) {
+        clear_extra_cursors(self);
+        return TRUE;
+    }
+    if (keyval == GDK_KEY_BackSpace) {
+        return apply_multi_cursor_edit(self, 1, NULL);
+    }
+    if (keyval == GDK_KEY_Delete) {
+        return apply_multi_cursor_edit(self, 2, NULL);
+    }
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        return apply_multi_cursor_edit(self, 0, "\n");
+    }
+    if (keyval == GDK_KEY_Tab) {
+        char spaces[32];
+        int count = MIN(self->insert_spaces ? MAX(1, self->tab_width) : 4, 31);
+        if (self->insert_spaces) {
+            for (int i = 0; i < count; i++) {
+                spaces[i] = ' ';
+            }
+        } else {
+            spaces[0] = '\t';
+            count = 1;
+        }
+        spaces[count] = '\0';
+        return apply_multi_cursor_edit(self, 0, spaces);
+    }
+    if (keyval == GDK_KEY_Left || keyval == GDK_KEY_Right ||
+        keyval == GDK_KEY_Up || keyval == GDK_KEY_Down ||
+        keyval == GDK_KEY_Home || keyval == GDK_KEY_End ||
+        keyval == GDK_KEY_Page_Up || keyval == GDK_KEY_Page_Down) {
+        clear_extra_cursors(self);
+        return FALSE;
+    }
+    gunichar ch = gdk_keyval_to_unicode(keyval);
+    if (ch >= 0x20 && ch != 0x7f) {
+        char buf[8];
+        int len = g_unichar_to_utf8(ch, buf);
+        buf[len] = '\0';
+        return apply_multi_cursor_edit(self, 0, buf);
+    }
+    return FALSE;
 }

@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.23.0).
+ReichIDE (as of 0.24.0).
 
 ---
 
@@ -95,7 +95,7 @@ ReichIDE (as of 0.23.0).
 - [x] Markdown/plaintext hover rendering with code blocks
 - [x] Hover contents actions: Go to Definition, Open Declaration
 - [x] Javadoc rendering polish (links, `@param`, `@see`, HTML)
-- [~] Hover range highlighting / modifier-click navigation (`Ctrl+Click`)
+- [x] Hover range highlighting / modifier-click navigation (`Ctrl+Click`)
 - [x] Quick documentation for signature help and completion resolve
 
 ## 6. Navigation
@@ -150,7 +150,7 @@ ReichIDE (as of 0.23.0).
 - [x] Code actions on diagnostic range and selection range
 - [x] Code action kinds: `quickfix`, `refactor`, `source`, `quickassist`
 - [x] Quick Fix on Problems panel items and diagnostic hover links
-- [ ] `codeAction/resolve` for lazily computed edit/documentation
+- [x] `codeAction/resolve` for lazily computed edit/documentation
 - [x] Code action command execution (`workspace/executeCommand`)
 - [~] "Source Action" submenu: Organize Imports, Generate Getters/Setters,
       Generate `toString()`, `equals()`/`hashCode()`, Constructors, Override Methods,
@@ -165,7 +165,7 @@ ReichIDE (as of 0.23.0).
 - [~] Generate missing methods / create type / create package declarations
 - [x] Import/remove unused imports quick fix
 - [x] Add missing `throws` / catch clause / `try-with-resources`
-- [~] Code action `isPreferred` highlighting and disabled reason handling
+- [x] Code action `isPreferred` highlighting and disabled reason handling
 - [x] Show source-only actions on Save (`source.organizeImports`, `source.fixAll`)
 
 ## 10. Refactoring (LSP Workspace Edits)
@@ -213,7 +213,7 @@ ReichIDE (as of 0.23.0).
 - [~] Linked editing ranges (`textDocument/linkedEditingRange`)
 - [x] Document highlight occurrences (`textDocument/documentHighlight`)
 - [x] Folding structure-aware vs indentation-based (comments, imports, regions)
-- [ ] Multi-cursor editing and rectangular selection
+- [~] Multi-cursor editing and rectangular selection
 - [x] Compare editor (diff two files/versions) and local history
 - [~] Binary/source attachment viewer for JAR entries
 - [x] Markdown/Javadoc preview for `README.md` and docs
@@ -256,8 +256,8 @@ ReichIDE (as of 0.23.0).
 - [x] JUnit 4/5 test discovery and test view (tree of suites/cases)
 - [~] Run test/class/package/project from editor gutter, outline, explorer
 - [x] Redirect JUnit output to console with clickable stack traces
-- [ ] Test failure diff view (expected vs actual) and re-run failed tests
-- [~] Debug failing test (JDWP) and code lens "Run | Debug" above test methods
+- [x] Test failure diff view (expected vs actual) and re-run failed tests
+- [x] Debug failing test (JDWP) and code lens "Run | Debug" above test methods
 - [ ] jdtls test support requests (`vscode.java.test.*` / `java.test.*` commands)
 - [~] Test source folders and classpath separation
 
@@ -274,7 +274,7 @@ ReichIDE (as of 0.23.0).
 - [ ] Debug configs persisted alongside Gradle run configurations
 - [~] Launch error reporting and console hyperlinks to stack trace lines
 - [~] Run history and re-run last launch
-- [ ] Remote JVM attach (`-agentlib:jdwp` attach configs)
+- [x] Remote JVM attach (`-agentlib:jdwp` attach configs)
 - [ ] jdtls launch delegate integration for delegated run/debug
 
 ## 17. jdtls-Specific LSP Extras & Commands
@@ -289,7 +289,7 @@ ReichIDE (as of 0.23.0).
       - `java.project.listSourcePaths`, `java.project.resolveSourceAttachment`
       - `java.project.resolveJavadoc`, `java.project.resolveStackTraceLocation`
       - `java.project.getProjectDependencies`, `java.project.updateClasspath`
-- [ ] `workspace/executeClientCommand` handling (e.g. `OpenFile`, `OpenLocation`,
+- [x] `workspace/executeClientCommand` handling (e.g. `OpenFile`, `OpenLocation`,
       `GoToLocation`, `RunJava`, `DebugJava`, `OpenJavaDoc`, `ShowReferences`)
 - [~] jdtls progress notifications and "Importing projects" / "Building" status
 - [ ] `java.project.import` command on workspace load and Gradle sync

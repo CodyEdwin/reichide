@@ -531,3 +531,16 @@ the live keymap). Archive inspection uses `core/zip` (central-directory parser
 with stored and raw-deflate extraction via system zlib, bounded extraction
 sizes; no ZIP64/encryption/writing) feeding the read-only JAR viewer. Both
 modules are pure C, unit-tested, and keep GTK out of binary parsing.
+
+## ADR-032: JDI remote attach, JUnit XML parsing and multi-cursor edit plans (2026-12-16)
+
+**Decision:** `debug.attach` uses the JDK's SocketAttach connector against a
+running JDWP endpoint (no process ownership; `resume=false` lets callers
+install breakpoints before resuming, used for Gradle `--debug-jvm` test
+launches). JUnit report parsing lives in pure `core/junit_results` and feeds a
+Test Failures dialog with expected/actual diff and per-failure Gradle re-run
+filters. Multi-cursor editing keeps the editor's undo/state model simple:
+`core/multicursor` computes the resulting text and caret positions for
+insert/backspace/delete across sorted unique character offsets, and the editor
+replaces the buffer once per key event (one undo step) while overlaying subtle
+extra-cursor markers.

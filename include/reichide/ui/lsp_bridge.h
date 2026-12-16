@@ -69,6 +69,14 @@ typedef void (*RhLspPeekFunc)(RhEditor *editor, JsonNode *result,
  * "format" for formatting/rangeFormatting or "command" for executeCommand. */
 typedef void (*RhLspDocumentEditFunc)(RhEditor *editor, const char *source,
                                       gpointer user_data);
+/* Hover result range (character offsets) for highlighting. */
+typedef void (*RhLspHoverRangeFunc)(RhEditor *editor, int start_char,
+                                    int end_char, gpointer user_data);
+/* Resolved CodeAction from codeAction/resolve. */
+typedef void (*RhLspCodeActionResolvedFunc)(RhEditor *editor, JsonNode *action,
+                                            gpointer user_data);
+/* Server-issued workspace/executeClientCommand payload. */
+typedef void (*RhLspClientCommandFunc)(JsonNode *params, gpointer user_data);
 
 typedef struct {
     RhLspStatusFunc status;
@@ -88,6 +96,9 @@ typedef struct {
     RhLspRawResultFunc linked_editing;
     RhLspPeekFunc peek;
     RhLspDocumentEditFunc edit_applied;
+    RhLspHoverRangeFunc hover_range;
+    RhLspCodeActionResolvedFunc code_action_resolved;
+    RhLspClientCommandFunc client_command;
 } RhLspCallbacks;
 
 RhLspBridge *rh_lsp_bridge_new(RhEngine *engine, const RhLspCallbacks *callbacks,
@@ -175,6 +186,10 @@ void rh_lsp_bridge_notify_file_changed(RhLspBridge *self, const char *path,
 /* Apply a Command/CodeAction object (edit and/or executeCommand). */
 void rh_lsp_bridge_apply_code_action(RhLspBridge *self, RhEditor *editor,
                                      JsonNode *action);
+/* Resolve a CodeAction lazily (codeAction/resolve) then deliver it via
+ * callbacks.code_action_resolved. */
+void rh_lsp_bridge_resolve_code_action(RhLspBridge *self, RhEditor *editor,
+                                       JsonNode *action);
 /* Organize imports for the document via the JDT LS command. */
 void rh_lsp_bridge_organize_imports(RhLspBridge *self, RhEditor *editor);
 /* Document symbols for @editor or workspace symbols matching @query;

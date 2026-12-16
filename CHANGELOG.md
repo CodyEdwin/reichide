@@ -2,6 +2,34 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.24.0 — 2026-12-16
+
+- **Debugging & testing**:
+  - Remote JVM attach: engine `debug.attach` via JDI SocketAttach
+    (`host`, `port`, optional `resume`), tested against a real JDWP target;
+    Run → Attach Debugger to JVM… dialog with host/port and validation.
+  - JUnit failure browser: pure `core/junit_results` XML parser extracts
+    failures/errors and `expected: <…> but was: <…>` values; after a failing
+    Gradle test run ReichIDE opens a Test Failures dialog listing failures,
+    shows expected/actual in the Compare dialog, and re-runs failed tests
+    (`test --tests …` per failure). Tests panel Debug runs tests through
+    Gradle `--debug-jvm` and attaches the debugger automatically on port 5005.
+  - Engine/LSP client `workspace/executeClientCommand` server requests are
+    translated into `lsp.clientCommand` events; the app opens/navigates to
+    requested file locations.
+- **Editor**:
+  - Basic multi-cursor editing: Alt+Click adds cursors (visual markers),
+    typing/Enter/Tab/Backspace/Delete apply to all cursors in one undoable
+    edit using new pure `core/multicursor` with tests; Escape/click/arrows
+    clear extra cursors.
+  - Hover results now highlight the LSP hover range, cleared when the popup
+    closes.
+  - Ctrl+Click definition navigation completed.
+- **Code actions**: `codeAction/resolve` for lazily resolved actions (edit
+  and/or command) and `isPreferred`/`disabled` presentation in the chooser.
+- **Tests and verification.** `make test` passes 109 C + 23 Java tests (132
+  total); smoke clean.
+
 ## 0.23.0 — 2026-12-16
 
 - **Second Eclipse/JDT integration wave.**

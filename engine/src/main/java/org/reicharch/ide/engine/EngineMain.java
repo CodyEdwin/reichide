@@ -104,6 +104,7 @@ public final class EngineMain {
         dispatcher.register("lsp.request", lsp::request);
         dispatcher.register("lsp.cancelRequest", lsp::cancelRequest);
         dispatcher.register("debug.launch", debug::launch);
+        dispatcher.register("debug.attach", debug::attach);
         dispatcher.register("debug.setBreakpoint", debug::setBreakpoint);
         dispatcher.register("debug.removeBreakpoint", debug::removeBreakpoint);
         dispatcher.register("debug.listBreakpoints", debug::listBreakpoints);

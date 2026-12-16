@@ -60,7 +60,8 @@ typedef enum {
     CALL_TYPE_HIERARCHY_PREPARE,
     CALL_TYPE_HIERARCHY_ITEM,
     CALL_WILL_RENAME_FILES,
-    CALL_ON_TYPE_FORMAT
+    CALL_ON_TYPE_FORMAT,
+    CALL_CODE_ACTION_RESOLVE
 } LspCallKind;
 
 typedef struct {
@@ -656,6 +657,18 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
                 }
             }
         }
+        if (editor != NULL && result != NULL && JSON_NODE_HOLDS_OBJECT(result) &&
+            self->callbacks.hover_range != NULL) {
+            JsonObject *hobj = json_node_get_object(result);
+            if (json_object_has_member(hobj, "range")) {
+                int start = 0, end = 0;
+                if (lsp_range_to_offsets(editor,
+                        json_object_get_member(hobj, "range"), &start, &end)) {
+                    self->callbacks.hover_range(editor, start, end,
+                                                self->user_data);
+                }
+            }
+        }
         if (editor != NULL && text->len > 0 && self->callbacks.hover != NULL) {
             self->callbacks.hover(editor, text->str, (int)ctx->aux_id,
                                   self->user_data);
@@ -1055,6 +1068,14 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
             self->callbacks.locations(editor, locations, self->user_data);
         }
         json_node_free(locations);
+        break;
+    }
+    case CALL_CODE_ACTION_RESOLVE: {
+        if (editor != NULL && ok && result != NULL &&
+            self->callbacks.code_action_resolved != NULL) {
+            self->callbacks.code_action_resolved(editor, result,
+                                                 self->user_data);
+        }
         break;
     }
     case CALL_ON_TYPE_FORMAT: {
@@ -1938,6 +1959,10 @@ void rh_lsp_bridge_handle_event(RhLspBridge *self, const char *event,
                 rh_lsp_bridge_pull_diagnostics(self, doc->editor);
             }
         }
+    } else if (g_strcmp0(event, "lsp.clientCommand") == 0 && data != NULL) {
+        if (self->callbacks.client_command != NULL) {
+            self->callbacks.client_command(data, self->user_data);
+        }
     } else if (g_strcmp0(event, "lsp.capabilities") == 0 && data != NULL &&
                JSON_NODE_HOLDS_OBJECT(data)) {
         JsonObject *obj = json_node_get_object(data);
@@ -2357,6 +2382,17 @@ void rh_lsp_bridge_apply_code_action(RhLspBridge *self, RhEditor *editor,
         return;
     }
     JsonObject *action = json_node_get_object(action_node);
+    if (json_object_has_member(action, "disabled")) {
+        JsonNode *disabled = json_object_get_member(action, "disabled");
+        if (disabled != NULL && JSON_NODE_HOLDS_VALUE(disabled) &&
+            json_node_get_value_type(disabled) == G_TYPE_STRING) {
+            GString *msg = g_string_new("[jdtls] action unavailable: ");
+            g_string_append(msg, json_node_get_string(disabled));
+            log_emit(self, msg->str);
+            g_string_free(msg, TRUE);
+        }
+        return;
+    }
     if (json_object_has_member(action, "edit")) {
         JsonNode *edit_node = json_object_get_member(action, "edit");
         if (edit_node != NULL && JSON_NODE_HOLDS_OBJECT(edit_node)) {
@@ -3142,4 +3178,17 @@ void rh_lsp_bridge_format_on_type(RhLspBridge *self, RhEditor *editor,
                                   "textDocument/onTypeFormatting");
     json_object_set_object_member(wrapper, "params", lsp_params);
     send_doc_request(self, doc, wrapper, CALL_ON_TYPE_FORMAT, editor, 0);
+}
+
+void rh_lsp_bridge_resolve_code_action(RhLspBridge *self, RhEditor *editor,
+                                       JsonNode *action) {
+    if (self == NULL || editor == NULL || action == NULL || !self->ready ||
+        find_doc(self, editor) == NULL) {
+        return;
+    }
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "codeAction/resolve");
+    json_object_set_member(wrapper, "params", json_node_copy(action));
+    send_request(self, "lsp.request", wrapper, CALL_CODE_ACTION_RESOLVE, editor,
+                 0);
 }

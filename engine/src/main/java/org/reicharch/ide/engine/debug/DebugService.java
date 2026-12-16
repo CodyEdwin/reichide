@@ -53,6 +53,7 @@ import com.sun.jdi.request.EventRequest;
 import com.sun.jdi.request.EventRequestManager;
 import com.sun.jdi.request.ExceptionRequest;
 import com.sun.jdi.request.StepRequest;
+import com.sun.jdi.connect.AttachingConnector;
 import com.sun.jdi.connect.Connector;
 import com.sun.jdi.connect.LaunchingConnector;
 
@@ -201,6 +202,77 @@ public final class DebugService implements AutoCloseable {
         s.eventThread = new Thread(() -> eventLoop(s), "reichide-debug-events");
         s.eventThread.setDaemon(true);
         s.eventThread.start();
+        return started;
+    }
+
+    /** Attach to a running JVM's JDWP socket. Params: host?, port. */
+    public JsonElement attach(JsonObject params) throws RpcException {
+        String host = Json.stringOr(params, "host", "127.0.0.1").trim();
+        int port = Json.intOr(params, "port", 0);
+        if (host.isEmpty() || port <= 0 || port > 65535) {
+            throw RpcException.invalidParams("host and a valid port are required");
+        }
+        close();
+        AttachingConnector connector = null;
+        for (AttachingConnector candidate
+                : Bootstrap.virtualMachineManager().attachingConnectors()) {
+            if ("com.sun.jdi.SocketAttach".equals(candidate.name())) {
+                connector = candidate;
+                break;
+            }
+        }
+        if (connector == null) {
+            throw RpcException.serverError("JDWP socket attaching connector unavailable");
+        }
+        Map<String, Connector.Argument> arguments = connector.defaultArguments();
+        if (arguments.containsKey("hostname")) {
+            arguments.get("hostname").setValue(host);
+        }
+        if (arguments.containsKey("port")) {
+            arguments.get("port").setValue(String.valueOf(port));
+        }
+        if (arguments.containsKey("timeout")) {
+            arguments.get("timeout").setValue("5000");
+        }
+        VirtualMachine vm;
+        try {
+            vm = connector.attach(arguments);
+        } catch (Exception e) {
+            throw RpcException.serverError(
+                    "Cannot attach debugger: " + (e.getMessage() == null
+                            ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+        Session s = new Session();
+        s.vm = vm;
+        s.process = null;
+        s.erm = vm.eventRequestManager();
+        synchronized (lock) {
+            session = s;
+        }
+        ClassPrepareRequest prepare = s.erm.createClassPrepareRequest();
+        prepare.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+        prepare.enable();
+        s.prepareRequests.add(prepare);
+
+        JsonObject started = Json.object();
+        started.addProperty("started", true);
+        started.addProperty("attached", true);
+        started.addProperty("host", host);
+        started.addProperty("port", port);
+        events.event("debug.started", started);
+        s.eventThread = new Thread(() -> eventLoop(s), "reichide-debug-events");
+        s.eventThread.setDaemon(true);
+        s.eventThread.start();
+        // Resume the target if JDWP attached it in a suspended state; ignore
+        // errors when the VM is already running. Callers can pass
+        // resume=false to install breakpoints before resuming.
+        if (Json.boolOr(params, "resume", true)) {
+            try {
+                s.vm.resume();
+            } catch (Exception ignored) {
+                // already running or unsupported state
+            }
+        }
         return started;
     }
 

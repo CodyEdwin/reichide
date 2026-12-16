@@ -410,3 +410,13 @@ Append-only narrative of decisions, incidents and verified results.
   Restart/Settings, Java/build/test status labels, Output Clear/Copy toolbar,
   and Eclipse `.settings/org.eclipse.jdt.core.prefs` generation for plain
   projects. `make test` passes 105 C + 22 Java tests (127 total); smoke clean.
+
+- **2026-12-16 — 0.24.0 debugging/testing/editor wave.** Added JDI
+  `debug.attach` with real JDWP target integration test and Attach Debugger
+  dialog; `core/junit_results` XML parser with tests and Test Failures dialog
+  (expected/actual diff + Re-run Failed Tests); Test panel Debug via Gradle
+  `--debug-jvm` auto-attach; engine `workspace/executeClientCommand` event
+  handling; `codeAction/resolve` + isPreferred/disabled UI; hover range
+  highlight; `core/multicursor` pure edit planner + Alt+Click multi-cursor
+  editing in the editor. `make test` passes 109 C + 23 Java tests (132 total);
+  smoke clean.

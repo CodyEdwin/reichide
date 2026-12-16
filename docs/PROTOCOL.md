@@ -55,11 +55,13 @@ Server events:
   `lsp.applyEdit {edit}` (server workspace/applyEdit), `lsp.refresh {method}`
   (semantic tokens/inlay hints/code lens/diagnostic refresh requests),
   `lsp.capabilities {method,registrations?}`, `lsp.actionable {type,message}`,
+  `lsp.clientCommand {command,arguments,...}` (server workspace/executeClientCommand),
   `lsp.exited {message}`.
 
 ### JDWP debugger (0.22.0)
 - `debug.launch` (`workspace`, `main_class`, `classpath?` array/string,
   `args?`, `vm_args?`, `java_home?`) → `{started:true,main_class}`
+- `debug.attach` (`host?`, `port`, `resume?` default true) → `{started:true,attached:true,host,port}`
 - `debug.setBreakpoint` (`class_name`, `line`, `condition?`) → `{ok,id,class_name,line}`
 - `debug.removeBreakpoint` (`id?` or `class_name`+`line`) → `{ok,removed}`
 - `debug.listBreakpoints` → `{ok,breakpoints:[{id,class_name,line,installed,hit_count}]}`

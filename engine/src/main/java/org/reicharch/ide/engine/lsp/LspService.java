@@ -595,6 +595,12 @@ public final class LspService {
             events.event("lsp.capabilities", data);
             return JsonNull.INSTANCE;
         }
+        case "workspace/executeClientCommand": {
+            JsonObject data = params.has("command") || params.has("arguments")
+                    ? params.deepCopy() : Json.object();
+            events.event("lsp.clientCommand", data);
+            return JsonNull.INSTANCE;
+        }
         case "workspace/semanticTokens/refresh":
         case "workspace/inlayHint/refresh":
         case "workspace/codeLens/refresh":

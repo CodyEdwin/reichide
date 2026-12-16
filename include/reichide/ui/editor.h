@@ -142,6 +142,9 @@ void rh_editor_show_popup(RhEditor *self, const char *text);
 void rh_editor_show_popup_at(RhEditor *self, int char_offset,
                              const char *text);
 void rh_editor_hide_popup(RhEditor *self);
+/* Highlight the LSP hover range; cleared automatically when popup hides or
+ * when set with an invalid/empty range. */
+void rh_editor_set_hover_range(RhEditor *self, int start_char, int end_char);
 /* Parameter/signature hint popup anchored near @char_offset; stays visible
  * while typing arguments until Escape/Enter/')'/click. */
 void rh_editor_show_signature_at(RhEditor *self, int char_offset,

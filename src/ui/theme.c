@@ -236,9 +236,10 @@ void rh_theme_apply_css(const RhSettings *settings) {
         "  min-height: 0; }\n"
         ".rh-toast { background-color: %s; color: %s;"
         "  border: 1px solid %s; border-radius: 8px; }\n"
-        ".rh-toast label { color: %s; font-size: 12px; }\n",
+        ".rh-toast label { color: %s; font-size: 12px; }\n"
+        ".rh-multi-cursor { color: %s; font-size: 12px; }\n",
         c->dim, c->border, c->editor_bg, c->dim, c->accent, c->dim, c->border,
-        c->dim, c->bar_bg, c->fg, c->accent, c->fg);
+        c->dim, c->bar_bg, c->fg, c->accent, c->fg, c->accent);
     char *combined = g_strconcat(css, "\n", agent_css, "\n", dialog_css,
                                  "\n", completion_css, "\n", features_css,
                                  NULL);

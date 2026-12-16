@@ -85,7 +85,11 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   signature overload cycling, symbol kind queries (`type:`, `method:`),
   Search file-pattern filters, JAR/ZIP archive viewer, Markdown preview,
   Line Endings LF/CRLF conversion, Keyboard Shortcuts dialog, clickable
-  console stack traces, toast notifications and jdtls failure recovery dialog.
+  console stack traces, toast notifications and jdtls failure recovery dialog,
+  remote JDWP attach, JUnit failure XML browser with expected/actual diff and
+  re-run failed tests, Test panel debug via Gradle `--debug-jvm`, lazy
+  `codeAction/resolve`, hover range highlight, `workspace/executeClientCommand`
+  handling and Alt+Click multi-cursor editing.
 - **Engine**: newline-delimited JSON-RPC over stdio; Gradle installation
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader
