@@ -2,6 +2,46 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.18.0 — 2026-12-16
+
+- **OpenCode session history and resume.** Engine `agent.listSessions` wraps
+  ACP `session/list` for the active workspace, merging cursor pages (bounded,
+  deduplicated) and preserving server ordering. `agent.loadSession` wraps
+  `session/load` with a busy guard so a running prompt is never interrupted;
+  validation errors propagate without changing the active session. The agent
+  panel adds a **Sessions** button opening a fuzzy picker (title, updated
+  time, current marker); choosing a session clears the transcript, sets a
+  history-replay mode, and renders ACP-replayed `user_message_chunk`,
+  assistant/thought/tool/plan updates. Live prompts keep their local user
+  bubble, while stale async responses and updates from other sessions are
+  dropped via generation tags and session-id filtering.
+- **Selection-aware context attach.** **Attach context** sends the active file
+  as a `resource_link` plus, when text is selected, an embedded ACP
+  `resource` block containing the selection. A preceding text block names the
+  project-relative file and 1-based line range (e.g. `Selected lines 4-5 from
+  src/Hello.java:`); untitled selections include their line range too.
+  Engine `agent.prompt` turns context entries with `text` into embedded
+  `resource` blocks (with optional `mime_type`) and entries without text into
+  `resource_link` blocks.
+- **Richer review cards and file-write handling.** A shared tool-detail
+  builder renders locations, content, bounded `-`/`+` diff excerpts from
+  `oldText`/`newText` (trimming shared prefix/suffix lines) and raw input;
+  permission cards now show the same review details (including diff excerpts
+  and `rawInput`) before approval. `agent.file.written` refreshes the project
+  tree when the path is inside the active project; clean open tabs reload
+  through the editor/LSP bridge, while dirty tabs are left untouched with an
+  explicit warning note.
+- **Tests and verification.** Engine tests extend the fake ACP server with
+  paginated `session/list`, replayed `session/load`, load errors and embedded
+  context assertions; the real `opencode acp` handshake test still passes.
+  Live-verified under Wayland with an isolated config and deterministic ACP
+  agent: selected lines attach with line-range header and embedded resource,
+  permission card shows trimmed diff and raw input, approval writes files and
+  refreshes the project tree, dirty open tab warns instead of reloading, and
+  Sessions lists/resumes `Fix greeting bug` with replayed transcript/title.
+  `make test` passes 53 C + 20 Java tests (73 total); smoke clean; version
+  0.18.0.
+
 ## 0.17.0 — 2026-12-16
 
 - **New Folder while browsing.** `ui/file_chooser` now supports creating

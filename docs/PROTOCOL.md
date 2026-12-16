@@ -62,7 +62,14 @@ compiler JDK (Temurin 21).
   Starts `opencode acp`, performs initialize + session/new, applies model/mode.
 - `agent.stop` → `{stopped:boolean}`
 - `agent.newSession` → `{session_id, config_options}`
-- `agent.prompt` (`text?`, `blocks?:[]`, `context?:[{uri|path, name?}]`, `session_id?`)
+- `agent.listSessions` (`cursor?`) → `{workspace, sessions:[{sessionId,cwd,title,updatedAt,...}]}`
+  (cursor pages merged, bounded)
+- `agent.loadSession` (`session_id`) → `{session_id, config_options}`; ACP replays
+  saved conversation updates as `agent.update` events before the response;
+  rejects with busy (-32001) while a prompt is running
+- `agent.prompt` (`text?`, `blocks?:[]`, `context?:[{uri|path, name?, text?, mime_type?}]`, `session_id?`)
+  (`context` entries without `text` become `resource_link` blocks; entries with
+  `text` become embedded `resource` blocks with that content)
   → `{started:true, session_id}`; one prompt at a time (busy error -32001).
 - `agent.cancel` (`session_id?`) → `{cancelling:true}`
 - `agent.setConfig` (`config_id`, `value`, `session_id?`) → `{session_id, config_options}`

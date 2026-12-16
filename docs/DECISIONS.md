@@ -341,3 +341,38 @@ chooser's **Workspace** shortcut and fallback start there, and New Project /
 Open Workspace / Import Project defaults use it when no current/recent folder
 applies. No new runtime dependencies; behavior remains fully unit-testable via
 `core/util` and live-verifiable through the native bridge.
+
+
+## ADR-023: OpenCode sessions/resume, selection context and review cards (2026-12-16)
+
+**Decision:** Keep opencode's own session store as the source of truth, but
+make it first-class in the IDE. `AcpService.listSessions` wraps ACP
+`session/list` for the active workspace and merges cursor pages (max 10,
+deduplicated by `sessionId`, server order preserved). `AcpService.loadSession`
+wraps `session/load` under the same active-process lock, claims the prompt-busy
+CAS slot so a prompt cannot race session switching, updates the active session
+id/configOptions and resets the slot in `finally`; ACP replay notifications are
+forwarded as ordinary `agent.update` events before the response. The app's
+Sessions button opens a fuzzy picker (`ui/quick_pick`), clears the panel, sets
+history-replay mode so replayed `user_message_chunk` updates render as user
+bubbles (live prompts still show one local bubble), and sets the title from the
+list then `session_info_update`. Async agent callbacks are generation-tagged
+and ignored after stop/exit/workspace switch; `agent.update` events are
+filtered to the active or pending-load session id to avoid stale transcript
+bleed.
+
+Context attach remains opt-in per prompt: with a selection, the app sends the
+file as a `resource_link` plus an embedded ACP `resource` block containing the
+selected text and an optional MIME type; a preceding text block names the
+project-relative file and 1-based selected line range (the range trims a
+selection ending at column 0 of the next line). Selection without an active
+path still includes the line-range header. The engine maps context entries with
+`text` to embedded `resource` blocks and others to `resource_link` blocks.
+
+Tool and permission cards share one bounded detail builder for locations,
+content, diff `oldText`/`newText` excerpts (common prefix/suffix trimmed,
+bounded `-`/`+` lines with overflow counts) and compact `rawInput`, truncated
+per card. Permission cards include the details before decision buttons. Agent
+`fs/write_text_file` events refresh the project tree for paths inside the
+active project; clean open tabs reload through the editor/LSP bridge, while
+dirty tabs are never overwritten and produce an explicit warning note.

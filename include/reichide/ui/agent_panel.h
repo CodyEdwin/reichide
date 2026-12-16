@@ -29,6 +29,8 @@ typedef struct {
     void (*cancel)(gpointer user_data);
     /* User requested a fresh ACP session (New Chat). */
     void (*new_session)(gpointer user_data);
+    /* User requested the saved-session picker (Sessions button). */
+    void (*sessions)(gpointer user_data);
     /* User picked a new value for a select config option (model/mode/effort). */
     void (*config_changed)(const char *config_id, const char *value,
                            gpointer user_data);
@@ -45,6 +47,12 @@ GtkWidget *rh_agent_panel_get_widget(RhAgentPanel *self);
 
 /* Reset the transcript, tool cards, permissions and session title. */
 void rh_agent_panel_clear(RhAgentPanel *self);
+/* While TRUE, user_message_chunk updates (replayed by ACP session/load) are
+ * rendered as user bubbles; live prompts already show a local bubble so those
+ * chunks are ignored unless explicitly in history replay mode. */
+void rh_agent_panel_set_history_replay(RhAgentPanel *self, gboolean replaying);
+/* Set the header session title (NULL/empty resets to "Agent"). */
+void rh_agent_panel_set_session_title(RhAgentPanel *self, const char *title);
 /* Update header connection status (e.g. "starting…", "ready", error). */
 void rh_agent_panel_set_status(RhAgentPanel *self, const char *status,
                                gboolean ready);

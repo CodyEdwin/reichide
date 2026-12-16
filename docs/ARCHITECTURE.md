@@ -58,7 +58,7 @@ terminal cwd, agent workspace, file-operation containment) use it.
 | `gradle.tooling` | Tooling API implementation (sync/run/cancel, streaming output) |
 | `jdk` | JdkDiscovery, JdkService (`jdk.discover` RPC): full JDK vs JRE classification, Temurin preference, compiler/newest runtime selection and serialization |
 | `lsp` | jdtls discovery, Content-Length framing, LspConnection JSON-RPC, LspService lifecycle/document sync/generic request |
-| `agent` | OpencodeDiscovery, AcpFraming, AcpConnection (async responders), AcpService (sessions/prompt/cancel/config/permissions/fs sandbox) |
+| `agent` | OpencodeDiscovery, AcpFraming, AcpConnection (async responders), AcpService (new/list/load sessions, prompt/cancel/config/permissions/fs sandbox) |
 
 ## Data formats
 
@@ -82,8 +82,11 @@ terminal cwd, agent workspace, file-operation containment) use it.
   no xdg-desktop-portal FileChooser dependency (the custom chooser handles
   folder/open/save modes, navigation, path entry, hidden toggle, right-click
   New Folder creation with inline validation, and replace confirmation).
-- Agent: `opencode acp` child owned by `AcpService`; conversations live only
-  in the UI transcript, sessions are resumeable inside opencode's own state.
+- Agent: `opencode acp` child owned by `AcpService`; saved sessions are listed
+  with ACP `session/list` (cursor pages merged in the engine) and resumed with
+  `session/load`, whose replayed updates render into a cleared UI transcript;
+  opencode owns persistent session storage. Prompts carry file links and, for
+  selected text, embedded ACP `resource` blocks with a line-range text header.
 - jdtls workspace data: `~/.cache/reichide/jdtls/<sha256(workspace)[0:16]>`;
   jdtls runs on the newest installed runtime (Temurin 25) with project
   `JAVA_HOME`/runtimes set to the full compiler JDK (Temurin 21). opencode uses its own

@@ -256,3 +256,26 @@ Append-only narrative of decisions, incidents and verified results.
   rejects `bad/name`, creates `Playground`, selects it and opens it as a
   workspace; Open Default Workspace creates and opens the default folder.
   `make test` passes 53 C + 20 Java tests (73 total); smoke clean; version 0.17.0.
+
+- **2026-12-16 — 0.18.0 OpenCode sessions/resume, selection context, richer review cards.**
+  Extended `AcpService` with `listSessions` (ACP `session/list`, bounded cursor
+  merge with dedupe) and `loadSession` (ACP `session/load`, CAS prompt-busy
+  guard, config-option refresh, replay updates forwarded as `agent.update`)
+  and `EngineMain` dispatch; `agent.prompt` context entries with `text` now
+  emit embedded ACP `resource` blocks (optional `mime_type`) while link-only
+  entries emit `resource_link`. Agent panel adds a **Sessions** button and
+  history-replay mode that renders replayed `user_message_chunk` bubbles,
+  sets session titles, and shares one bounded detail builder (locations,
+  content, trimmed `oldText`/`newText` diff excerpts, `rawInput`) between tool
+  cards and permission cards. App adds idempotent quick-pick session list/
+  resume, generation-tagged async callbacks + session-id update filtering,
+  selection-aware context attach (file resource link + embedded selection +
+  project-relative line-range header), project tree refresh and dirty-tab
+  warning on `agent.file.written`, and clean-tab reload. Engine fake ACP tests
+  cover pagination, replay, failure propagation and embedded context; real
+  opencode handshake still passes. Live-verified under Wayland (isolated
+  config/HOME, deterministic ACP agent): lines 4-5 selection produced header +
+  resource_link + embedded resource, permission card reviewed diff/rawInput,
+  file writes created/refreshed tree entries, dirty tab warned without reload,
+  and Sessions resumed `Fix greeting bug` with title and replayed messages.
+  `make test` passes 53 C + 20 Java tests (73 total); smoke clean; version 0.18.0.

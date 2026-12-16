@@ -73,8 +73,13 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   Gradle → Run Configuration… / Manage Run Configurations….
 - **OpenCode agent (ACP)**: integrated right-hand chat panel talking to
   `opencode acp` through the engine's ACP client — lazy start, streaming
-  messages/thoughts, tool-call and plan cards, permission prompts, model /
-  effort / mode selectors, token usage, attach active file, New Chat, Stop.
+  messages/thoughts, tool-call and plan cards with bounded diff excerpts,
+  permission prompts showing review details (diff/rawInput), model / effort /
+  mode selectors, token usage, **Attach context** (active file link plus
+  selected text embedded with its file/line-range header), **Sessions** picker
+  to list and resume saved sessions with replayed transcripts, New Chat, Stop;
+  agent file writes refresh the project tree and warn instead of overwriting
+  dirty open tabs.
 - **JDKs**: always Eclipse Temurin — JDK 21 (`/opt/temurin/jdk-21`) for the
   engine, Gradle and projects, JDK 25 (`/opt/temurin/jdk-25`) as the jdtls
   runtime.

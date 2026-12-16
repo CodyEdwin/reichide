@@ -40,6 +40,7 @@ struct _RhAgentPanel {
     GtkWidget *status_label;
     GtkWidget *config_button;
     GtkWidget *config_box;
+    GtkWidget *sessions_button;
     GtkWidget *usage_label;
     GtkWidget *scroll;
     GtkWidget *transcript_box;
@@ -53,6 +54,7 @@ struct _RhAgentPanel {
 
     gboolean prompt_running;
     gboolean config_updating;
+    gboolean history_replay;
     gboolean auto_scroll;
     gboolean programmatic_scroll;
     guint scroll_source;
@@ -236,6 +238,37 @@ static void stream_append(RhAgentPanel *self, const char *kind,
     schedule_scroll(self);
 }
 
+static void stream_user_append(RhAgentPanel *self, const char *message_id,
+                               const char *delta) {
+    if (self == NULL || self->transcript_box == NULL || delta == NULL ||
+        delta[0] == '\0') {
+        return;
+    }
+    char *key = message_id != NULL && message_id[0] != '\0'
+        ? g_strdup_printf("history-user:%s", message_id)
+        : g_strdup("history-user:current");
+    GtkLabel *label = g_hash_table_lookup(self->message_labels, key);
+    if (label == NULL) {
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_add_css_class(box, "rh-agent-user");
+        gtk_box_append(GTK_BOX(box),
+                       make_label("You", "rh-agent-role", FALSE, FALSE));
+        GtkWidget *content = make_label("", "rh-agent-text", TRUE, TRUE);
+        gtk_box_append(GTK_BOX(box), content);
+        gtk_box_append(GTK_BOX(self->transcript_box), box);
+        label = GTK_LABEL(content);
+        g_hash_table_insert(self->message_labels, key, label);
+        key = NULL;
+        schedule_scroll(self);
+    }
+    g_free(key);
+    const char *old = gtk_label_get_text(label);
+    char *combined = g_strconcat(old, delta, NULL);
+    gtk_label_set_text(label, combined);
+    g_free(combined);
+    schedule_scroll(self);
+}
+
 /* ---- tool-call cards ------------------------------------------------- */
 
 static ToolCard *ensure_tool_card(RhAgentPanel *self, const char *id,
@@ -269,28 +302,93 @@ static ToolCard *ensure_tool_card(RhAgentPanel *self, const char *id,
     return card;
 }
 
-static void tool_card_update(RhAgentPanel *self, JsonObject *obj) {
-    const char *id = json_string(obj, "toolCallId");
-    if (id[0] == '\0') {
+static guint trim_trailing_empty_line(char **lines, guint count) {
+    if (count > 0 && lines[count - 1][0] == '\0') {
+        count--;
+    }
+    return count;
+}
+
+/* Append a small line-prefixed excerpt of a diff side slice, bounded by
+ * @max_lines/@max_bytes to keep permission/tool cards compact. */
+static void append_diff_lines(GString *detail, char **lines, guint start,
+                              guint count, char prefix, guint max_lines,
+                              gsize max_bytes) {
+    guint shown = 0;
+    gsize bytes = 0;
+    for (guint i = 0; i < count && shown < max_lines; i++) {
+        const char *line = lines[start + i];
+        gsize line_len = strlen(line);
+        if (max_bytes > 0 && bytes + line_len + 2 > max_bytes) {
+            break;
+        }
+        char *formatted = g_strdup_printf("%c %s", prefix, line);
+        append_detail_line(detail, formatted);
+        g_free(formatted);
+        bytes += line_len + 2;
+        shown++;
+    }
+    if (shown < count) {
+        char *more = g_strdup_printf("  … (%u more line%s)",
+                                     count - shown,
+                                     count - shown == 1 ? "" : "s");
+        append_detail_line(detail, more);
+        g_free(more);
+    }
+}
+
+/* Render the changed middle of oldText/newText as bounded -/+ lines.
+ * Trimming the shared prefix and suffix keeps unrelated file prelude/postlude
+ * out of the card; the remainder is shown verbatim. */
+static void append_diff_detail(GString *detail, JsonObject *cobj) {
+    const char *path = json_string(cobj, "path");
+    if (path[0] != '\0') {
+        char *line = g_strdup_printf("diff: %s", path);
+        append_detail_line(detail, line);
+        g_free(line);
+    }
+    const char *old_text = json_string(cobj, "oldText");
+    const char *new_text = json_string(cobj, "newText");
+    if (old_text[0] == '\0' && new_text[0] == '\0') {
         return;
     }
-    const char *title = json_string(obj, "title");
-    if (title[0] == '\0') {
-        title = json_string(obj, "name");
+    char **old_lines = g_strsplit(old_text, "\n", -1);
+    char **new_lines = g_strsplit(new_text, "\n", -1);
+    guint old_count = trim_trailing_empty_line(old_lines,
+                                               g_strv_length(old_lines));
+    guint new_count = trim_trailing_empty_line(new_lines,
+                                               g_strv_length(new_lines));
+    guint prefix = 0;
+    while (prefix < old_count && prefix < new_count &&
+           g_strcmp0(old_lines[prefix], new_lines[prefix]) == 0) {
+        prefix++;
     }
-    ToolCard *card = ensure_tool_card(self, id,
-                                      title[0] != '\0' ? title : "Tool");
-    if (card == NULL) {
-        return;
+    guint suffix = 0;
+    while (suffix < old_count - prefix && suffix < new_count - prefix &&
+           g_strcmp0(old_lines[old_count - 1 - suffix],
+                     new_lines[new_count - 1 - suffix]) == 0) {
+        suffix++;
     }
-    if (title[0] != '\0') {
-        gtk_label_set_text(card->title, title);
+    guint old_changed = old_count - prefix - suffix;
+    guint new_changed = new_count - prefix - suffix;
+    if (old_changed == 0 && new_changed == 0) {
+        append_detail_line(detail, "  (no changes)");
+    } else {
+        append_diff_lines(detail, old_lines, prefix, old_changed, '-', 12, 700);
+        append_diff_lines(detail, new_lines, prefix, new_changed, '+', 12, 900);
     }
-    const char *status = json_string(obj, "status");
-    if (status[0] != '\0') {
-        gtk_label_set_text(card->status, status);
-    }
+    g_strfreev(old_lines);
+    g_strfreev(new_lines);
+}
+
+/* Build a bounded human-readable tool-call detail from locations, content
+ * and (optionally) rawInput. Used by both tool cards and permission cards so
+ * users can review file paths, commands and diffs before approving. */
+static GString *build_tool_detail(JsonObject *obj, gboolean force_raw) {
     GString *detail = g_string_new(NULL);
+    if (obj == NULL) {
+        return detail;
+    }
     if (json_object_has_member(obj, "locations")) {
         JsonNode *loc_node = json_object_get_member(obj, "locations");
         if (JSON_NODE_HOLDS_ARRAY(loc_node)) {
@@ -308,7 +406,8 @@ static void tool_card_update(RhAgentPanel *self, JsonObject *obj) {
                 }
                 char *line = NULL;
                 if (json_object_has_member(loc, "line")) {
-                    line = g_strdup_printf("• %s:%" G_GINT64_FORMAT, path,
+                    line = g_strdup_printf("• %s:%" G_GINT64_FORMAT,
+                        path,
                         json_object_get_int_member_with_default(loc, "line", 0));
                 } else {
                     line = g_strdup_printf("• %s", path);
@@ -340,25 +439,26 @@ static void tool_card_update(RhAgentPanel *self, JsonObject *obj) {
                         }
                     }
                 } else if (g_strcmp0(type, "diff") == 0) {
-                    const char *path = json_string(cobj, "path");
-                    if (path[0] != '\0') {
-                        char *line = g_strdup_printf("diff: %s", path);
+                    append_diff_detail(detail, cobj);
+                } else if (g_strcmp0(type, "terminal") == 0) {
+                    const char *tid = json_string(cobj, "terminalId");
+                    if (tid[0] != '\0') {
+                        char *line = g_strdup_printf("terminal: %s", tid);
                         append_detail_line(detail, line);
                         g_free(line);
                     }
-                } else if (g_strcmp0(type, "terminal") == 0) {
-                    append_detail_line(detail, json_string(cobj, "terminalId"));
                 }
             }
         }
     }
-    if (detail->len == 0 && json_object_has_member(obj, "rawInput")) {
+    if ((force_raw || detail->len == 0) &&
+        json_object_has_member(obj, "rawInput")) {
         JsonNode *raw = json_object_get_member(obj, "rawInput");
         if (raw != NULL && JSON_NODE_HOLDS_OBJECT(raw) &&
             json_object_get_size(json_node_get_object(raw)) > 0) {
             char *compact = json_node_compact(raw);
             if (compact[0] != '\0' && g_strcmp0(compact, "{}") != 0) {
-                gsize limit = 400;
+                gsize limit = force_raw ? 900 : 400;
                 if (strlen(compact) > limit) {
                     char *cut = g_strndup(compact, limit);
                     char *with_dots = g_strconcat(cut, "…", NULL);
@@ -372,6 +472,31 @@ static void tool_card_update(RhAgentPanel *self, JsonObject *obj) {
             g_free(compact);
         }
     }
+    return detail;
+}
+
+static void tool_card_update(RhAgentPanel *self, JsonObject *obj) {
+    const char *id = json_string(obj, "toolCallId");
+    if (id[0] == '\0') {
+        return;
+    }
+    const char *title = json_string(obj, "title");
+    if (title[0] == '\0') {
+        title = json_string(obj, "name");
+    }
+    ToolCard *card = ensure_tool_card(self, id,
+                                      title[0] != '\0' ? title : "Tool");
+    if (card == NULL) {
+        return;
+    }
+    if (title[0] != '\0') {
+        gtk_label_set_text(card->title, title);
+    }
+    const char *status = json_string(obj, "status");
+    if (status[0] != '\0') {
+        gtk_label_set_text(card->status, status);
+    }
+    GString *detail = build_tool_detail(obj, FALSE);
     if (detail->len > 4000) {
         g_string_truncate(detail, 4000);
         g_string_append(detail, "\n…");
@@ -543,6 +668,16 @@ void rh_agent_panel_show_permission(RhAgentPanel *self, const char *request_id,
                            make_label(kind_text, "rh-agent-note", FALSE, FALSE));
             g_free(kind_text);
         }
+        GString *detail = build_tool_detail(tool_call, TRUE);
+        if (detail->len > 1400) {
+            g_string_truncate(detail, 1400);
+            g_string_append(detail, "\n…");
+        }
+        if (detail->len > 0) {
+            gtk_box_append(GTK_BOX(card->box),
+                           make_label(detail->str, "rh-agent-text", TRUE, TRUE));
+        }
+        g_string_free(detail, TRUE);
     }
     GtkWidget *flow = gtk_flow_box_new();
     gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(flow), GTK_SELECTION_NONE);
@@ -751,7 +886,21 @@ void rh_agent_panel_handle_update(RhAgentPanel *self, JsonObject *update) {
         return;
     }
     const char *kind = json_string(update, "sessionUpdate");
-    if (g_strcmp0(kind, "agent_message_chunk") == 0 ||
+    if (g_strcmp0(kind, "user_message_chunk") == 0) {
+        if (!self->history_replay || !json_object_has_member(update, "content")) {
+            return;
+        }
+        JsonNode *content_node = json_object_get_member(update, "content");
+        if (content_node == NULL || !JSON_NODE_HOLDS_OBJECT(content_node)) {
+            return;
+        }
+        JsonObject *content = json_node_get_object(content_node);
+        if (g_strcmp0(json_string(content, "type"), "text") != 0) {
+            return;
+        }
+        stream_user_append(self, json_string(update, "messageId"),
+                           json_string(content, "text"));
+    } else if (g_strcmp0(kind, "agent_message_chunk") == 0 ||
         g_strcmp0(kind, "agent_thought_chunk") == 0) {
         gboolean thought = g_strcmp0(kind, "agent_thought_chunk") == 0;
         if (!json_object_has_member(update, "content")) {
@@ -847,6 +996,25 @@ void rh_agent_panel_handle_update(RhAgentPanel *self, JsonObject *update) {
     }
 }
 
+void rh_agent_panel_set_history_replay(RhAgentPanel *self, gboolean replaying) {
+    if (self != NULL) {
+        self->history_replay = replaying != FALSE;
+    }
+}
+
+void rh_agent_panel_set_session_title(RhAgentPanel *self, const char *title) {
+    if (self == NULL || self->title_label == NULL) {
+        return;
+    }
+    if (title != NULL && title[0] != '\0') {
+        char *text = g_strdup_printf("Agent · %s", title);
+        gtk_label_set_text(GTK_LABEL(self->title_label), text);
+        g_free(text);
+    } else {
+        gtk_label_set_text(GTK_LABEL(self->title_label), "Agent");
+    }
+}
+
 void rh_agent_panel_clear(RhAgentPanel *self) {
     if (self == NULL) {
         return;
@@ -854,6 +1022,7 @@ void rh_agent_panel_clear(RhAgentPanel *self) {
     g_hash_table_remove_all(self->message_labels);
     g_hash_table_remove_all(self->tool_cards);
     g_hash_table_remove_all(self->permissions);
+    self->history_replay = FALSE;
     self->auto_scroll = TRUE;
     if (self->transcript_box != NULL) {
         clear_container(self->transcript_box);
@@ -907,7 +1076,7 @@ void rh_agent_panel_add_user_message(RhAgentPanel *self, const char *text,
     gtk_box_append(GTK_BOX(bubble), content);
     if (attached_file) {
         gtk_box_append(GTK_BOX(bubble),
-                       make_label("active file attached", "rh-agent-note",
+                       make_label("context attached", "rh-agent-note",
                                   FALSE, FALSE));
     }
     gtk_box_append(GTK_BOX(self->transcript_box), bubble);
@@ -990,6 +1159,7 @@ static void panel_submit(RhAgentPanel *self) {
     }
     gboolean attach = self->attach_check != NULL &&
         gtk_check_button_get_active(GTK_CHECK_BUTTON(self->attach_check));
+    self->history_replay = FALSE;
     rh_agent_panel_add_user_message(self, text, attach);
     gtk_text_buffer_set_text(self->input_buffer, "", 0);
     rh_agent_panel_set_prompt_running(self, TRUE);
@@ -1017,6 +1187,14 @@ static void on_new_clicked(GtkButton *button, gpointer user_data) {
     RhAgentPanel *self = user_data;
     if (self->callbacks.new_session != NULL) {
         self->callbacks.new_session(self->user_data);
+    }
+}
+
+static void on_sessions_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    RhAgentPanel *self = user_data;
+    if (self->callbacks.sessions != NULL) {
+        self->callbacks.sessions(self->user_data);
     }
 }
 
@@ -1056,6 +1234,7 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     self->status_label = NULL;
     self->config_button = NULL;
     self->config_box = NULL;
+    self->sessions_button = NULL;
     self->usage_label = NULL;
     self->scroll = NULL;
     self->transcript_box = NULL;
@@ -1086,7 +1265,7 @@ RhAgentPanel *rh_agent_panel_new(const RhAgentPanelCallbacks *callbacks,
     gtk_widget_add_css_class(self->root, "rh-agent");
     g_signal_connect(self->root, "destroy", G_CALLBACK(on_root_destroy), self);
 
-    /* Header: title + status + new chat + config selectors + usage. */
+    /* Header: title + status, then session/config/new-chat controls + usage. */
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
     gtk_widget_add_css_class(header, "rh-agent-header");
     gtk_widget_set_margin_top(header, 5);
@@ -1098,6 +1277,17 @@ RhAgentPanel *rh_agent_panel_new(const RhAgentPanelCallbacks *callbacks,
     gtk_label_set_ellipsize(GTK_LABEL(self->title_label),
                             PANGO_ELLIPSIZE_END);
     gtk_widget_set_hexpand(self->title_label, TRUE);
+    self->status_label = make_label("not started", "rh-agent-note", FALSE, FALSE);
+    gtk_label_set_ellipsize(GTK_LABEL(self->status_label),
+                            PANGO_ELLIPSIZE_END);
+    GtkWidget *controls_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    gtk_widget_set_halign(controls_row, GTK_ALIGN_END);
+    self->sessions_button = gtk_button_new_with_label("Sessions");
+    gtk_widget_add_css_class(self->sessions_button, "rh-agent-small-button");
+    gtk_widget_set_tooltip_text(self->sessions_button,
+                                "Resume a previous OpenCode session");
+    g_signal_connect(self->sessions_button, "clicked",
+                     G_CALLBACK(on_sessions_clicked), self);
     self->config_button = gtk_menu_button_new();
     gtk_menu_button_set_label(GTK_MENU_BUTTON(self->config_button), "Config");
     gtk_widget_add_css_class(self->config_button, "rh-agent-small-button");
@@ -1123,11 +1313,12 @@ RhAgentPanel *rh_agent_panel_new(const RhAgentPanelCallbacks *callbacks,
     g_signal_connect(self->new_button, "clicked",
                      G_CALLBACK(on_new_clicked), self);
     gtk_box_append(GTK_BOX(title_row), self->title_label);
-    gtk_box_append(GTK_BOX(title_row), self->config_button);
-    gtk_box_append(GTK_BOX(title_row), self->new_button);
+    gtk_box_append(GTK_BOX(title_row), self->status_label);
     gtk_box_append(GTK_BOX(header), title_row);
-    self->status_label = make_label("not started", "rh-agent-note", TRUE, FALSE);
-    gtk_box_append(GTK_BOX(header), self->status_label);
+    gtk_box_append(GTK_BOX(controls_row), self->sessions_button);
+    gtk_box_append(GTK_BOX(controls_row), self->config_button);
+    gtk_box_append(GTK_BOX(controls_row), self->new_button);
+    gtk_box_append(GTK_BOX(header), controls_row);
     self->usage_label = make_label("", "rh-agent-usage", TRUE, FALSE);
     gtk_box_append(GTK_BOX(header), self->usage_label);
     gtk_box_append(GTK_BOX(self->root), header);
@@ -1183,9 +1374,9 @@ RhAgentPanel *rh_agent_panel_new(const RhAgentPanelCallbacks *callbacks,
     gtk_box_append(GTK_BOX(footer), input_scroll);
 
     GtkWidget *controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-    self->attach_check = gtk_check_button_new_with_label("Attach file");
+    self->attach_check = gtk_check_button_new_with_label("Attach context");
     gtk_widget_set_tooltip_text(self->attach_check,
-                                "Attach the active editor file as context");
+                                "Attach the active file and selected text as context");
     gtk_widget_set_hexpand(self->attach_check, TRUE);
     self->cancel_button = gtk_button_new_with_label("Stop");
     gtk_widget_set_sensitive(self->cancel_button, FALSE);

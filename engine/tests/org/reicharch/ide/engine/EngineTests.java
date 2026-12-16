@@ -1802,6 +1802,57 @@ public final class EngineTests {
                 fakeRespond(id, res);
                 break;
             }
+            case "session/list": {
+                String cursor = Json.stringOr(params, "cursor", "");
+                JsonArray sessions = new JsonArray();
+                if (cursor.isEmpty()) {
+                    JsonObject first = Json.object();
+                    first.addProperty("sessionId", "ses_fake_1");
+                    first.addProperty("cwd", System.getProperty("user.dir"));
+                    first.addProperty("title", "First session");
+                    first.addProperty("updatedAt", "2026-12-16T00:00:00Z");
+                    sessions.add(first);
+                    JsonObject res = Json.object();
+                    res.add("sessions", sessions);
+                    res.addProperty("nextCursor", "page2");
+                    fakeRespond(id, res);
+                } else {
+                    JsonObject second = Json.object();
+                    second.addProperty("sessionId", "ses_fake_2");
+                    second.addProperty("cwd", System.getProperty("user.dir"));
+                    second.addProperty("title", "Second session");
+                    second.addProperty("updatedAt", "2026-12-16T00:01:00Z");
+                    sessions.add(second);
+                    JsonObject res = Json.object();
+                    res.add("sessions", sessions);
+                    fakeRespond(id, res);
+                }
+                break;
+            }
+            case "session/load": {
+                String requested = Json.stringOr(params, "sessionId", "");
+                if (requested.isEmpty()) {
+                    fakeRespondError(id, -32602, "sessionId required");
+                    break;
+                }
+                if ("ses_missing".equals(requested)) {
+                    fakeRespondError(id, -32000, "Invalid session ID");
+                    break;
+                }
+                sessionId = requested;
+                JsonObject ub = Json.object();
+                ub.addProperty("sessionUpdate", "user_message_chunk");
+                JsonObject ucontent = Json.object();
+                ucontent.addProperty("type", "text");
+                ucontent.addProperty("text", "previous question");
+                ub.add("content", ucontent);
+                fakeUpdate(sessionId, ub);
+                fakeUpdate(sessionId, chunk("agent_message_chunk", "previous answer"));
+                JsonObject res = Json.object();
+                res.add("configOptions", fakeConfigOptions(modelValue, modeValue));
+                fakeRespond(id, res);
+                break;
+            }
             case "session/set_config_option": {
                 String configId = Json.stringOr(params, "configId", "");
                 String value = Json.stringOr(params, "value", "");
@@ -1825,6 +1876,8 @@ public final class EngineTests {
                         ? params.getAsJsonArray("prompt") : new JsonArray();
                 String text = "";
                 boolean hasLink = false;
+                boolean hasEmbedded = false;
+                String embeddedText = "";
                 for (JsonElement e : prompt) {
                     if (e == null || !e.isJsonObject()) {
                         continue;
@@ -1835,6 +1888,14 @@ public final class EngineTests {
                         text = Json.stringOr(block, "text", "");
                     } else if ("resource_link".equals(type)) {
                         hasLink = Json.stringOr(block, "uri", "").startsWith("file:");
+                    } else if ("resource".equals(type)
+                            && block.has("resource")
+                            && block.get("resource").isJsonObject()) {
+                        JsonObject res = block.getAsJsonObject("resource");
+                        if (Json.stringOr(res, "uri", "").startsWith("file:")) {
+                            hasEmbedded = true;
+                            embeddedText = Json.stringOr(res, "text", "");
+                        }
                     }
                 }
                 if ("slow".equals(text)) {
@@ -1858,6 +1919,12 @@ public final class EngineTests {
                 } else if ("hello".equals(text)) {
                     if (!hasLink) {
                         fakeRespondError(id, -32000, "missing resource_link context");
+                        break;
+                    }
+                    if (!hasEmbedded || !"picked line".equals(embeddedText)) {
+                        fakeRespondError(id, -32000,
+                                "missing embedded resource context: "
+                                        + embeddedText);
                         break;
                     }
                     fakeUpdate(sessionId, chunk("agent_message_chunk", "Working"));
@@ -2073,6 +2140,22 @@ public final class EngineTests {
                 check(threw, "newSession before start rejected");
                 threw = false;
                 try {
+                    service.listSessions(Json.object());
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.SERVER_ERROR;
+                }
+                check(threw, "listSessions before start rejected");
+                JsonObject earlyLoad = Json.object();
+                earlyLoad.addProperty("session_id", "ses_fake_1");
+                threw = false;
+                try {
+                    service.loadSession(earlyLoad);
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.SERVER_ERROR;
+                }
+                check(threw, "loadSession before start rejected");
+                threw = false;
+                try {
                     service.cancel(Json.object());
                 } catch (RpcException e) {
                     threw = e.code() == RpcError.SERVER_ERROR;
@@ -2140,6 +2223,12 @@ public final class EngineTests {
                 ctx.addProperty("path", attached.toString());
                 ctx.addProperty("name", "Attached.java");
                 context.add(ctx);
+                JsonObject sel = Json.object();
+                sel.addProperty("path", attached.toString());
+                sel.addProperty("name", "Attached.java (selection)");
+                sel.addProperty("text", "picked line");
+                sel.addProperty("mime_type", "text/x-java-source");
+                context.add(sel);
                 promptParams.add("context", context);
                 JsonObject promptStarted = service.prompt(promptParams)
                         .getAsJsonObject();
@@ -2201,6 +2290,15 @@ public final class EngineTests {
                 slowParams.addProperty("text", "slow");
                 check(service.prompt(slowParams).getAsJsonObject()
                         .get("started").getAsBoolean(), "slow prompt started");
+                JsonObject busyLoad = Json.object();
+                busyLoad.addProperty("session_id", "ses_fake_1");
+                threw = false;
+                try {
+                    service.loadSession(busyLoad);
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.BUSY;
+                }
+                check(threw, "loadSession rejected while prompt running");
                 JsonObject slowPermission = waitForEvent(sink.events,
                         "agent.permission.request",
                         d -> "1006".equals(Json.stringOr(d, "request_id", "")),
@@ -2230,6 +2328,90 @@ public final class EngineTests {
                 check(slowFinished != null
                         && slowFinished.get("ok").getAsBoolean(),
                         "slow prompt finished cancelled");
+
+                JsonObject listed = service.listSessions(Json.object())
+                        .getAsJsonObject();
+                checkEq(listed.get("workspace").getAsString(),
+                        ws.toAbsolutePath().normalize().toString(),
+                        "listSessions reports workspace");
+                JsonArray sessionArray = listed.getAsJsonArray("sessions");
+                checkEq(sessionArray.size(), 2,
+                        "listSessions merges cursor pages");
+                checkEq(Json.stringOr(sessionArray.get(0).getAsJsonObject(),
+                        "sessionId", ""), "ses_fake_1",
+                        "first listed session id");
+                checkEq(Json.stringOr(sessionArray.get(0).getAsJsonObject(),
+                        "title", ""), "First session",
+                        "first listed session title");
+                checkEq(Json.stringOr(sessionArray.get(1).getAsJsonObject(),
+                        "sessionId", ""), "ses_fake_2",
+                        "second listed session id");
+                JsonObject missingLoad = Json.object();
+                threw = false;
+                try {
+                    service.loadSession(missingLoad);
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.INVALID_PARAMS;
+                }
+                check(threw, "loadSession requires session_id");
+                JsonObject loadParams = Json.object();
+                loadParams.addProperty("session_id", "ses_fake_old");
+                JsonObject loaded = service.loadSession(loadParams)
+                        .getAsJsonObject();
+                checkEq(loaded.get("session_id").getAsString(), "ses_fake_old",
+                        "loaded session id");
+                check(loaded.get("config_options").isJsonArray(),
+                        "loaded session config options returned");
+                JsonObject replayUser = waitForEvent(sink.events,
+                        "agent.update", d -> {
+                            if (!"ses_fake_old".equals(
+                                    Json.stringOr(d, "session_id", ""))
+                                    || !d.has("update")
+                                    || !d.get("update").isJsonObject()) {
+                                return false;
+                            }
+                            JsonObject upd = d.getAsJsonObject("update");
+                            return "user_message_chunk".equals(
+                                    Json.stringOr(upd, "sessionUpdate", ""))
+                                    && upd.has("content")
+                                    && "previous question".equals(Json.stringOr(
+                                        upd.getAsJsonObject("content"),
+                                        "text", ""));
+                        }, 3000);
+                check(replayUser != null,
+                        "session/load replayed user_message_chunk");
+                JsonObject replayAgent = waitForEvent(sink.events,
+                        "agent.update", d -> {
+                            if (!"ses_fake_old".equals(
+                                    Json.stringOr(d, "session_id", ""))
+                                    || !d.has("update")
+                                    || !d.get("update").isJsonObject()) {
+                                return false;
+                            }
+                            JsonObject upd = d.getAsJsonObject("update");
+                            return "agent_message_chunk".equals(
+                                    Json.stringOr(upd, "sessionUpdate", ""))
+                                    && upd.has("content")
+                                    && "previous answer".equals(Json.stringOr(
+                                        upd.getAsJsonObject("content"),
+                                        "text", ""));
+                        }, 3000);
+                check(replayAgent != null,
+                        "session/load replayed agent_message_chunk");
+                JsonObject badLoad = Json.object();
+                badLoad.addProperty("session_id", "ses_missing");
+                threw = false;
+                try {
+                    service.loadSession(badLoad);
+                } catch (RpcException e) {
+                    threw = e.code() == RpcError.SERVER_ERROR
+                            && e.getMessage().contains("Invalid session ID");
+                }
+                check(threw, "session/load error propagates");
+                JsonObject afterBadLoad = service.listSessions(Json.object())
+                        .getAsJsonObject();
+                checkEq(afterBadLoad.getAsJsonArray("sessions").size(), 2,
+                        "session/list still works after failed load");
 
                 JsonObject stop = service.stop(Json.object()).getAsJsonObject();
                 check(stop.get("stopped").getAsBoolean(), "stop reports stopped=true");

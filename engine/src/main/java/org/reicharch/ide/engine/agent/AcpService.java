@@ -8,6 +8,8 @@
  *   agent.start               spawn + initialize + session/new (+ model/mode)
  *   agent.stop                cancel prompt, close stdin, terminate process
  *   agent.newSession          session/new for a fresh chat
+ *   agent.listSessions        session/list for the workspace (paginated merge)
+ *   agent.loadSession         session/load to resume a saved session + replay
  *   agent.prompt              fire session/prompt asynchronously; updates and
  *                             completion arrive as events
  *   agent.cancel              session/cancel notification
@@ -55,7 +57,9 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +71,8 @@ public final class AcpService {
     private static final int INITIALIZE_TIMEOUT_MS = 20_000;
     private static final int SESSION_TIMEOUT_MS = 30_000;
     private static final int CONFIG_TIMEOUT_MS = 10_000;
+    private static final int LIST_TIMEOUT_MS = 10_000;
+    private static final int LIST_MAX_PAGES = 10;
     private static final long MAX_READ_BYTES = 16L * 1024 * 1024;
 
     private final OpencodeDiscovery discovery;
@@ -296,10 +302,121 @@ public final class AcpService {
     }
 
     /**
+     * List saved ACP sessions for the active workspace. OpenCode's
+     * session/list is cursor-paginated; merge pages (bounded) and return
+     * {workspace, sessions:[...]} preserving server ordering.
+     */
+    public JsonElement listSessions(JsonObject params) throws RpcException {
+        Active server = requireActive();
+        String cursor = Json.stringOr(params, "cursor", "").trim();
+        JsonArray sessions = new JsonArray();
+        Set<String> seen = new HashSet<>();
+        for (int page = 0; page < LIST_MAX_PAGES; page++) {
+            JsonObject request = Json.object();
+            request.addProperty("cwd", server.workspace);
+            if (!cursor.isEmpty()) {
+                request.addProperty("cursor", cursor);
+            }
+            JsonElement raw;
+            try {
+                raw = server.connection.requestBlocking("session/list",
+                        request, LIST_TIMEOUT_MS);
+            } catch (AcpException e) {
+                throw new RpcException(RpcError.SERVER_ERROR,
+                        "ACP session/list failed: " + e.getMessage());
+            }
+            if (raw == null || !raw.isJsonObject()) {
+                throw RpcException.serverError(
+                        "ACP session/list returned no object");
+            }
+            JsonObject obj = raw.getAsJsonObject();
+            JsonArray pageSessions = obj.has("sessions")
+                    && obj.get("sessions").isJsonArray()
+                    ? obj.getAsJsonArray("sessions") : new JsonArray();
+            int added = 0;
+            for (JsonElement element : pageSessions) {
+                if (element == null || !element.isJsonObject()) {
+                    continue;
+                }
+                JsonObject entry = element.getAsJsonObject();
+                String id = Json.stringOr(entry, "sessionId", "").trim();
+                if (!id.isEmpty() && seen.add(id)) {
+                    sessions.add(element.deepCopy());
+                    added++;
+                }
+            }
+            String next = Json.stringOr(obj, "nextCursor", "").trim();
+            if (next.isEmpty() || next.equals(cursor) || added == 0) {
+                break;
+            }
+            cursor = next;
+        }
+        JsonObject result = Json.object();
+        result.addProperty("workspace", server.workspace);
+        result.add("sessions", sessions);
+        return result;
+    }
+
+    /**
+     * Resume a saved session with session/load. OpenCode replays the
+     * conversation as session/update notifications before returning the
+     * result, so the UI clears its transcript and renders those updates.
+     */
+    public JsonElement loadSession(JsonObject params) throws RpcException {
+        String sessionId = Json.stringOr(params, "session_id", "").trim();
+        if (sessionId.isEmpty()) {
+            throw RpcException.invalidParams("session_id is required");
+        }
+        Active server = requireActive();
+        if (!server.promptInFlight.compareAndSet(false, true)) {
+            throw new RpcException(RpcError.BUSY,
+                    "Stop the running prompt before switching sessions");
+        }
+        try {
+            synchronized (lock) {
+                Active current = requireActiveLocked();
+                if (current != server) {
+                    throw RpcException.serverError("ACP session changed");
+                }
+                JsonObject request = Json.object();
+                request.addProperty("sessionId", sessionId);
+                request.addProperty("cwd", current.workspace);
+                request.add("mcpServers", new JsonArray());
+                JsonElement raw;
+                try {
+                    raw = current.connection.requestBlocking("session/load",
+                            request, SESSION_TIMEOUT_MS);
+                } catch (AcpException e) {
+                    throw new RpcException(RpcError.SERVER_ERROR,
+                            "ACP session/load failed: " + e.getMessage());
+                }
+                if (raw == null || !raw.isJsonObject()) {
+                    throw RpcException.serverError(
+                            "ACP session/load returned no object");
+                }
+                JsonObject obj = raw.getAsJsonObject();
+                current.sessionId = sessionId;
+                if (obj.has("configOptions")
+                        && obj.get("configOptions").isJsonArray()) {
+                    current.configOptions =
+                            obj.getAsJsonArray("configOptions").deepCopy();
+                }
+                JsonObject result = Json.object();
+                result.addProperty("session_id", current.sessionId);
+                result.add("config_options", copyConfigOptions(current));
+                return result;
+            }
+        } finally {
+            server.promptInFlight.set(false);
+        }
+    }
+
+    /**
      * Start a prompt turn. Returns immediately with {started:true,session_id};
      * streaming updates arrive via agent.update and completion via
      * agent.prompt.finished. Only one prompt may run at a time (BUSY).
-     * Params: text?, blocks?, context?:[{uri|path, name?}], session_id?.
+     * Params: text?, blocks?, context?:[{uri|path, name?, text?, mime_type?}],
+     * session_id?.
      */
     public JsonElement prompt(JsonObject params) throws RpcException {
         Active server = requireActive();
@@ -341,11 +458,26 @@ public final class AcpService {
                 if (name.isEmpty()) {
                     name = uri;
                 }
-                JsonObject link = Json.object();
-                link.addProperty("type", "resource_link");
-                link.addProperty("uri", uri);
-                link.addProperty("name", name);
-                blocks.add(link);
+                String embeddedText = Json.stringOr(ctx, "text", "");
+                if (!embeddedText.isEmpty()) {
+                    JsonObject resource = Json.object();
+                    resource.addProperty("uri", uri);
+                    String mime = Json.stringOr(ctx, "mime_type", "").trim();
+                    if (!mime.isEmpty()) {
+                        resource.addProperty("mimeType", mime);
+                    }
+                    resource.addProperty("text", embeddedText);
+                    JsonObject block = Json.object();
+                    block.addProperty("type", "resource");
+                    block.add("resource", resource);
+                    blocks.add(block);
+                } else {
+                    JsonObject link = Json.object();
+                    link.addProperty("type", "resource_link");
+                    link.addProperty("uri", uri);
+                    link.addProperty("name", name);
+                    blocks.add(link);
+                }
             }
         }
         if (blocks.size() == 0) {

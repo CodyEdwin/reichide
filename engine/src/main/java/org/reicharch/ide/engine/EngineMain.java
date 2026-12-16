@@ -96,6 +96,8 @@ public final class EngineMain {
         dispatcher.register("agent.start", agent::start);
         dispatcher.register("agent.stop", agent::stop);
         dispatcher.register("agent.newSession", agent::newSession);
+        dispatcher.register("agent.listSessions", agent::listSessions);
+        dispatcher.register("agent.loadSession", agent::loadSession);
         dispatcher.register("agent.prompt", agent::prompt);
         dispatcher.register("agent.cancel", agent::cancel);
         dispatcher.register("agent.setConfig", agent::setConfig);

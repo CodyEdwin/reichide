@@ -173,3 +173,9 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   button (inline validated creation + rescan/selection); default workspace
   `~/reichide-workspace` created on demand with launcher default row,
   Workspace shortcut and default project/workspace starts.
+- 0.18.0 — OpenCode session history/resume (paginated `session/list`,
+  `session/load` transcript replay, Sessions fuzzy picker, generation-guarded
+  async agent callbacks + session-filtered updates), selection-aware attach
+  context (resource link + embedded selection resource + line-range header),
+  shared permission/tool detail cards with bounded trimmed diffs and rawInput,
+  tree refresh/dirty-tab warning on agent file writes.
