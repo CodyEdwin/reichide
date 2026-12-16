@@ -4,9 +4,10 @@
  * Responsibility: browse local directories and pick a folder, an existing
  * file, or a save path without depending on xdg-desktop-portal (whose
  * FileChooser interface may be absent in minimalist desktops). Includes path
- * entry navigation, Home/Projects/Root shortcuts, hidden-file toggle,
- * filename entry for file/save modes, and an explicit two-step Replace
- * confirmation when overwriting an existing save target.
+ * entry navigation, Home/Workspace/Root shortcuts, hidden-file toggle,
+ * filename entry for file/save modes, right-click / button New Folder (inline
+ * validated creation in the folder being browsed), and an explicit two-step
+ * Replace confirmation when overwriting an existing save target.
  *
  * Ownership: present() creates a self-contained modal window. @callback is
  * invoked exactly once with a newly allocated absolute path (free with

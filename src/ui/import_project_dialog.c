@@ -116,7 +116,11 @@ static void on_browse_clicked(GtkButton *button, gpointer user_data) {
     const char *initial = current;
     if (initial == NULL || initial[0] == '\0' ||
         !g_file_test(initial, G_FILE_TEST_IS_DIR)) {
-        fallback = rh_default_projects_dir();
+        if (!rh_ensure_default_workspace_dir(&fallback, NULL) ||
+            fallback == NULL) {
+            g_clear_pointer(&fallback, g_free);
+            fallback = g_strdup(g_get_home_dir());
+        }
         initial = fallback;
     }
     RhFileChooserOptions opts = {

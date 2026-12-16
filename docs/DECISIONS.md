@@ -324,3 +324,20 @@ offers folder/open/save modes, directory list + path entry, Home/Projects/Root
 shortcuts, hidden-file toggle, filename entry for files/saves and two-step
 Replace confirmation for existing save targets. Settings General exposes the
 startup chooser toggle; Settings path Browse buttons reuse the chooser.
+
+
+## ADR-022: In-chooser folder creation and default `~/reichide-workspace` (2026-12-16)
+
+**Decision:** `ui/file_chooser` owns folder creation while browsing instead of
+asking users to leave the dialog: the list overlay hosts a right-click popover
+with **New Folder…** and the footer exposes the same action as a button. The
+inline prompt validates names with `core/fileops`, creates the directory in the
+current folder, reloads the listing and selects the new entry; Escape cancels
+the prompt before closing the chooser. The default workspace path is
+`$HOME/reichide-workspace` (pure path helper + `mkdir -p` ensure helper in
+`core/util`), created on demand; the workspace launcher shows an
+**Open Default Workspace** row and uses it as the default widget, the file
+chooser's **Workspace** shortcut and fallback start there, and New Project /
+Open Workspace / Import Project defaults use it when no current/recent folder
+applies. No new runtime dependencies; behavior remains fully unit-testable via
+`core/util` and live-verifiable through the native bridge.

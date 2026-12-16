@@ -21,9 +21,13 @@ typedef struct {
     gboolean finished;
 
     GtkWidget *list;
+    GtkWidget *list_overlay;
+    GtkWidget *popover;
     GtkEntry *location_entry;
     GtkEntry *name_entry;
     GtkWidget *name_box;
+    GtkWidget *new_folder_box;
+    GtkEntry *new_folder_entry;
     GtkWidget *accept_button;
     GtkWidget *error_label;
     GtkCheckButton *hidden_check;
@@ -175,6 +179,125 @@ static gboolean load_directory(FileChooser *self, const char *path,
     set_error(self, NULL);
     clear_overwrite(self);
     return TRUE;
+}
+
+static void hide_new_folder_prompt(FileChooser *self) {
+    if (self == NULL) {
+        return;
+    }
+    if (self->new_folder_box != NULL) {
+        gtk_widget_set_visible(self->new_folder_box, FALSE);
+    }
+    if (self->new_folder_entry != NULL) {
+        gtk_editable_set_text(GTK_EDITABLE(self->new_folder_entry), "");
+    }
+}
+
+static void show_new_folder_prompt(FileChooser *self) {
+    if (self == NULL || self->new_folder_box == NULL ||
+        self->new_folder_entry == NULL || self->current_dir == NULL) {
+        return;
+    }
+    if (self->popover != NULL &&
+        gtk_widget_get_visible(self->popover)) {
+        gtk_popover_popdown(GTK_POPOVER(self->popover));
+    }
+    set_error(self, NULL);
+    clear_overwrite(self);
+    gtk_editable_set_text(GTK_EDITABLE(self->new_folder_entry), "");
+    gtk_widget_set_visible(self->new_folder_box, TRUE);
+    gtk_widget_grab_focus(GTK_WIDGET(self->new_folder_entry));
+}
+
+static void select_entry_by_name(FileChooser *self, const char *name) {
+    if (self == NULL || self->list == NULL || name == NULL) {
+        return;
+    }
+    GtkWidget *child = gtk_widget_get_first_child(self->list);
+    while (child != NULL) {
+        if (GTK_IS_LIST_BOX_ROW(child)) {
+            const char *entry_name =
+                g_object_get_data(G_OBJECT(child), "rh-name");
+            if (g_strcmp0(entry_name, name) == 0) {
+                gtk_list_box_select_row(GTK_LIST_BOX(self->list),
+                                        GTK_LIST_BOX_ROW(child));
+                break;
+            }
+        }
+        child = gtk_widget_get_next_sibling(child);
+    }
+}
+
+static void on_new_folder_create(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    FileChooser *self = user_data;
+    if (self == NULL || self->current_dir == NULL ||
+        self->new_folder_entry == NULL) {
+        return;
+    }
+    char *name = rh_strdup_trim(gtk_editable_get_text(
+        GTK_EDITABLE(self->new_folder_entry)));
+    GError *error = NULL;
+    if (name == NULL || !rh_fileops_validate_name(name, &error)) {
+        set_error(self, error != NULL ? error->message
+                                      : "Invalid folder name");
+        g_clear_error(&error);
+        g_free(name);
+        gtk_widget_grab_focus(GTK_WIDGET(self->new_folder_entry));
+        return;
+    }
+    char *path = g_build_filename(self->current_dir, name, NULL);
+    if (!rh_fileops_create_dir(path, &error)) {
+        set_error(self, error != NULL ? error->message
+                                      : "Could not create folder");
+        g_clear_error(&error);
+        g_free(path);
+        g_free(name);
+        gtk_editable_select_region(GTK_EDITABLE(self->new_folder_entry),
+                                   0, -1);
+        gtk_widget_grab_focus(GTK_WIDGET(self->new_folder_entry));
+        return;
+    }
+    g_free(path);
+    gtk_widget_set_visible(self->new_folder_box, FALSE);
+    gtk_editable_set_text(GTK_EDITABLE(self->new_folder_entry), "");
+    if (load_directory(self, self->current_dir, TRUE)) {
+        select_entry_by_name(self, name);
+    }
+    g_free(name);
+}
+
+static void on_new_folder_cancelled(GtkButton *button, gpointer user_data) {
+    (void)button;
+    FileChooser *self = user_data;
+    hide_new_folder_prompt(self);
+    set_error(self, NULL);
+}
+
+static void on_new_folder_button_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    show_new_folder_prompt(user_data);
+}
+
+static void on_new_folder_menu_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    show_new_folder_prompt(user_data);
+}
+
+static void on_list_right_click(GtkGestureClick *gesture, int n_press,
+                                double x, double y, gpointer user_data) {
+    FileChooser *self = user_data;
+    if (n_press != 1 || self == NULL) {
+        return;
+    }
+    gtk_gesture_set_state(GTK_GESTURE(gesture),
+                          GTK_EVENT_SEQUENCE_CLAIMED);
+    if (self->popover == NULL || self->list_overlay == NULL) {
+        return;
+    }
+    GdkRectangle rect = {(int)x, (int)y, 1, 1};
+    gtk_popover_set_pointing_to(GTK_POPOVER(self->popover), &rect);
+    gtk_popover_popup(GTK_POPOVER(self->popover));
 }
 
 static void finish_chooser(FileChooser *self, const char *path) {
@@ -374,9 +497,9 @@ static void on_places_clicked(GtkButton *button, gpointer user_data) {
         target = g_get_home_dir();
         break;
     case 1: {
-        allocated = g_build_filename(g_get_home_dir(), "projects", NULL);
-        if (!g_file_test(allocated, G_FILE_TEST_IS_DIR)) {
-            g_free(allocated);
+        if (!rh_ensure_default_workspace_dir(&allocated, NULL) ||
+            allocated == NULL) {
+            g_clear_pointer(&allocated, g_free);
             allocated = g_strdup(g_get_home_dir());
         }
         target = allocated;
@@ -417,8 +540,20 @@ static gboolean on_chooser_key(GtkEventControllerKey *controller,
     (void)controller;
     (void)keycode;
     (void)state;
+    FileChooser *self = user_data;
     if (keyval == GDK_KEY_Escape) {
-        finish_chooser(user_data, NULL);
+        if (self->popover != NULL &&
+            gtk_widget_get_visible(self->popover)) {
+            gtk_popover_popdown(GTK_POPOVER(self->popover));
+            return TRUE;
+        }
+        if (self->new_folder_box != NULL &&
+            gtk_widget_get_visible(self->new_folder_box)) {
+            hide_new_folder_prompt(self);
+            set_error(self, NULL);
+            return TRUE;
+        }
+        finish_chooser(self, NULL);
         return TRUE;
     }
     return FALSE;
@@ -501,7 +636,7 @@ void rh_file_chooser_present(GtkWindow *parent,
     gtk_widget_set_tooltip_text(up, "Parent folder");
     g_signal_connect(up, "clicked", G_CALLBACK(on_up_clicked), self);
     gtk_box_append(GTK_BOX(nav), up);
-    const char *place_labels[] = {"Home", "Projects", "Root"};
+    const char *place_labels[] = {"Home", "Workspace", "Root"};
     for (int i = 0; i < 3; i++) {
         GtkWidget *place = toolbar_button(place_labels[i],
                                           "Jump to this folder");
@@ -545,6 +680,33 @@ void rh_file_chooser_present(GtkWindow *parent,
         gtk_box_append(GTK_BOX(root), self->name_box);
     }
 
+    /* Inline "New Folder" prompt toggled from the right-click menu or the
+     * footer button; typing a name and pressing Enter creates the folder in
+     * the folder currently being browsed. */
+    self->new_folder_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(self->new_folder_box, "rh-new-folder-row");
+    GtkWidget *new_folder_label = gtk_label_new("New folder");
+    gtk_label_set_xalign(GTK_LABEL(new_folder_label), 0.0f);
+    self->new_folder_entry = GTK_ENTRY(gtk_entry_new());
+    gtk_widget_set_hexpand(GTK_WIDGET(self->new_folder_entry), TRUE);
+    gtk_entry_set_placeholder_text(self->new_folder_entry, "Folder name");
+    g_signal_connect(self->new_folder_entry, "activate",
+                     G_CALLBACK(on_new_folder_create), self);
+    GtkWidget *new_folder_create = gtk_button_new_with_label("Create");
+    gtk_widget_add_css_class(new_folder_create, "suggested-action");
+    g_signal_connect(new_folder_create, "clicked",
+                     G_CALLBACK(on_new_folder_create), self);
+    GtkWidget *new_folder_cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect(new_folder_cancel, "clicked",
+                     G_CALLBACK(on_new_folder_cancelled), self);
+    gtk_box_append(GTK_BOX(self->new_folder_box), new_folder_label);
+    gtk_box_append(GTK_BOX(self->new_folder_box),
+                   GTK_WIDGET(self->new_folder_entry));
+    gtk_box_append(GTK_BOX(self->new_folder_box), new_folder_create);
+    gtk_box_append(GTK_BOX(self->new_folder_box), new_folder_cancel);
+    gtk_widget_set_visible(self->new_folder_box, FALSE);
+    gtk_box_append(GTK_BOX(root), self->new_folder_box);
+
     self->list = gtk_list_box_new();
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(self->list),
                                     GTK_SELECTION_SINGLE);
@@ -560,7 +722,39 @@ void rh_file_chooser_present(GtkWindow *parent,
                                    GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_widget_set_vexpand(scroll, TRUE);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), self->list);
-    gtk_box_append(GTK_BOX(root), scroll);
+    self->list_overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(self->list_overlay), scroll);
+    gtk_widget_set_vexpand(self->list_overlay, TRUE);
+    gtk_widget_set_hexpand(self->list_overlay, TRUE);
+    gtk_box_append(GTK_BOX(root), self->list_overlay);
+
+    self->popover = gtk_popover_new();
+    gtk_widget_add_css_class(self->popover, "rh-context-popover");
+    GtkWidget *menu = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_top(menu, 6);
+    gtk_widget_set_margin_bottom(menu, 6);
+    gtk_widget_set_margin_start(menu, 6);
+    gtk_widget_set_margin_end(menu, 6);
+    GtkWidget *new_folder_item = gtk_button_new_with_label(
+        "New Folder\xE2\x80\xA6");
+    gtk_widget_add_css_class(new_folder_item, "flat");
+    gtk_widget_add_css_class(new_folder_item, "rh-context-item");
+    gtk_label_set_xalign(GTK_LABEL(gtk_button_get_child(
+                             GTK_BUTTON(new_folder_item))), 0.0f);
+    g_signal_connect(new_folder_item, "clicked",
+                     G_CALLBACK(on_new_folder_menu_clicked), self);
+    gtk_box_append(GTK_BOX(menu), new_folder_item);
+    gtk_popover_set_child(GTK_POPOVER(self->popover), menu);
+    gtk_widget_set_parent(self->popover, self->list_overlay);
+    GtkGesture *right_click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(right_click),
+                                  GDK_BUTTON_SECONDARY);
+    gtk_event_controller_set_propagation_phase(
+        GTK_EVENT_CONTROLLER(right_click), GTK_PHASE_CAPTURE);
+    g_signal_connect(right_click, "pressed", G_CALLBACK(on_list_right_click),
+                     self);
+    gtk_widget_add_controller(self->list_overlay,
+                             GTK_EVENT_CONTROLLER(right_click));
 
     GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     self->hidden_check = GTK_CHECK_BUTTON(gtk_check_button_new_with_label(
@@ -568,6 +762,12 @@ void rh_file_chooser_present(GtkWindow *parent,
     g_signal_connect(self->hidden_check, "toggled",
                      G_CALLBACK(on_hidden_toggled), self);
     gtk_box_append(GTK_BOX(footer), GTK_WIDGET(self->hidden_check));
+    GtkWidget *new_folder_button = gtk_button_new_with_label(
+        "New Folder\xE2\x80\xA6");
+    gtk_widget_add_css_class(new_folder_button, "rh-find-button");
+    g_signal_connect(new_folder_button, "clicked",
+                     G_CALLBACK(on_new_folder_button_clicked), self);
+    gtk_box_append(GTK_BOX(footer), new_folder_button);
     self->error_label = gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(self->error_label), 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(self->error_label),
@@ -586,8 +786,16 @@ void rh_file_chooser_present(GtkWindow *parent,
                      self);
     const char *initial = opts.initial_folder;
     if (initial == NULL || !g_file_test(initial, G_FILE_TEST_IS_DIR)) {
-        char *fallback = initial == NULL ? rh_default_projects_dir()
-                                         : g_strdup(g_get_home_dir());
+        char *fallback = NULL;
+        if (initial == NULL) {
+            if (!rh_ensure_default_workspace_dir(&fallback, NULL) ||
+                fallback == NULL) {
+                g_clear_pointer(&fallback, g_free);
+                fallback = g_strdup(g_get_home_dir());
+            }
+        } else {
+            fallback = g_strdup(g_get_home_dir());
+        }
         gboolean loaded = load_directory(self, fallback, FALSE);
         g_free(fallback);
         if (!loaded) {

@@ -59,26 +59,45 @@ static void test_paths(void) {
     RH_CHECK_STR_EQ(rh_path_basename(NULL), "");
 }
 
-static void test_default_projects_dir(void) {
+static void test_default_workspace_dir(void) {
     char *old_home = g_strdup(g_getenv("HOME"));
     char *tmp = g_dir_make_tmp("rh-util-home-XXXXXX", NULL);
     RH_CHECK(tmp != NULL);
     g_setenv("HOME", tmp, TRUE);
-    char *dir = rh_default_projects_dir();
-    RH_CHECK_STR_EQ(dir, tmp);
+    char *expected = g_build_filename(tmp, "reichide-workspace", NULL);
+    char *dir = rh_default_workspace_dir();
+    RH_CHECK_STR_EQ(dir, expected);
     g_free(dir);
-    char *projects = g_build_filename(tmp, "projects", NULL);
-    RH_CHECK(g_mkdir(projects, 0755) == 0);
-    dir = rh_default_projects_dir();
-    RH_CHECK_STR_EQ(dir, projects);
-    g_free(dir);
+    RH_CHECK(!g_file_test(expected, G_FILE_TEST_EXISTS));
+    GError *error = NULL;
+    char *ensured = NULL;
+    RH_CHECK(rh_ensure_default_workspace_dir(&ensured, &error));
+    RH_CHECK(error == NULL);
+    RH_CHECK_STR_EQ(ensured, expected);
+    RH_CHECK(g_file_test(expected, G_FILE_TEST_IS_DIR));
+    g_free(ensured);
+    ensured = NULL;
+    RH_CHECK(rh_ensure_default_workspace_dir(&ensured, &error));
+    RH_CHECK(error == NULL);
+    RH_CHECK_STR_EQ(ensured, expected);
+    g_free(ensured);
+    /* A file in place of the folder is reported without disturbing it. */
+    rh_test_remove_tree(expected);
+    RH_CHECK(g_file_set_contents(expected, "x", 1, NULL));
+    ensured = g_strdup("not-null");
+    RH_CHECK(!rh_ensure_default_workspace_dir(&ensured, &error));
+    RH_CHECK(error != NULL);
+    RH_CHECK(ensured == NULL);
+    g_clear_error(&error);
+    RH_CHECK(g_file_test(expected, G_FILE_TEST_IS_REGULAR));
+    g_remove(expected);
     if (old_home != NULL) {
         g_setenv("HOME", old_home, TRUE);
     } else {
         g_unsetenv("HOME");
     }
     g_free(old_home);
-    g_free(projects);
+    g_free(expected);
     rh_test_remove_tree(tmp);
     g_free(tmp);
 }
@@ -157,7 +176,7 @@ static void test_file_io(void) {
 RH_TEST_MAIN("util", {
     RH_RUN(test_trim);
     RH_RUN(test_paths);
-    RH_RUN(test_default_projects_dir);
+    RH_RUN(test_default_workspace_dir);
     RH_RUN(test_xdg_dirs);
     RH_RUN(test_file_io);
 })

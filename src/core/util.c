@@ -62,17 +62,36 @@ char *rh_cache_dir(void) {
     return rh_xdg_dir("XDG_CACHE_HOME", ".cache", "reichide");
 }
 
-char *rh_default_projects_dir(void) {
+char *rh_default_workspace_dir(void) {
     const char *home = g_getenv("HOME");
     if (home == NULL || home[0] == '\0') {
         home = g_get_home_dir();
     }
-    char *projects = g_build_filename(home, "projects", NULL);
-    if (g_file_test(projects, G_FILE_TEST_IS_DIR)) {
-        return projects;
+    char *path = g_build_filename(home, "reichide-workspace", NULL);
+    char *canonical = g_canonicalize_filename(path, NULL);
+    g_free(path);
+    return canonical;
+}
+
+gboolean rh_ensure_default_workspace_dir(char **out_path, GError **error) {
+    if (out_path != NULL) {
+        *out_path = NULL;
     }
-    g_free(projects);
-    return g_strdup(home);
+    char *path = rh_default_workspace_dir();
+    if (g_mkdir_with_parents(path, 0755) != 0) {
+        int saved = errno;
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(saved),
+                    "Cannot create default workspace %s: %s", path,
+                    g_strerror(saved));
+        g_free(path);
+        return FALSE;
+    }
+    if (out_path != NULL) {
+        *out_path = path;
+    } else {
+        g_free(path);
+    }
+    return TRUE;
 }
 
 char *rh_path_join(const char *base, const char *name) {

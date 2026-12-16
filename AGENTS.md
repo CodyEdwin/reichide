@@ -169,3 +169,7 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   project targeting for tree/LSP/Gradle/terminal/search/problems/agent,
   portal-free file chooser replacing all GtkFileDialog uses, and
   `show_startup_launcher` setting.
+- 0.17.0 — file chooser New Folder via right-click context menu / footer
+  button (inline validated creation + rescan/selection); default workspace
+  `~/reichide-workspace` created on demand with launcher default row,
+  Workspace shortcut and default project/workspace starts.

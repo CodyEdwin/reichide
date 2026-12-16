@@ -1066,10 +1066,15 @@ static void save_editor_as(RhApp *self, RhEditor *editor) {
         initial_folder = rh_path_dirname(current);
     } else {
         const char *root = project_root(self);
-        initial_folder = root != NULL &&
-                                 g_file_test(root, G_FILE_TEST_IS_DIR)
-                             ? g_strdup(root)
-                             : rh_default_projects_dir();
+        if (root != NULL && g_file_test(root, G_FILE_TEST_IS_DIR)) {
+            initial_folder = g_strdup(root);
+        } else {
+            if (!rh_ensure_default_workspace_dir(&initial_folder, NULL) ||
+                initial_folder == NULL) {
+                g_clear_pointer(&initial_folder, g_free);
+                initial_folder = g_strdup(g_get_home_dir());
+            }
+        }
     }
     RhFileChooserOptions opts = {
         .title = "Save File As",

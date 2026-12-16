@@ -71,14 +71,17 @@ terminal cwd, agent workspace, file-operation containment) use it.
   version/active and `[projects]` count/pathN), written atomically; relative
   paths for projects inside the workspace, absolute paths for linked external
   project folders. `.reichide` is hidden from the tree/search like other
-  ignored metadata directories.
+  ignored metadata directories. The default workspace folder is
+  `~/reichide-workspace` (`core/util` helpers), created on demand and offered
+  by the workspace chooser, the file chooser Workspace shortcut and new-project
+  defaults.
 - Run configurations: `~/.config/reichide/run-configs.ini` (`[meta] count`,
   `[configN]` name/tasks/args groups), written atomically by core/run_configs.
 - Engine protocol: `docs/PROTOCOL.md` (one compact JSON object per line).
 - Workspace chooser/wizards and `ui/file_chooser` are pure GTK4 modal windows;
   no xdg-desktop-portal FileChooser dependency (the custom chooser handles
-  folder/open/save modes, navigation, path entry, hidden toggle and replace
-  confirmation).
+  folder/open/save modes, navigation, path entry, hidden toggle, right-click
+  New Folder creation with inline validation, and replace confirmation).
 - Agent: `opencode acp` child owned by `AcpService`; conversations live only
   in the UI transcript, sessions are resumeable inside opencode's own state.
 - jdtls workspace data: `~/.cache/reichide/jdtls/<sha256(workspace)[0:16]>`;

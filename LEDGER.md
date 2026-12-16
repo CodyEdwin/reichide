@@ -238,3 +238,21 @@ Append-only narrative of decisions, incidents and verified results.
   startup checkbox and Gradle Browse opened the custom chooser; startup with
   `show_startup_launcher=false` restored the last workspace and active project.
   Final QA: project-selector switching no longer rebuilds the dropdown model during selection (fixes a g_object_notify critical); root-project registry stores '.' relative; Settings Apply persisted show_startup_launcher=true. `make test` passes 53 C + 20 Java tests (73 total); `make smoke` clean; version 0.16.0.
+
+- **2026-12-16 — 0.17.0 File chooser New Folder + default `~/reichide-workspace`.**
+  Added `rh_default_workspace_dir` / `rh_ensure_default_workspace_dir` to
+  `core/util` (and tests), replaced the old `~/projects` fallback across
+  settings/file chooser/new-project/import/launcher: workspace chooser now has
+  an **Open Default Workspace** row showing `~/reichide-workspace` and creates
+  it on demand; Open Workspace defaults there; file chooser has a
+  **Workspace** shortcut, Home/Workspace/Root buttons and starts in the default
+  workspace when no initial folder exists; New Project/Import defaults use it.
+  `ui/file_chooser` gained a right-click popover over the list plus a footer
+  **New Folder…** button opening an inline name prompt; validation uses
+  `rh_fileops_validate_name`/`rh_fileops_create_dir`, errors display inline,
+  success rescans and selects the new folder, Escape dismisses prompt/menu
+  before closing. Live-verified under Wayland (isolated HOME): launcher shows
+  `~/reichide-workspace`, Open Workspace opens at it, right-click New Folder
+  rejects `bad/name`, creates `Playground`, selects it and opens it as a
+  workspace; Open Default Workspace creates and opens the default folder.
+  `make test` passes 53 C + 20 Java tests (73 total); smoke clean; version 0.17.0.

@@ -14,6 +14,7 @@ typedef struct {
     RhWorkspaceLauncherCallbacks callbacks;
     gpointer user_data;
     char *recent;
+    char *default_dir;
 } Launcher;
 
 static Launcher *launcher_ref(Launcher *self) {
@@ -28,6 +29,7 @@ static void launcher_unref(Launcher *self) {
     self->refs--;
     if (self->refs == 0) {
         g_free(self->recent);
+        g_free(self->default_dir);
         g_free(self);
     }
 }
@@ -82,11 +84,14 @@ static void on_open_workspace_clicked(GtkButton *button, gpointer user_data) {
     if (self->window == NULL) {
         return;
     }
-    const char *initial = self->recent;
     char *fallback = NULL;
-    if (initial == NULL || initial[0] == '\0' ||
-        !g_file_test(initial, G_FILE_TEST_IS_DIR)) {
-        fallback = rh_default_projects_dir();
+    const char *initial = self->default_dir;
+    if (initial == NULL || !g_file_test(initial, G_FILE_TEST_IS_DIR)) {
+        if (!rh_ensure_default_workspace_dir(&fallback, NULL) ||
+            fallback == NULL) {
+            g_clear_pointer(&fallback, g_free);
+            fallback = g_strdup(g_get_home_dir());
+        }
         initial = fallback;
     }
     RhFileChooserOptions opts = {
@@ -110,7 +115,14 @@ static void on_open_project_clicked(GtkButton *button, gpointer user_data) {
     char *fallback = NULL;
     if (initial == NULL || initial[0] == '\0' ||
         !g_file_test(initial, G_FILE_TEST_IS_DIR)) {
-        fallback = rh_default_projects_dir();
+        if (self->default_dir != NULL &&
+            g_file_test(self->default_dir, G_FILE_TEST_IS_DIR)) {
+            fallback = g_strdup(self->default_dir);
+        } else if (!rh_ensure_default_workspace_dir(&fallback, NULL) ||
+                   fallback == NULL) {
+            g_clear_pointer(&fallback, g_free);
+            fallback = g_strdup(g_get_home_dir());
+        }
         initial = fallback;
     }
     RhFileChooserOptions opts = {
@@ -136,8 +148,13 @@ static void on_new_project_clicked(GtkButton *button, gpointer user_data) {
     if (self->recent != NULL && g_file_test(self->recent,
                                             G_FILE_TEST_IS_DIR)) {
         initial = g_strdup(self->recent);
-    } else {
-        initial = rh_default_projects_dir();
+    } else if (self->default_dir != NULL &&
+               g_file_test(self->default_dir, G_FILE_TEST_IS_DIR)) {
+        initial = g_strdup(self->default_dir);
+    } else if (!rh_ensure_default_workspace_dir(&initial, NULL) ||
+               initial == NULL) {
+        g_clear_pointer(&initial, g_free);
+        initial = g_strdup(g_get_home_dir());
     }
     gtk_window_destroy(self->window);
     if (cb.new_project != NULL) {
@@ -152,6 +169,38 @@ static void on_recent_clicked(GtkButton *button, gpointer user_data) {
     if (self->recent != NULL) {
         finish_workspace(self, self->recent);
     }
+}
+
+static void on_default_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    Launcher *self = user_data;
+    if (self->default_dir == NULL) {
+        return;
+    }
+    if (!g_file_test(self->default_dir, G_FILE_TEST_IS_DIR)) {
+        char *ensured = NULL;
+        if (rh_ensure_default_workspace_dir(&ensured, NULL) &&
+            ensured != NULL) {
+            g_free(self->default_dir);
+            self->default_dir = ensured;
+        } else {
+            g_free(ensured);
+        }
+    }
+    finish_workspace(self, self->default_dir);
+}
+
+static char *display_home_path(const char *path) {
+    if (path == NULL) {
+        return g_strdup("");
+    }
+    const char *home = g_get_home_dir();
+    size_t home_len = home != NULL ? strlen(home) : 0;
+    if (home_len > 0 && strncmp(path, home, home_len) == 0 &&
+        (path[home_len] == '/' || path[home_len] == '\0')) {
+        return g_strdup_printf("~%s", path + home_len);
+    }
+    return g_strdup(path);
 }
 
 static gboolean on_key_pressed(GtkEventControllerKey *controller,
@@ -209,6 +258,11 @@ void rh_workspace_launcher_present(
     if (recent_workspace != NULL && recent_workspace[0] != '\0') {
         self->recent = g_canonicalize_filename(recent_workspace, NULL);
     }
+    if (!rh_ensure_default_workspace_dir(&self->default_dir, NULL) ||
+        self->default_dir == NULL) {
+        g_clear_pointer(&self->default_dir, g_free);
+        self->default_dir = rh_default_workspace_dir();
+    }
 
     self->window = GTK_WINDOW(gtk_window_new());
     gtk_window_set_title(self->window, "ReichIDE \xE2\x80\x94 Workspace");
@@ -240,19 +294,39 @@ void rh_workspace_launcher_present(
     gtk_widget_add_css_class(subtitle, "dim-label");
     gtk_box_append(GTK_BOX(root), subtitle);
 
-    if (self->recent != NULL &&
+    gboolean recent_is_default = self->recent != NULL &&
+                                 self->default_dir != NULL &&
+                                 g_strcmp0(self->recent,
+                                           self->default_dir) == 0;
+    if (self->recent != NULL && !recent_is_default &&
         g_file_test(self->recent, G_FILE_TEST_IS_DIR)) {
         GtkWidget *recent_label = gtk_label_new("Recent workspace");
         gtk_label_set_xalign(GTK_LABEL(recent_label), 0.0f);
         gtk_widget_add_css_class(recent_label, "dim-label");
         gtk_box_append(GTK_BOX(root), recent_label);
+        char *recent_display = display_home_path(self->recent);
         char *title_text = g_strdup_printf(
             "Reopen %s", rh_path_basename(self->recent));
         GtkWidget *recent = make_action_row(
-            title_text, self->recent,
+            title_text, recent_display,
             G_CALLBACK(on_recent_clicked), self);
         gtk_box_append(GTK_BOX(root), recent);
+        g_free(recent_display);
         g_free(title_text);
+    }
+
+    GtkWidget *default_row = NULL;
+    if (self->default_dir != NULL) {
+        GtkWidget *default_label = gtk_label_new("Default workspace");
+        gtk_label_set_xalign(GTK_LABEL(default_label), 0.0f);
+        gtk_widget_add_css_class(default_label, "dim-label");
+        gtk_box_append(GTK_BOX(root), default_label);
+        char *default_display = display_home_path(self->default_dir);
+        default_row = make_action_row(
+            "Open Default Workspace", default_display,
+            G_CALLBACK(on_default_clicked), self);
+        gtk_box_append(GTK_BOX(root), default_row);
+        g_free(default_display);
     }
 
     GtkWidget *open_workspace = make_action_row(
@@ -285,7 +359,8 @@ void rh_workspace_launcher_present(
     gtk_box_append(GTK_BOX(root), buttons);
 
     gtk_window_set_child(self->window, root);
-    gtk_window_set_default_widget(self->window, open_workspace);
+    gtk_window_set_default_widget(
+        self->window, default_row != NULL ? default_row : open_workspace);
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
     g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), self);

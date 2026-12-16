@@ -2,6 +2,32 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.17.0 — 2026-12-16
+
+- **New Folder while browsing.** `ui/file_chooser` now supports creating
+  folders in the folder currently being browsed: right-click anywhere in the
+  file list opens a context menu with **New Folder…**, and the footer has a
+  matching **New Folder…** button. The inline prompt accepts a folder name,
+  validates it through `core/fileops` (rejecting invalid/duplicate names with
+  an inline error), creates the directory, rescans the current folder and
+  selects the new folder. Escape cancels the prompt before closing the chooser.
+- **Default workspace `~/reichide-workspace`.** `core/util` adds
+  `rh_default_workspace_dir()` and `rh_ensure_default_workspace_dir()`; the
+  folder is created automatically (0755) when needed. The workspace chooser
+  shows an **Open Default Workspace** row with the `~/reichide-workspace`
+  path (also the default widget), the file chooser's **Workspace** shortcut
+  jumps there and its fallback starts there, and New Project / Open Workspace
+  / Import Project defaults use it when no recent/current workspace exists.
+  Settings path Browse falls back to home instead of a projects folder.
+- **Tests:** `test_util` covers default workspace path calculation, creation,
+  idempotent ensure and failure when a file occupies the path. Live-verified
+  under Wayland: workspace chooser shows the default row/path; Open Workspace
+  starts in `~/reichide-workspace`; right-click → New Folder opens the inline
+  prompt, rejects `bad/name` with the inline error, creates `Playground`,
+  selects it and opens it as the workspace; Open Default Workspace creates and
+  opens `~/reichide-workspace`. `make test` passes 53 C + 20 Java tests (73
+  total); smoke clean; version 0.17.0.
+
 ## 0.16.0 — 2026-12-16
 
 - **Eclipse-style workspace/project model.** A workspace is a folder whose

@@ -13,7 +13,9 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   Project tree, Quick Open, Search/Replace, Problems, Gradle sync/run, jdtls
   root, terminal cwd and agent workspace follow the active project; new/opened
   Gradle projects auto-sync. All file/folder pickers use a built-in portal-free
-  chooser (no xdg-desktop-portal dependency).
+  chooser (no xdg-desktop-portal dependency) with a **Workspace** shortcut,
+  **New Folder…** via right-click or footer button, and the default workspace
+  `~/reichide-workspace` available from the workspace chooser and on demand.
 - **Editing**: in-file Find & Replace (Ctrl+F / Ctrl+H) with regex and
   case toggles, match count and Replace All; Go to Line (Ctrl+G);
   project-wide Search/Replace in the sidebar (Ctrl+Shift+F) with clickable

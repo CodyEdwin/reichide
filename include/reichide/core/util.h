@@ -37,10 +37,15 @@ char *rh_config_dir(void); /* $XDG_CONFIG_HOME/reichide */
 char *rh_data_dir(void);   /* $XDG_DATA_HOME/reichide */
 char *rh_cache_dir(void);  /* $XDG_CACHE_HOME/reichide */
 
-/* Preferred default parent folder for new projects/workspaces: $HOME/projects
- * when it exists as a directory, otherwise $HOME. Always absolute; caller
- * frees with g_free(). */
-char *rh_default_projects_dir(void);
+/* Canonical default workspace folder: $HOME/reichide-workspace. Always
+ * absolute; caller frees with g_free(). Does not create the directory. */
+char *rh_default_workspace_dir(void);
+
+/* Create the default workspace folder if missing (mkdir -p, 0755). Returns
+ * TRUE and stores a newly allocated canonical path in *@out_path when
+ * @out_path is non-NULL; on failure returns FALSE, fills @error and sets
+ * *@out_path to NULL. */
+gboolean rh_ensure_default_workspace_dir(char **out_path, GError **error);
 
 /* Join two path components with a single '/'. If @name is absolute it is
  * returned as a copy; @base NULL/empty yields a copy of @name. */
