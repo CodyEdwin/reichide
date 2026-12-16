@@ -2,6 +2,15 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.24.1 — 2026-12-16
+
+- **Status bar visibility fix.** The bottom status bar background drew but its
+  labels were invisible (the bottom of the window looked like a blank black
+  strip/cut-off area). Added an explicit `.rh-status label { color: …; }`
+  rule using the status foreground color so workspace, cursor, encoding,
+  build, Java version, tests, language-server and engine status labels render
+  correctly. Verified with a live screenshot of the maximized/normal window.
+
 ## 0.24.0 — 2026-12-16
 
 - **Debugging & testing**:

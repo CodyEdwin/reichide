@@ -7,7 +7,7 @@
 #   engine/src/   Java engine packages (protocol, gradle, util)
 #   tests/        C unit/integration tests; engine/tests/ Java test suite
 #   packaging/    desktop entry and icon assets
-VERSION := 0.24.0
+VERSION := 0.24.1
 PREFIX ?= /usr/local
 DESTDIR ?=
 

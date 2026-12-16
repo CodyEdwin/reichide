@@ -96,6 +96,7 @@ void rh_theme_apply_css(const RhSettings *settings) {
         ".rh-sidebar row:selected { background-color: %s; color: #ffffff; }\n"
         ".rh-status { background-color: %s; color: %s;"
         "  border-top: 1px solid %s; padding: 3px 8px; font-size: 11px; }\n"
+        ".rh-status label { color: %s; }\n"
         ".rh-editor { background-color: %s; }\n"
         ".rh-gutter { background-color: %s; }\n"
         ".rh-editor-view { background-color: %s; color: %s;"
@@ -125,7 +126,7 @@ void rh_theme_apply_css(const RhSettings *settings) {
         c->border,
         c->panel_bg, c->fg,
         c->accent,
-        c->bar_bg, c->dim, c->border,
+        c->bar_bg, c->dim, c->border, c->dim,
         c->editor_bg,
         c->editor_gutter_bg,
         c->editor_bg, c->editor_fg, family, font_size,

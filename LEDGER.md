@@ -420,3 +420,12 @@ Append-only narrative of decisions, incidents and verified results.
   highlight; `core/multicursor` pure edit planner + Alt+Click multi-cursor
   editing in the editor. `make test` passes 109 C + 23 Java tests (132 total);
   smoke clean.
+
+- **2026-12-16 — 0.24.1 status bar visibility fix.** Screenshot review showed
+  the bottom status bar drawing its background but no label text (appearing
+  as a blank black strip at the bottom of the window). Root cause: `.rh-status`
+  set `color` on the box, but GTK4 labels need an explicit styled color; added
+  `.rh-status label { color: dim }` in `theme.c`. Live Wayland screenshot
+  confirmed workspace path, cursor/encoding/build/Java/tests/Java server/engine
+  statuses render above the desktop dock. `make test` passes 109 C + 23 Java
+  (132 total); smoke clean.
