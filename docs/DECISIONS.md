@@ -596,3 +596,16 @@ The app keeps a canonical-path diagnostic cache updated from
 containing the offset before requesting LSP hover. Diagnostic popups reuse the
 window-overlay hover popup with direct Pango markup and a Quick Fix button that
 invokes the existing diagnostic code-action flow.
+
+## ADR-036: Interactive hover popup with Pango action links (2026-12-16)
+
+**Decision:** Hover/diagnostic popup actions are rendered as a `GtkLabel` with
+Pango `<a href="rh-action:N">` links (visually styled as blue underlined text,
+matching Eclipse's clickable Quick Fix link) handled by `activate-link`. The
+text view's motion `leave` no longer hides the popup immediately: it schedules
+a delayed hide, while a capture-phase motion controller on the popup cancels
+the timer on enter/motion and reschedules on leave. This lets the pointer cross
+from the hovered word to the action link and click it reliably. Popup margins
+are reset to zero before `gtk_widget_measure()` because GTK4 measures include
+CSS margins; the saved placement margins are then set from the newly computed
+anchor coordinates, preventing repeated-show placement drift.

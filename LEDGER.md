@@ -456,3 +456,13 @@ Append-only narrative of decisions, incidents and verified results.
   test cases (0 failed; C suite count corrected from earlier mislabeled notes);
   smoke clean. Live-verified picker filtering/apply on Main.java and error hover
   → Quick Fix → Code Actions dialog.
+
+- **2026-12-16 — 0.26.1 clickable Quick Fix link + hover popup interaction.**
+  Replaced hover action buttons with Pango hyperlink label (Quick Fix… /
+  Go to Definition / Open Declaration); link activation calls hover_action_cb.
+  Added hover hide timeout that is cancelled on popup enter/motion so pointer
+  can travel from squiggle to link and click; editor leave schedules hide rather
+  than instant dismissal. Fixed repeated-show placement drift by zeroing popup
+  margins before gtk_widget_measure (margins are included in GTK4 measurement).
+  `make test` 91 C + 23 Java = 114 tests, 0 failed; smoke clean; live-verified
+  hover → move to link → click opens Code Actions dialog.

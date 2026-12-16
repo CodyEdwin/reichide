@@ -83,9 +83,8 @@ struct _RhEditor {
     guint highlight_source;
     guint gutter_source;
     GtkWidget *popup;
-    GtkWidget *hover_def_btn;
-    GtkWidget *hover_decl_btn;
-    GtkWidget *hover_quickfix_btn;
+    GtkWidget *hover_links;
+    guint hover_hide_source;
     GtkWidget *signature_popup;
     GtkWidget *signature_label;
     char *signature_text;
@@ -1535,6 +1534,31 @@ static void cancel_hover_timer(RhEditor *self) {
     }
 }
 
+static void cancel_hover_hide(RhEditor *self) {
+    if (self != NULL && self->hover_hide_source != 0) {
+        g_source_remove(self->hover_hide_source);
+        self->hover_hide_source = 0;
+    }
+}
+
+static gboolean on_hover_hide_timeout(gpointer user_data) {
+    RhEditor *self = user_data;
+    self->hover_hide_source = 0;
+    rh_editor_hide_popup(self);
+    return G_SOURCE_REMOVE;
+}
+
+/* Keep the hover popup briefly interactive so the pointer can travel from
+ * the editor word onto action links inside the popup before it disappears. */
+static void schedule_hover_hide(RhEditor *self, guint delay_ms) {
+    if (self == NULL) {
+        return;
+    }
+    cancel_hover_hide(self);
+    self->hover_hide_source = g_timeout_add(delay_ms, on_hover_hide_timeout,
+                                            self);
+}
+
 static gboolean on_hover_timeout(gpointer user_data) {
     RhEditor *self = user_data;
     self->hover_timer = 0;
@@ -1589,9 +1613,12 @@ static void on_text_motion(GtkEventControllerMotion *controller,
     if (offset < 0) {
         cancel_hover_timer(self);
         self->hover_target_offset = -1;
-        rh_editor_hide_popup(self);
+        if (self->popup != NULL && gtk_widget_get_visible(self->popup)) {
+            schedule_hover_hide(self, 250);
+        }
         return;
     }
+    cancel_hover_hide(self);
     if (offset == self->hover_target_offset) {
         return;
     }
@@ -1610,7 +1637,9 @@ static void on_text_leave(GtkEventControllerMotion *controller,
     RhEditor *self = user_data;
     cancel_hover_timer(self);
     self->hover_target_offset = -1;
-    rh_editor_hide_popup(self);
+    if (self->popup != NULL && gtk_widget_get_visible(self->popup)) {
+        schedule_hover_hide(self, 350);
+    }
 }
 
 static void on_text_clicked(GtkGestureClick *gesture, int n_press,
@@ -1677,6 +1706,7 @@ static void on_text_clicked(GtkGestureClick *gesture, int n_press,
 
 static void hide_hover_on_edit(RhEditor *self) {
     cancel_hover_timer(self);
+    cancel_hover_hide(self);
     self->hover_target_offset = -1;
     rh_editor_hide_popup(self);
 }
@@ -2299,9 +2329,8 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     self->completion_scroll = NULL;
     self->completion_list = NULL;
     self->popup = NULL;
-    self->hover_def_btn = NULL;
-    self->hover_decl_btn = NULL;
-    self->hover_quickfix_btn = NULL;
+    self->hover_links = NULL;
+    cancel_hover_hide(self);
     self->signature_popup = NULL;
     self->signature_label = NULL;
     g_clear_pointer(&self->signature_text, g_free);
@@ -2452,6 +2481,7 @@ void rh_editor_free(RhEditor *self) {
         g_source_remove(self->gutter_source);
     }
     cancel_hover_timer(self);
+    cancel_hover_hide(self);
     if (self->snippet_stops != NULL) {
         g_ptr_array_unref(self->snippet_stops);
         self->snippet_stops = NULL;
@@ -2872,15 +2902,40 @@ static char *truncate_utf8_bytes(const char *text, gsize max_bytes) {
     return result;
 }
 
-static void on_hover_action_button(GtkButton *button, gpointer user_data) {
+static gboolean on_hover_link_activate(GtkLabel *label, const char *uri,
+                                       gpointer user_data) {
+    (void)label;
     RhEditor *self = user_data;
-    int action = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button),
-                                                   "rh-hover-action"));
+    if (self == NULL || uri == NULL) {
+        return TRUE;
+    }
+    const char *value = g_str_has_prefix(uri, "rh-action:")
+        ? uri + strlen("rh-action:") : uri;
+    int action = atoi(value);
     int anchor = self->hover_anchor_offset;
     rh_editor_hide_popup(self);
-    if (self->hover_action_cb != NULL) {
+    if (action > 0 && self->hover_action_cb != NULL) {
         self->hover_action_cb(self, action, anchor,
                               self->hover_action_data);
+    }
+    return TRUE;
+}
+
+static void on_popup_enter(GtkEventControllerMotion *controller, double x,
+                           double y, gpointer user_data) {
+    (void)controller;
+    (void)x;
+    (void)y;
+    cancel_hover_hide(user_data);
+}
+
+static void on_popup_leave(GtkEventControllerMotion *controller,
+                           gpointer user_data) {
+    (void)controller;
+    RhEditor *self = user_data;
+    if (self != NULL && self->popup != NULL &&
+        gtk_widget_get_visible(self->popup)) {
+        schedule_hover_hide(self, 250);
     }
 }
 
@@ -2891,6 +2946,7 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
         self->root == NULL || text == NULL) {
         return;
     }
+    cancel_hover_hide(self);
     rh_editor_hide_signature(self);
     if (self->popup == NULL) {
         self->popup = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -2908,35 +2964,27 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
         gtk_widget_set_margin_end(label, 10);
         gtk_widget_set_can_target(label, FALSE);
         gtk_box_append(GTK_BOX(self->popup), label);
-        GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-        gtk_widget_set_margin_start(actions, 8);
-        gtk_widget_set_margin_end(actions, 8);
-        gtk_widget_set_margin_bottom(actions, 6);
-        struct {
-            const char *label;
-            int action;
-            GtkWidget **slot;
-        } buttons[] = {
-            {"Go to Definition", RH_EDITOR_HOVER_ACTION_DEFINITION,
-             &self->hover_def_btn},
-            {"Open Declaration", RH_EDITOR_HOVER_ACTION_DECLARATION,
-             &self->hover_decl_btn},
-            {"Quick Fix\xE2\x80\xA6", RH_EDITOR_HOVER_ACTION_QUICK_FIX,
-             &self->hover_quickfix_btn},
-        };
-        for (size_t i = 0; i < G_N_ELEMENTS(buttons); i++) {
-            GtkWidget *button = gtk_button_new_with_label(buttons[i].label);
-            gtk_widget_add_css_class(button, "rh-hover-action");
-            g_object_set_data(G_OBJECT(button), "rh-hover-action",
-                              GINT_TO_POINTER(buttons[i].action));
-            g_signal_connect(button, "clicked",
-                             G_CALLBACK(on_hover_action_button), self);
-            gtk_box_append(GTK_BOX(actions), button);
-            if (buttons[i].slot != NULL) {
-                *buttons[i].slot = button;
-            }
-        }
+        GtkWidget *actions = gtk_label_new("");
+        gtk_label_set_use_markup(GTK_LABEL(actions), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(actions), 0.0f);
+        gtk_widget_add_css_class(actions, "rh-hover-links");
+        gtk_widget_set_margin_start(actions, 10);
+        gtk_widget_set_margin_end(actions, 10);
+        gtk_widget_set_margin_bottom(actions, 8);
+        g_signal_connect(actions, "activate-link",
+                         G_CALLBACK(on_hover_link_activate), self);
+        self->hover_links = actions;
         gtk_box_append(GTK_BOX(self->popup), actions);
+        GtkEventController *popup_motion = gtk_event_controller_motion_new();
+        gtk_event_controller_set_propagation_phase(
+            popup_motion, GTK_PHASE_CAPTURE);
+        g_signal_connect(popup_motion, "enter", G_CALLBACK(on_popup_enter),
+                         self);
+        g_signal_connect(popup_motion, "motion", G_CALLBACK(on_popup_enter),
+                         self);
+        g_signal_connect(popup_motion, "leave", G_CALLBACK(on_popup_leave),
+                         self);
+        gtk_widget_add_controller(self->popup, popup_motion);
         gtk_overlay_add_overlay(GTK_OVERLAY(popup_layer(self)), self->popup);
         gtk_widget_set_visible(self->popup, FALSE);
     }
@@ -2950,14 +2998,20 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
         g_free(markup);
         g_free(raw);
     }
-    if (self->hover_def_btn != NULL) {
-        gtk_widget_set_visible(self->hover_def_btn, !quickfix_mode);
-    }
-    if (self->hover_decl_btn != NULL) {
-        gtk_widget_set_visible(self->hover_decl_btn, !quickfix_mode);
-    }
-    if (self->hover_quickfix_btn != NULL) {
-        gtk_widget_set_visible(self->hover_quickfix_btn, quickfix_mode);
+    if (self->hover_links != NULL) {
+        const char *link_markup = quickfix_mode
+            ? "<a href=\"rh-action:3\" title=\"Show Quick Fixes\">"
+              "<span foreground=\"#82aaff\" underline=\"single\">"
+              "Quick Fix\xE2\x80\xA6</span></a>"
+            : "<a href=\"rh-action:1\" title=\"Go to Definition\">"
+              "<span foreground=\"#82aaff\" underline=\"single\">"
+              "Go to Definition</span></a>"
+              "    "
+              "<a href=\"rh-action:2\" title=\"Open Declaration\">"
+              "<span foreground=\"#82aaff\" underline=\"single\">"
+              "Open Declaration</span></a>";
+        gtk_label_set_markup(GTK_LABEL(self->hover_links), link_markup);
+        gtk_widget_set_visible(self->hover_links, TRUE);
     }
     int count = gtk_text_buffer_get_char_count(self->buffer);
     int anchor_offset = char_offset >= 0 ? MIN(char_offset, count)
@@ -2968,6 +3022,11 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
     int root_h = gtk_widget_get_height(hover_layer);
     int max_w = root_w > 0 ? MAX(180, MIN(600, root_w - 12)) : 600;
     gtk_label_set_max_width_chars(GTK_LABEL(label), MAX(20, max_w / 7));
+    /* gtk_widget_measure() includes CSS margins; zero the placement margins
+     * before measuring so repeated shows do not inflate the popup width and
+     * drift left. They are restored below with the new coordinates. */
+    gtk_widget_set_margin_start(self->popup, 0);
+    gtk_widget_set_margin_top(self->popup, 0);
     gtk_widget_set_visible(self->popup, TRUE);
     int min_w = 0, nat_w = 0, min_h = 0, nat_h = 0;
     gtk_widget_measure(self->popup, GTK_ORIENTATION_HORIZONTAL, -1,
@@ -3012,6 +3071,9 @@ void rh_editor_show_quickfix_popup_at(RhEditor *self, int char_offset,
 }
 
 void rh_editor_hide_popup(RhEditor *self) {
+    if (self != NULL) {
+        cancel_hover_hide(self);
+    }
     if (self != NULL && self->popup != NULL) {
         gtk_widget_set_visible(self->popup, FALSE);
     }

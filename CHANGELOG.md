@@ -2,6 +2,24 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.26.1 — 2026-12-16
+
+- **Diagnostic hover Quick Fix is now a clickable Eclipse-style text link.**
+  The hover popup's action row is a Pango hyperlink label (blue underlined
+  "Quick Fix…" / "Go to Definition" / "Open Declaration") instead of boxed
+  buttons. Clicking the link invokes the matching hover action through
+  `GtkLabel::activate-link` and opens the diagnostic Code Actions list.
+- **Hover popup stays clickable while moving the pointer from the word to the
+  link.** Leaving the text view now schedules a short hide timeout instead of
+  dismissing immediately; the popup cancels that timeout while the pointer is
+  over it and reschedules on leave. Typing/clicking in the editor still hides
+  it immediately. Also fixed popup placement drift on repeated shows: popup
+  CSS margins are zeroed before `gtk_widget_measure()` (which includes margins)
+  so subsequent hover popups stay anchored at the word instead of shifting left.
+- **Tests and verification.** `make test` passes 91 C + 23 Java = 114 test cases
+  (0 failed); smoke clean; live-verified clicking the underlined Quick Fix link
+  opens the Code Actions dialog.
+
 ## 0.26.0 — 2026-12-16
 
 - **Surround With templates.** New `core/templates` module provides if /
