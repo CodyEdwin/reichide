@@ -131,6 +131,10 @@ RhDebugPanel *rh_debug_panel_new(RhDebugCommandFunc command_cb,
     g_signal_connect(self->root, "destroy", G_CALLBACK(on_root_destroy), self);
 
     GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget *toolbar_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(toolbar_scroll),
+                                   GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(toolbar_scroll), toolbar);
     gtk_box_append(GTK_BOX(toolbar),
                    command_button(self, "Resume", "resume"));
     gtk_box_append(GTK_BOX(toolbar),
@@ -148,7 +152,7 @@ RhDebugPanel *rh_debug_panel_new(RhDebugCommandFunc command_cb,
     gtk_widget_set_hexpand(self->status, TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(self->status), PANGO_ELLIPSIZE_END);
     gtk_box_append(GTK_BOX(toolbar), self->status);
-    gtk_box_append(GTK_BOX(self->root), toolbar);
+    gtk_box_append(GTK_BOX(self->root), toolbar_scroll);
 
     GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_widget_set_vexpand(paned, TRUE);
@@ -179,6 +183,7 @@ RhDebugPanel *rh_debug_panel_new(RhDebugCommandFunc command_cb,
     gtk_box_append(GTK_BOX(right), scrolled_list(&self->vars_list));
     GtkWidget *eval_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     self->eval_entry = gtk_entry_new();
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->eval_entry), 10);
     gtk_entry_set_placeholder_text(GTK_ENTRY(self->eval_entry),
                                    "Evaluate expression (var, this.field, literal)");
     gtk_widget_set_hexpand(self->eval_entry, TRUE);

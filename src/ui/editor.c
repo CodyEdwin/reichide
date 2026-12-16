@@ -63,6 +63,7 @@ typedef struct {
 
 struct _RhEditor {
     GtkWidget *root;
+    GtkWidget *popup_host; /* borrowed window-level overlay, may be NULL */
     GtkWidget *breadcrumb;
     GtkWidget *gutter;
     GtkWidget *scrolled;
@@ -1111,6 +1112,8 @@ void rh_editor_hide_completions(RhEditor *self) {
     completion_clear_data(self);
 }
 
+static GtkWidget *popup_layer(RhEditor *self);
+
 static void completion_filter_update(RhEditor *self) {
     if (self == NULL || !self->completion_showing ||
         self->completion_entries == NULL || self->completion_rows == NULL) {
@@ -1162,7 +1165,7 @@ static void completion_filter_update(RhEditor *self) {
         completion_set_selected(self, selected, FALSE);
     }
     guint shown_rows = MIN(visible, 10u);
-    int root_w = gtk_widget_get_width(self->root);
+    int root_w = gtk_widget_get_width(popup_layer(self));
     int width = root_w > 0 ? MIN(460, MAX(240, root_w - 8)) : 460;
     int height = (int)shown_rows * 24 + 4;
     if (width != self->completion_popup_width ||
@@ -1174,13 +1177,14 @@ static void completion_filter_update(RhEditor *self) {
     completion_update_position(self);
 }
 
-/* Convert a buffer character offset to root-overlay widget coordinates. */
-static void editor_offset_to_overlay(RhEditor *self, int char_offset,
-                                     int *out_x, int *out_y, int *out_h) {
+/* Convert a buffer character offset to coordinates in @target widget. */
+static void editor_offset_to_widget(RhEditor *self, int char_offset,
+                                    GtkWidget *target, int *out_x,
+                                    int *out_y, int *out_h) {
     *out_x = 0;
     *out_y = 0;
     *out_h = 18;
-    if (self == NULL || self->root == NULL || self->buffer == NULL ||
+    if (self == NULL || target == NULL || self->buffer == NULL ||
         self->text_view == NULL) {
         return;
     }
@@ -1198,13 +1202,36 @@ static void editor_offset_to_overlay(RhEditor *self, int char_offset,
                                           rect.y, &wx, &wy);
     graphene_point_t point = GRAPHENE_POINT_INIT((float)wx, (float)wy);
     graphene_point_t local = point;
-    if (!gtk_widget_compute_point(self->text_view, self->root, &point,
-                                  &local)) {
+    if (!gtk_widget_compute_point(self->text_view, target, &point, &local)) {
         local = point;
     }
     *out_x = (int)local.x;
     *out_y = (int)local.y;
     *out_h = MAX(rect.height, 16);
+}
+
+/* Convert a buffer character offset to root-overlay widget coordinates. */
+static void editor_offset_to_overlay(RhEditor *self, int char_offset,
+                                     int *out_x, int *out_y, int *out_h) {
+    if (self == NULL) {
+        return;
+    }
+    editor_offset_to_widget(self, char_offset, self->root, out_x, out_y,
+                            out_h);
+}
+
+static GtkWidget *popup_layer(RhEditor *self) {
+    return self != NULL && self->popup_host != NULL ? self->popup_host
+                                                    : self->root;
+}
+
+static void editor_offset_to_popup(RhEditor *self, int char_offset,
+                                   int *out_x, int *out_y, int *out_h) {
+    if (self == NULL) {
+        return;
+    }
+    editor_offset_to_widget(self, char_offset, popup_layer(self), out_x,
+                            out_y, out_h);
 }
 
 static void completion_update_position(RhEditor *self) {
@@ -1216,9 +1243,10 @@ static void completion_update_position(RhEditor *self) {
     int x = 0;
     int y = 0;
     int line_height = 18;
-    editor_offset_to_overlay(self, cursor, &x, &y, &line_height);
+    editor_offset_to_popup(self, cursor, &x, &y, &line_height);
+    GtkWidget *layer = popup_layer(self);
     int popup_w = 460;
-    int root_w = gtk_widget_get_width(self->root);
+    int root_w = gtk_widget_get_width(layer);
     if (root_w > 0) {
         popup_w = MIN(460, MAX(240, root_w - 8));
         if (x + popup_w > root_w - 4) {
@@ -1230,16 +1258,23 @@ static void completion_update_position(RhEditor *self) {
     if (self->completion_detail != NULL &&
         gtk_widget_get_visible(self->completion_detail)) {
         int min_h = 0, nat_h = 0;
-        gtk_widget_measure(self->completion_popup, GTK_ORIENTATION_VERTICAL,
-                           self->completion_popup_width, &min_h, &nat_h,
-                           NULL, NULL);
-        popup_h = MAX(popup_h, nat_h);
+        gtk_widget_measure(self->completion_detail, GTK_ORIENTATION_VERTICAL,
+                           popup_w, &min_h, &nat_h, NULL, NULL);
+        popup_h = MAX(popup_h, self->completion_popup_height + nat_h);
     }
     int top = y + line_height + 2;
-    int root_h = gtk_widget_get_height(self->root);
-    if (root_h > 0 && top + popup_h > root_h - 4 &&
-        y - popup_h - 2 >= 4) {
-        top = y - popup_h - 2;
+    int root_h = gtk_widget_get_height(layer);
+    if (root_h > 0) {
+        if (top + popup_h > root_h - 4) {
+            if (y - popup_h - 2 >= 4) {
+                top = y - popup_h - 2;
+            } else {
+                top = MAX(4, root_h - popup_h - 4);
+            }
+        }
+        if (top < 4) {
+            top = 4;
+        }
     }
     gtk_widget_set_margin_start(self->completion_popup, MAX(0, x));
     gtk_widget_set_margin_top(self->completion_popup, MAX(0, top));
@@ -1302,6 +1337,8 @@ static void ensure_completion_popup(RhEditor *self) {
     self->completion_detail = gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(self->completion_detail), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(self->completion_detail), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(self->completion_detail),
+                            PANGO_WRAP_WORD_CHAR);
     gtk_label_set_max_width_chars(GTK_LABEL(self->completion_detail), 64);
     gtk_label_set_lines(GTK_LABEL(self->completion_detail), 5);
     gtk_label_set_ellipsize(GTK_LABEL(self->completion_detail),
@@ -1314,7 +1351,8 @@ static void ensure_completion_popup(RhEditor *self) {
     gtk_widget_add_css_class(self->completion_detail, "rh-completion-doc");
     gtk_widget_set_visible(self->completion_detail, FALSE);
     gtk_box_append(GTK_BOX(self->completion_popup), self->completion_detail);
-    gtk_overlay_add_overlay(GTK_OVERLAY(self->root), self->completion_popup);
+    gtk_overlay_add_overlay(GTK_OVERLAY(popup_layer(self)),
+                            self->completion_popup);
     gtk_widget_set_visible(self->completion_popup, FALSE);
 }
 
@@ -2209,6 +2247,24 @@ static void create_syntax_tags(RhEditor *self) {
         self->buffer, "rh_deprecated", "strikethrough", TRUE, NULL);
 }
 
+void rh_editor_set_overlay_host(RhEditor *self, GtkWidget *host) {
+    if (self == NULL) {
+        return;
+    }
+    self->popup_host = host;
+}
+
+static void detach_external_popup(RhEditor *self, GtkWidget **slot) {
+    if (self == NULL || slot == NULL || *slot == NULL) {
+        return;
+    }
+    if (self->popup_host != NULL &&
+        gtk_widget_get_parent(*slot) == self->popup_host) {
+        gtk_widget_unparent(*slot);
+        *slot = NULL;
+    }
+}
+
 static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     (void)widget;
     RhEditor *self = user_data;
@@ -2232,6 +2288,10 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
         g_ptr_array_unref(self->completion_rows);
         self->completion_rows = NULL;
     }
+    detach_external_popup(self, &self->completion_popup);
+    detach_external_popup(self, &self->popup);
+    detach_external_popup(self, &self->signature_popup);
+    self->completion_detail = NULL;
     self->completion_popup = NULL;
     self->completion_scroll = NULL;
     self->completion_list = NULL;
@@ -2862,7 +2922,7 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
             gtk_box_append(GTK_BOX(actions), button);
         }
         gtk_box_append(GTK_BOX(self->popup), actions);
-        gtk_overlay_add_overlay(GTK_OVERLAY(self->root), self->popup);
+        gtk_overlay_add_overlay(GTK_OVERLAY(popup_layer(self)), self->popup);
         gtk_widget_set_visible(self->popup, FALSE);
     }
     GtkWidget *label = gtk_widget_get_first_child(self->popup);
@@ -2875,8 +2935,9 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
     int anchor_offset = char_offset >= 0 ? MIN(char_offset, count)
                                          : rh_editor_get_cursor_offset(self);
     self->hover_anchor_offset = anchor_offset;
-    int root_w = gtk_widget_get_width(self->root);
-    int root_h = gtk_widget_get_height(self->root);
+    GtkWidget *hover_layer = popup_layer(self);
+    int root_w = gtk_widget_get_width(hover_layer);
+    int root_h = gtk_widget_get_height(hover_layer);
     int max_w = root_w > 0 ? MAX(180, MIN(600, root_w - 12)) : 600;
     gtk_label_set_max_width_chars(GTK_LABEL(label), MAX(20, max_w / 7));
     gtk_widget_set_visible(self->popup, TRUE);
@@ -2891,7 +2952,7 @@ static void show_hover_popup_internal(RhEditor *self, int char_offset,
     int x = 0;
     int y = 0;
     int h = 18;
-    editor_offset_to_overlay(self, anchor_offset, &x, &y, &h);
+    editor_offset_to_popup(self, anchor_offset, &x, &y, &h);
     int left = x;
     if (root_w > 0 && left + nat_w > root_w - 4) {
         left = MAX(4, root_w - nat_w - 4);
@@ -3079,14 +3140,16 @@ void rh_editor_show_signature_at(RhEditor *self, int char_offset,
         gtk_widget_set_margin_end(self->signature_label, 8);
         gtk_widget_set_can_target(self->signature_label, FALSE);
         gtk_box_append(GTK_BOX(self->signature_popup), self->signature_label);
-        gtk_overlay_add_overlay(GTK_OVERLAY(self->root), self->signature_popup);
+        gtk_overlay_add_overlay(GTK_OVERLAY(popup_layer(self)),
+                                self->signature_popup);
         gtk_widget_set_visible(self->signature_popup, FALSE);
     }
     g_free(self->signature_text);
     self->signature_text = g_strdup(text);
     gtk_label_set_text(GTK_LABEL(self->signature_label), text);
-    int root_w = gtk_widget_get_width(self->root);
-    int root_h = gtk_widget_get_height(self->root);
+    GtkWidget *sig_layer = popup_layer(self);
+    int root_w = gtk_widget_get_width(sig_layer);
+    int root_h = gtk_widget_get_height(sig_layer);
     int max_w = root_w > 0 ? MAX(180, MIN(620, root_w - 12)) : 620;
     gtk_label_set_max_width_chars(GTK_LABEL(self->signature_label),
                                   MAX(24, max_w / 7));
@@ -3102,7 +3165,7 @@ void rh_editor_show_signature_at(RhEditor *self, int char_offset,
     int x = 0;
     int y = 0;
     int h = 18;
-    editor_offset_to_overlay(self, offset, &x, &y, &h);
+    editor_offset_to_popup(self, offset, &x, &y, &h);
     int left = x;
     if (root_w > 0 && left + nat_w > root_w - 4) {
         left = MAX(4, root_w - nat_w - 4);

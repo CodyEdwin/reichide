@@ -90,8 +90,9 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   re-run failed tests, Test panel debug via Gradle `--debug-jvm`, lazy
   `codeAction/resolve`, hover range highlight, `workspace/executeClientCommand`
   handling, Alt+Click multi-cursor editing, refactoring undo snapshots for
-  multi-file workspace edits with stale-version guards, and live Problems/Tasks
-  filtering.
+  multi-file workspace edits with stale-version guards, live Problems/Tasks
+  filtering, window-level popup overlays above all panels, and reliable
+  maximized startup/titlebar maximize-restore with resizable side panels.
 - **Engine**: newline-delimited JSON-RPC over stdio; Gradle installation
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader

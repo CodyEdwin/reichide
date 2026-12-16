@@ -136,6 +136,10 @@ struct _RhApp {
     char *active_project;      /* canonical active project or NULL */
 
     GtkWidget *main_paned;
+    GtkWidget *center_paned;
+    int agent_pane_width;
+    gboolean maximize_on_map;
+    guint maximize_timeout;
     GtkWidget *sidebar;
     GtkWidget *sidebar_notebook;
     RhSearchPanel *search_panel;
@@ -163,6 +167,7 @@ struct _RhApp {
     char *build_status_text;
     char *test_status_text;
     gboolean test_run_active;
+    GtkWidget *window_overlay;
     GtkWidget *toast_revealer;
     GtkWidget *toast_label;
     guint toast_timeout;
@@ -1360,6 +1365,7 @@ static RhEditorTab *add_editor_tab(RhApp *self, RhEditor *editor) {
     rh_editor_set_hover_callback(editor, on_editor_hover, tab);
     rh_editor_set_hover_action_callback(editor, on_editor_hover_action, self);
     rh_editor_set_ctrl_click_callback(editor, on_editor_ctrl_click, self);
+    rh_editor_set_overlay_host(editor, self->window_overlay);
     rh_editor_set_completion_select_callback(editor, on_completion_select, self);
     GtkGesture *context_click = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(context_click),
@@ -3161,6 +3167,10 @@ static void restore_session_tabs(RhApp *self) {
 static void on_window_destroy(GtkWidget *widget, gpointer user_data) {
     (void)widget;
     RhApp *self = user_data;
+    if (self->maximize_timeout != 0) {
+        g_source_remove(self->maximize_timeout);
+        self->maximize_timeout = 0;
+    }
     self->window = NULL;
 }
 
@@ -9300,12 +9310,17 @@ static void on_toggle_output_change(GSimpleAction *action, GVariant *value,
     g_simple_action_set_state(action, value);
 }
 
+static void apply_center_paned_width(RhApp *self);
+
 static void on_toggle_agent_change(GSimpleAction *action, GVariant *value,
                                    gpointer user_data) {
     RhApp *self = user_data;
     gboolean visible = g_variant_get_boolean(value);
     if (self->agent_pane != NULL) {
         gtk_widget_set_visible(self->agent_pane, visible);
+    }
+    if (visible && self->center_paned != NULL) {
+        apply_center_paned_width(self);
     }
     g_simple_action_set_state(action, value);
 }
@@ -9897,6 +9912,7 @@ static GtkWidget *build_output_panel(RhApp *self) {
     gtk_widget_set_margin_end(toolbar, 4);
     GtkWidget *title = gtk_label_new("Output — Gradle / jdtls / engine / tests");
     gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
     gtk_widget_set_hexpand(title, TRUE);
     gtk_widget_add_css_class(title, "dim-label");
     GtkWidget *copy_btn = gtk_button_new_with_label("Copy");
@@ -9979,6 +9995,36 @@ static GtkWidget *build_bottom_panel(RhApp *self) {
     return notebook;
 }
 
+static void apply_center_paned_width(RhApp *self) {
+    if (self == NULL || self->center_paned == NULL) {
+        return;
+    }
+    int width = gtk_widget_get_width(self->center_paned);
+    if (width <= 0) {
+        return;
+    }
+    int target = width - 900;
+    if (target < 250) {
+        target = 250;
+    }
+    if (target > 360) {
+        target = 360;
+    }
+    if (target > width - 160) {
+        target = MAX(80, width - 160);
+    }
+    self->agent_pane_width = target;
+    gtk_paned_set_position(GTK_PANED(self->center_paned), width - target);
+}
+
+static void on_center_paned_width(GObject *object, GParamSpec *pspec,
+                                  gpointer user_data) {
+    (void)object;
+    (void)pspec;
+    RhApp *self = user_data;
+    apply_center_paned_width(self);
+}
+
 static GtkWidget *build_main_content(RhApp *self) {
     self->main_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
 
@@ -10016,7 +10062,7 @@ static GtkWidget *build_main_content(RhApp *self) {
     GtkWidget *search_page = rh_search_panel_get_widget(self->search_panel);
     gtk_widget_set_vexpand(search_page, TRUE);
     gtk_notebook_append_page(GTK_NOTEBOOK(self->sidebar_notebook), search_page,
-                             gtk_label_new("Search"));
+                             gtk_label_new("Find"));
     self->problems_panel = rh_problems_panel_new(on_problem_open, self);
     rh_problems_panel_set_quickfix_callback(self->problems_panel,
                                             on_problem_quickfix, self);
@@ -10048,6 +10094,7 @@ static GtkWidget *build_main_content(RhApp *self) {
     gtk_paned_set_start_child(GTK_PANED(self->main_paned), self->sidebar);
     gtk_paned_set_resize_start_child(GTK_PANED(self->main_paned), FALSE);
     gtk_paned_set_shrink_start_child(GTK_PANED(self->main_paned), FALSE);
+    gtk_paned_set_resize_end_child(GTK_PANED(self->main_paned), TRUE);
 
     /* Right side: editor stack over output panel */
     GtkWidget *right_paned = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
@@ -10083,6 +10130,7 @@ static GtkWidget *build_main_content(RhApp *self) {
 
     /* Center area: editor/output on the left, ACP agent panel on the right. */
     GtkWidget *center_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    self->center_paned = center_paned;
     gtk_paned_set_start_child(GTK_PANED(center_paned), right_paned);
     gtk_paned_set_resize_start_child(GTK_PANED(center_paned), TRUE);
     gtk_paned_set_shrink_start_child(GTK_PANED(center_paned), FALSE);
@@ -10099,7 +10147,11 @@ static GtkWidget *build_main_content(RhApp *self) {
     gtk_paned_set_end_child(GTK_PANED(center_paned), self->agent_pane);
     gtk_paned_set_resize_end_child(GTK_PANED(center_paned), FALSE);
     gtk_paned_set_shrink_end_child(GTK_PANED(center_paned), FALSE);
-    gtk_paned_set_position(GTK_PANED(center_paned), 360);
+    /* Positioned from the allocated width in on_center_paned_width so the
+     * agent panel keeps a fixed right-hand width instead of taking the
+     * remaining editor space. */
+    g_signal_connect(center_paned, "notify::width",
+                     G_CALLBACK(on_center_paned_width), self);
 
     gtk_paned_set_end_child(GTK_PANED(self->main_paned), center_paned);
     gtk_paned_set_position(GTK_PANED(self->main_paned), 270);
@@ -10225,6 +10277,34 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
     apply_app_accels(self, FALSE);
 }
 
+static void apply_center_paned_width(RhApp *self);
+
+static gboolean on_window_maximize_timeout(gpointer user_data) {
+    RhApp *self = user_data;
+    self->maximize_timeout = 0;
+    if (self == NULL || !self->maximize_on_map || self->window == NULL ||
+        !GTK_IS_WINDOW(self->window)) {
+        return G_SOURCE_REMOVE;
+    }
+    self->maximize_on_map = FALSE;
+    gtk_window_maximize(self->window);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_window_map(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    RhApp *self = user_data;
+    if (self == NULL || !self->maximize_on_map ||
+        self->maximize_timeout != 0) {
+        return;
+    }
+    /* Give the compositor a beat to map the surface before asking to
+     * maximize, so both the initial request and subsequent titlebar button
+     * clicks share the same mapped request path. */
+    self->maximize_timeout =
+        g_timeout_add(150, on_window_maximize_timeout, self);
+}
+
 void rh_app_activate(GApplication *application, gpointer user_data) {
     RhApp *self = user_data;
     (void)application;
@@ -10244,12 +10324,14 @@ void rh_app_activate(GApplication *application, gpointer user_data) {
                      G_CALLBACK(on_window_close_request), self);
     g_signal_connect(self->window, "destroy",
                      G_CALLBACK(on_window_destroy), self);
+    g_signal_connect(self->window, "map", G_CALLBACK(on_window_map), self);
 
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_append(GTK_BOX(root), build_menu_bar());
     gtk_box_append(GTK_BOX(root), build_main_content(self));
     gtk_box_append(GTK_BOX(root), build_status_bar(self));
     GtkWidget *overlay = gtk_overlay_new();
+    self->window_overlay = overlay;
     gtk_overlay_set_child(GTK_OVERLAY(overlay), root);
     self->toast_revealer = gtk_revealer_new();
     gtk_revealer_set_transition_type(GTK_REVEALER(self->toast_revealer),
@@ -10273,9 +10355,11 @@ void rh_app_activate(GApplication *application, gpointer user_data) {
     update_window_title(self);
     update_status(self);
 
-    if (rh_settings_get_window_maximized(self->settings)) {
-        gtk_window_maximize(self->window);
-    }
+    /* Request maximize after the toplevel is mapped: wlroots compositors may
+     * drop an initial pre-map xdg set_maximized request, leaving GTK's own
+     * maximized state out of sync with the configure state (which then makes
+     * the titlebar maximize button do nothing). */
+    self->maximize_on_map = rh_settings_get_window_maximized(self->settings);
 
     /* Explicit CLI paths win over session restore/workspace chooser so a
      * single launch does not start jdtls for the previous workspace and
@@ -10539,6 +10623,10 @@ void rh_app_free(RhApp *self) {
     if (self->toast_timeout != 0) {
         g_source_remove(self->toast_timeout);
         self->toast_timeout = 0;
+    }
+    if (self->maximize_timeout != 0) {
+        g_source_remove(self->maximize_timeout);
+        self->maximize_timeout = 0;
     }
     g_free(self);
 }

@@ -436,3 +436,12 @@ Append-only narrative of decisions, incidents and verified results.
   (restores editors/files and notifies LSP), with documentChanges version
   mismatch rejection. Added live filter entries to Problems and Tasks panels.
   `make test` passes 109 C + 23 Java tests (132 total); smoke clean.
+
+- **2026-12-16 — 0.25.1 popup overlay host, window maximize sync and panel layout.**
+  Editor completion/signature/hover popups parented to the window overlay host
+  so they draw above the bottom and agent panels; completion doc wraps and popup
+  measurement/clamping fixed. Maximize is deferred until after map so titlebar
+  maximize/restore works with the wlroots compositor; sidebar tabs compact to
+  fit 270 px, Agent pane pinned from the right (~360 px), debug panel min width
+  reduced. Verified via live screenshots and IPC geometry (maximize/restore).
+  `make test` passes 109 C + 23 Java tests (132 total); smoke clean.

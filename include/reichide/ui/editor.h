@@ -164,6 +164,10 @@ gboolean rh_editor_completion_visible(const RhEditor *self);
 void rh_editor_set_completion_select_callback(RhEditor *self,
                                               RhEditorCompletionSelectFunc cb,
                                               gpointer user_data);
+/* Optional window-level overlay host so completion/hover/signature popups
+ * can draw above sibling panels (bottom output/terminal/debug). NULL reverts
+ * to the editor's own overlay. */
+void rh_editor_set_overlay_host(RhEditor *self, GtkWidget *host);
 /* Show resolved documentation in a footer inside the completion popup. */
 void rh_editor_show_completion_doc(RhEditor *self, const char *markup);
 

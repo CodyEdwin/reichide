@@ -556,3 +556,21 @@ servers without trying to coordinate GTK undo managers across tabs. For
 `documentChanges` entries with an explicit `textDocument.version`, edits are
 skipped and logged when the open document version no longer matches, preventing
 stale asynchronous edits from corrupting buffers.
+
+## ADR-034: Window-level overlay host for editor popups, map-time maximize (2026-12-16)
+
+**Decision:** Editor completion, signature-help and hover popups are added to
+the window's top-level `GtkOverlay` (shared via `rh_editor_set_overlay_host`)
+so they stack above sibling panels such as Output/Terminal/Debug and Agent. The
+editor converts buffer offsets to overlay coordinates with
+`gtk_widget_compute_point`; popup position is clamped to the overlay bounds and
+popup measurement uses the content label (excluding outer margins) to avoid
+GTK4 measure warnings. Popups are detached from the shared overlay when the
+editor root is destroyed.
+
+**Maximize:** ReichIDE requests maximize from the window `map` signal via a
+short deferred callback rather than before `gtk_window_present`. This avoids
+wlroots dropping the initial pre-map xdg set_maximized request and leaves GTK's
+maximized state consistent, so the CSD maximize/restore button works. The
+compositor also honours pending initial maximize/fullscreen at map time so any
+client requesting maximize before presenting opens correctly.

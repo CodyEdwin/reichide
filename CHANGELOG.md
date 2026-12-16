@@ -2,6 +2,29 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.25.1 — 2026-12-16
+
+- **Editor popups above all panels.** Completion, signature-help and hover
+  popups now live in a window-level `GtkOverlay` host rather than the editor
+  pane's own overlay, so dropdowns and documentation draw over the bottom
+  output/terminal/debug panel and the agent panel. Completion filtering uses
+  the overlay width, long documentation wraps on word/char boundaries, and popup
+  placement clamps both axes inside the window without GTK measurement
+  warnings.
+- **Window sizing and maximize button.** Maximize is requested after the
+  toplevel is mapped instead of before, so wlroots compositors that drop the
+  pre-map xdg maximize request no longer leave GTK's state out of sync; the
+  titlebar maximize/restore button now works and the IDE opens maximized when
+  configured. The wlroots compositor side also honours the pending initial
+  maximize/fullscreen state at map time.
+- **Panel layout.** The Files/Find/Problems/Outline/Tasks/Tests tabs are
+  compact and all visible in the 270 px sidebar; the Agent panel is positioned
+  from the right at ~360 px instead of stealing the remaining editor width;
+  the output toolbar ellipsizes and the debug panel no longer forces a 594 px
+  minimum width, so restoring to a smaller window keeps both side panels usable.
+- **Tests and verification.** `make test` passes 109 C + 23 Java tests (132
+  total); smoke clean.
+
 ## 0.25.0 — 2026-12-16
 
 - **Workspace edit safety & refactoring undo**:

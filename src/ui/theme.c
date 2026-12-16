@@ -87,7 +87,8 @@ void rh_theme_apply_css(const RhSettings *settings) {
         "  color: %s; border: 1px solid %s; }\n"
         "popover modelbutton:hover { background-color: %s; color: #ffffff; }\n"
         "notebook, notebook > header { background-color: %s; }\n"
-        "notebook > header tab { color: %s; padding: 5px 10px; min-height: 0; }\n"
+        "notebook > header tab { color: %s; padding: 2px 5px; min-height: 0;"
+        "  min-width: 0; }\n"
         "notebook > header tab:checked { color: %s; background-color: %s;"
         "  border-bottom: 2px solid %s; }\n"
         "paned > separator { background-color: %s; min-width: 1px; min-height: 1px; }\n"
@@ -200,8 +201,11 @@ void rh_theme_apply_css(const RhSettings *settings) {
         ".rh-problem-warning { color: #e0a53a; font-size: 11px; font-weight: 700; }\n"
         ".rh-problem-info { color: #6fa8ff; font-size: 11px; font-weight: 700; }\n"
         ".rh-problem-hint { color: %s; font-size: 11px; font-weight: 700; }\n"
-        ".rh-sidebar-notebook > header tab, .rh-bottom-notebook > header tab {"
-        "  padding: 4px 6px; font-size: 11px; min-height: 0; }\n",
+        ".rh-sidebar-notebook > header tab {"
+        "  padding: 1px 3px; margin: 0; font-size: 10px; min-height: 0;"
+        "  min-width: 0; }\n"
+        ".rh-bottom-notebook > header tab {"
+        "  padding: 4px 8px; font-size: 11px; min-height: 0; }\n",
         c->editor_bg, c->fg, c->accent, c->fg, c->dim, c->dim, c->panel_bg,
         c->border, c->dim, c->editor_bg, c->fg, c->dim, c->dim);
     char *completion_css = g_strdup_printf(
