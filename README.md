@@ -5,7 +5,11 @@ headless Java engine for Gradle Tooling API / compiler / language-server /
 OpenCode ACP integration, and zero heavyweight runtimes.
 
 - **Editing**: in-file Find & Replace (Ctrl+F / Ctrl+H) with regex and
-  case toggles, match count and Replace All; Go to Line (Ctrl+G).
+  case toggles, match count and Replace All; Go to Line (Ctrl+G);
+  project-wide Search/Replace in the sidebar (Ctrl+Shift+F) with clickable
+  results and confirmation-guarded Replace All.
+- **Problems panel**: jdtls diagnostics for open and unopened files, sorted by
+  file/line, clickable to jump to the error, plus severity-colored messages.
 - **Editor**: tabs, line numbers, Java syntax highlighting plus jdtls
   semantic tokens, diagnostic squiggles, current-line and bracket highlight,
   auto-indent, undo/redo, atomic save, dirty tracking, workspace tree.
@@ -14,7 +18,7 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   references (Shift+F12), interactive completion chooser (Ctrl+Space),
   signature help, code actions (Ctrl+.), organize imports (Shift+Alt+O),
   document symbols (Ctrl+Shift+L), workspace symbols (Ctrl+T), format
-  document (Ctrl+Shift+F), rename (F2), restart server; Java menu and
+  document (Alt+Shift+F), rename (F2), restart server; Java menu and
   status-bar indicator; fallback regex highlighting when jdtls is absent.
 - **Settings**: all preferences persisted atomically in
   `~/.config/reichide/settings.ini` (General, Editor, Gradle, Agent,

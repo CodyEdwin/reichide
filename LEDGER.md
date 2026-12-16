@@ -80,3 +80,16 @@ Append-only narrative of decisions, incidents and verified results.
   (reports 0.5.0). Live-verified on Wayland: Ctrl+F popover count/selection,
   Ctrl+H reveal, Replace All changed both matches with single edit, Go to Line
   moved to line 8. `make test` passes (24 C + 19 Java tests).
+
+- **2026-12-15 — 0.6.0 sidebar Search/Problems.** Added `ui/search_panel`
+  (GTask worker, result list, Replace All confirmation/dirty guard, changed
+  path callback reloading clean editors) and `ui/problems_panel` (per-URI
+  LSP diagnostics, sorted clickable rows, summary/severity CSS), refactored
+  the sidebar into a compact Files/Search/Problems notebook, extended
+  `lsp_bridge` with a diagnostics callback for all URIs and clear-on-exit,
+  moved Format Document to Alt+Shift+F and bound Find in Files to
+  Ctrl+Shift+F, updated docs. Live-verified: search results, result jump,
+  Replace All confirmation rewrote App.java (TOTAL) and reloaded the open
+  editor + Output summary, Problems listed Error.java errors and row click
+  moved cursor to line 5 col 16. Fixed GTask result casting bug found live.
+  `make test` passes 24 C + 19 Java tests; smoke clean; version 0.6.0.

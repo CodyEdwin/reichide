@@ -141,3 +141,5 @@ cache or `GRADLE_HOME`; no network is needed once those are present.
   workspace edits to open editors and closed files, Java menu actions.
 - 0.5.0 — core/search pattern + workspace search/replace with tests;
   in-editor Find & Replace popover and Go to Line; Makefile-driven version.
+- 0.6.0 — sidebar Files/Search/Problems notebook; async project search and
+  Replace All with confirmation and editor reload; jdtls problems panel.

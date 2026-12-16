@@ -28,7 +28,9 @@
 #include "reichide/ui/editor.h"
 #include "reichide/ui/find_replace.h"
 #include "reichide/ui/lsp_bridge.h"
+#include "reichide/ui/problems_panel.h"
 #include "reichide/ui/project_tree.h"
+#include "reichide/ui/search_panel.h"
 #include "reichide/ui/settings_dialog.h"
 #include "reichide/ui/theme.h"
 
@@ -55,6 +57,9 @@ struct _RhApp {
 
     GtkWidget *main_paned;
     GtkWidget *sidebar;
+    GtkWidget *sidebar_notebook;
+    RhSearchPanel *search_panel;
+    RhProblemsPanel *problems_panel;
     GtkWidget *editor_stack;
     GtkWidget *notebook;
     GtkWidget *empty_label;
@@ -847,6 +852,15 @@ static void set_workspace(RhApp *self, const char *path) {
         agent_stop(self);
         rh_agent_panel_clear(self->agent_panel);
     }
+    if (workspace_changed) {
+        if (self->search_panel != NULL) {
+            rh_search_panel_set_workspace(self->search_panel, canonical);
+        }
+        if (self->problems_panel != NULL) {
+            rh_problems_panel_set_root(self->problems_panel, canonical);
+            rh_problems_panel_clear(self->problems_panel);
+        }
+    }
     g_free(self->workspace);
     self->workspace = canonical;
     rh_project_tree_set_root(self->project_tree, root);
@@ -1456,6 +1470,159 @@ static void action_java_restart(GSimpleAction *action, GVariant *parameter,
 }
 
 
+
+/* ---- Sidebar pages and project search/problems glue ------------------- */
+
+enum {
+    SIDEBAR_PAGE_FILES = 0,
+    SIDEBAR_PAGE_SEARCH = 1,
+    SIDEBAR_PAGE_PROBLEMS = 2,
+};
+
+static void set_sidebar_visible(RhApp *self, gboolean visible) {
+    if (self == NULL) {
+        return;
+    }
+    if (self->sidebar != NULL) {
+        gtk_widget_set_visible(self->sidebar, visible);
+    }
+    if (self->gtk_app != NULL) {
+        GAction *action = g_action_map_lookup_action(
+            G_ACTION_MAP(self->gtk_app), "toggle-sidebar");
+        if (action != NULL && G_IS_SIMPLE_ACTION(action)) {
+            g_simple_action_set_state(G_SIMPLE_ACTION(action),
+                                      g_variant_new_boolean(visible));
+        }
+    }
+}
+
+static void show_sidebar_page(RhApp *self, int page) {
+    if (self == NULL) {
+        return;
+    }
+    set_sidebar_visible(self, TRUE);
+    if (self->sidebar_notebook != NULL) {
+        gtk_notebook_set_current_page(GTK_NOTEBOOK(self->sidebar_notebook),
+                                      page);
+    }
+}
+
+static void on_search_open_match(const char *path, int line, int column,
+                                 gpointer user_data) {
+    RhApp *self = user_data;
+    if (path == NULL || path[0] == '\0') {
+        return;
+    }
+    open_file(self, path);
+    RhEditorTab *tab = active_tab(self);
+    if (tab == NULL) {
+        return;
+    }
+    int line_offset = rh_editor_offset_from_lsp(tab->editor, line - 1, 0);
+    if (line_offset >= 0) {
+        rh_editor_set_cursor_offset(tab->editor,
+                                    line_offset + MAX(0, column - 1));
+    }
+    rh_editor_focus(tab->editor);
+}
+
+static gboolean on_search_prepare_replace(gpointer user_data) {
+    RhApp *self = user_data;
+    for (guint i = 0; i < self->tabs->len; i++) {
+        RhEditorTab *tab = g_ptr_array_index(self->tabs, i);
+        if (rh_editor_is_dirty(tab->editor)) {
+            append_output(self,
+                "==> Save or close unsaved files before replacing in project");
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static void on_search_replace_finished(GPtrArray *changed_paths,
+                                       guint files_changed,
+                                       guint replacements,
+                                       gpointer user_data) {
+    RhApp *self = user_data;
+    char *summary = g_strdup_printf(
+        "==> Replaced %u match%s in %u file%s", replacements,
+        replacements == 1 ? "" : "es", files_changed,
+        files_changed == 1 ? "" : "s");
+    append_output(self, summary);
+    g_free(summary);
+    if (changed_paths == NULL) {
+        return;
+    }
+    for (guint i = 0; i < changed_paths->len; i++) {
+        const char *path = g_ptr_array_index(changed_paths, i);
+        RhEditorTab *tab = find_tab_by_path(self, path);
+        if (tab == NULL || rh_editor_is_dirty(tab->editor)) {
+            continue;
+        }
+        GError *error = NULL;
+        if (rh_editor_load_file(tab->editor, path, &error)) {
+            refresh_tab_label(self, tab);
+            if (self->lsp != NULL) {
+                rh_lsp_bridge_document_changed(self->lsp, tab->editor);
+                rh_lsp_bridge_document_saved(self->lsp, tab->editor);
+            }
+        }
+        g_clear_error(&error);
+    }
+}
+
+static void on_lsp_diagnostics(const char *uri, JsonNode *diagnostics,
+                               gpointer user_data) {
+    RhApp *self = user_data;
+    if (self->problems_panel == NULL) {
+        return;
+    }
+    if (uri == NULL || diagnostics == NULL) {
+        rh_problems_panel_clear(self->problems_panel);
+    } else {
+        rh_problems_panel_set_diagnostics(self->problems_panel, uri,
+                                          diagnostics);
+    }
+}
+
+static void on_problem_open(const char *path, int line, int character,
+                            gpointer user_data) {
+    RhApp *self = user_data;
+    if (path == NULL || path[0] == '\0') {
+        return;
+    }
+    open_file(self, path);
+    RhEditorTab *tab = active_tab(self);
+    if (tab == NULL) {
+        return;
+    }
+    int offset = rh_editor_offset_from_lsp(tab->editor, line, character);
+    if (offset >= 0) {
+        rh_editor_set_cursor_offset(tab->editor, offset);
+    }
+    rh_editor_focus(tab->editor);
+}
+
+static void action_find_in_files(GSimpleAction *action, GVariant *parameter,
+                                 gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (self->workspace == NULL) {
+        append_output(self, "==> Open a folder before searching files");
+    }
+    show_sidebar_page(self, SIDEBAR_PAGE_SEARCH);
+    if (self->search_panel != NULL) {
+        rh_search_panel_focus(self->search_panel);
+    }
+}
+
+static void action_show_problems(GSimpleAction *action, GVariant *parameter,
+                                 gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    show_sidebar_page(user_data, SIDEBAR_PAGE_PROBLEMS);
+}
 
 /* ---- Editor find/replace and go-to-line ------------------------------- */
 
@@ -2907,6 +3074,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.replace</attribute></item>"
     "        <item><attribute name='label'>Go to Line…</attribute>"
     "          <attribute name='action'>app.goto-line</attribute></item>"
+    "        <item><attribute name='label'>Find in Files…</attribute>"
+    "          <attribute name='action'>app.find-in-files</attribute></item>"
     "      </section>"
     "    </submenu>"
     "    <submenu>"
@@ -2918,6 +3087,10 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.toggle-output</attribute></item>"
     "        <item><attribute name='label'>Toggle Agent Panel</attribute>"
     "          <attribute name='action'>app.toggle-agent</attribute></item>"
+    "      </section>"
+    "      <section>"
+    "        <item><attribute name='label'>Problems</attribute>"
+    "          <attribute name='action'>app.show-problems</attribute></item>"
     "      </section>"
     "      <section>"
     "        <item><attribute name='label'>Settings…</attribute>"
@@ -2984,10 +3157,9 @@ static const char *const MENU_XML =
  * change-state handlers that apply the incoming boolean value. */
 static void on_toggle_sidebar_change(GSimpleAction *action, GVariant *value,
                                      gpointer user_data) {
+    (void)action;
     RhApp *self = user_data;
-    gboolean visible = g_variant_get_boolean(value);
-    gtk_widget_set_visible(self->sidebar, visible);
-    g_simple_action_set_state(action, value);
+    set_sidebar_visible(self, g_variant_get_boolean(value));
 }
 
 static void on_toggle_output_change(GSimpleAction *action, GVariant *value,
@@ -3092,21 +3264,38 @@ static GtkWidget *build_output_panel(RhApp *self) {
 static GtkWidget *build_main_content(RhApp *self) {
     self->main_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
 
-    /* Sidebar */
+    /* Sidebar: Files / Search / Problems pages in one notebook. */
     self->project_tree = rh_project_tree_new(on_project_open, self);
     GtkWidget *sidebar_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_set_size_request(sidebar_box, 240, -1);
-    GtkWidget *sidebar_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(sidebar_header, "rh-bar");
-    GtkWidget *explorer_label = gtk_label_new("Explorer");
-    gtk_label_set_xalign(GTK_LABEL(explorer_label), 0.0f);
-    gtk_widget_set_margin_start(explorer_label, 8);
-    gtk_widget_set_margin_top(explorer_label, 3);
-    gtk_widget_set_margin_bottom(explorer_label, 3);
-    gtk_box_append(GTK_BOX(sidebar_header), explorer_label);
-    gtk_box_append(GTK_BOX(sidebar_box), sidebar_header);
-    gtk_box_append(GTK_BOX(sidebar_box),
+    gtk_widget_set_size_request(sidebar_box, 270, -1);
+    self->sidebar_notebook = gtk_notebook_new();
+    gtk_widget_add_css_class(self->sidebar_notebook, "rh-sidebar-notebook");
+    gtk_notebook_set_scrollable(GTK_NOTEBOOK(self->sidebar_notebook), FALSE);
+    gtk_notebook_set_show_border(GTK_NOTEBOOK(self->sidebar_notebook), FALSE);
+    GtkWidget *files_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_vexpand(files_page, TRUE);
+    gtk_box_append(GTK_BOX(files_page),
                    rh_project_tree_get_widget(self->project_tree));
+    gtk_notebook_append_page(GTK_NOTEBOOK(self->sidebar_notebook), files_page,
+                             gtk_label_new("Files"));
+    RhSearchPanelCallbacks search_callbacks = {
+        .open_match = on_search_open_match,
+        .prepare_replace = on_search_prepare_replace,
+        .replace_finished = on_search_replace_finished,
+    };
+    self->search_panel = rh_search_panel_new(&search_callbacks, self);
+    GtkWidget *search_page = rh_search_panel_get_widget(self->search_panel);
+    gtk_widget_set_vexpand(search_page, TRUE);
+    gtk_notebook_append_page(GTK_NOTEBOOK(self->sidebar_notebook), search_page,
+                             gtk_label_new("Search"));
+    self->problems_panel = rh_problems_panel_new(on_problem_open, self);
+    GtkWidget *problems_page = rh_problems_panel_get_widget(
+        self->problems_panel);
+    gtk_widget_set_vexpand(problems_page, TRUE);
+    gtk_notebook_append_page(GTK_NOTEBOOK(self->sidebar_notebook),
+                             problems_page, gtk_label_new("Problems"));
+    gtk_widget_set_vexpand(self->sidebar_notebook, TRUE);
+    gtk_box_append(GTK_BOX(sidebar_box), self->sidebar_notebook);
     self->sidebar = sidebar_box;
     gtk_paned_set_start_child(GTK_PANED(self->main_paned), self->sidebar);
     gtk_paned_set_resize_start_child(GTK_PANED(self->main_paned), FALSE);
@@ -3164,7 +3353,7 @@ static GtkWidget *build_main_content(RhApp *self) {
     gtk_paned_set_position(GTK_PANED(center_paned), 360);
 
     gtk_paned_set_end_child(GTK_PANED(self->main_paned), center_paned);
-    gtk_paned_set_position(GTK_PANED(self->main_paned), 240);
+    gtk_paned_set_position(GTK_PANED(self->main_paned), 270);
     return self->main_paned;
 }
 
@@ -3195,6 +3384,8 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "find", .activate = action_find},
         {.name = "replace", .activate = action_replace},
         {.name = "goto-line", .activate = action_goto_line},
+        {.name = "find-in-files", .activate = action_find_in_files},
+        {.name = "show-problems", .activate = action_show_problems},
         {.name = "toggle-sidebar", .activate = NULL,
          .state = "true", .change_state = on_toggle_sidebar_change},
         {.name = "toggle-output", .activate = NULL,
@@ -3239,7 +3430,8 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {"app.java-hover", "F1"},
         {"app.java-definition", "F12"},
         {"app.java-references", "<Shift>F12"},
-        {"app.java-format", "<Control><Shift>f"},
+        {"app.java-format", "<Alt><Shift>f"},
+        {"app.find-in-files", "<Control><Shift>f"},
         {"app.java-complete", "<Control>space"},
         {"app.java-rename", "F2"},
         {"app.java-signature", "<Control><Shift>space"},
@@ -3369,6 +3561,7 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
         .completion = on_lsp_completion,
         .symbols = on_lsp_symbols,
         .code_actions = on_lsp_code_actions,
+        .diagnostics = on_lsp_diagnostics,
     };
     self->lsp = rh_lsp_bridge_new(self->engine, &lsp_callbacks, self);
     return self;
@@ -3377,6 +3570,14 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
 void rh_app_free(RhApp *self) {
     if (self == NULL) {
         return;
+    }
+    if (self->search_panel != NULL) {
+        rh_search_panel_free(self->search_panel);
+        self->search_panel = NULL;
+    }
+    if (self->problems_panel != NULL) {
+        rh_problems_panel_free(self->problems_panel);
+        self->problems_panel = NULL;
     }
     if (self->agent_panel != NULL) {
         rh_agent_panel_free(self->agent_panel);

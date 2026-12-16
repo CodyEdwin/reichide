@@ -2,6 +2,29 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.6.0 — 2026-12-15
+
+- **Sidebar notebook**: Files / Search / Problems pages with compact tabs
+  (custom notebook CSS so all three fit at default width).
+- **Project-wide Search & Replace panel** (`ui/search_panel`): async search
+  and replace on a GTask worker (UI never blocks), query + replace entries,
+  case/regex/hidden toggles, result rows with relative `path:line:column` and
+  previews that jump to the match, confirmation dialog for Replace All,
+  dirty-editor guard, atomic rewrites, summary counts, changed-path callback
+  that reloads clean open editors and notifies jdtls (`didChange`/`didSave`).
+  Opened from Edit → Find in Files (Ctrl+Shift+F); Format Document moved to
+  Alt+Shift+F so both shortcuts are unambiguous.
+- **Problems panel** (`ui/problems_panel`): stores diagnostics per URI from a
+  new `lsp_bridge` diagnostics callback (including unopened files), sorts by
+  path/line/column, shows a count summary with severity colors and clickable
+  rows that open the file at the diagnostic position. Cleared on server exit
+  and workspace switch; View → Problems shows the page.
+- Fixed GTask completion callbacks to read the task from `result` rather than
+  `source`, caught during live verification (search had stayed “Searching…”).
+- Verified live under Wayland: project search results, result jump, Replace
+  All confirmation → file/editor reload + Output summary, Problems panel
+  listing jdtls errors and click-to-jump. `make test`: 24 C + 19 Java tests.
+
 ## 0.5.0 — 2026-12-15
 
 - **Core search library** (`core/search`): reusable `RhTextPattern`

@@ -44,6 +44,11 @@ typedef void (*RhLspSymbolsFunc)(RhEditor *source, JsonNode *result,
 /* Code-action results (Command | CodeAction array). */
 typedef void (*RhLspCodeActionsFunc)(RhEditor *editor, JsonNode *result,
                                      gpointer user_data);
+/* Latest diagnostics array for @uri (borrowed during the call), including
+ * empty arrays. Calling with uri == NULL (or diagnostics == NULL) means the
+ * server stopped / all problems should be cleared. */
+typedef void (*RhLspDiagnosticsFunc)(const char *uri, JsonNode *diagnostics,
+                                     gpointer user_data);
 
 typedef struct {
     RhLspStatusFunc status;
@@ -53,6 +58,7 @@ typedef struct {
     RhLspCompletionFunc completion;
     RhLspSymbolsFunc symbols;
     RhLspCodeActionsFunc code_actions;
+    RhLspDiagnosticsFunc diagnostics;
 } RhLspCallbacks;
 
 RhLspBridge *rh_lsp_bridge_new(RhEngine *engine, const RhLspCallbacks *callbacks,

@@ -140,3 +140,16 @@ binary and oversized files, and writes replacements atomically. The editor
 find popover converts between byte offsets and GtkTextBuffer character offsets
 and edits only through undoable editor APIs; Go to Line uses line-indexed LSP
 offset conversion.
+
+## ADR-011: Sidebar search workers and per-URI problems model (2026-12-15)
+
+**Decision:** Project-wide search/replace runs `core/search` on a GTask
+worker thread; the panel keeps a small manual reference count so in-flight
+tasks hold the panel alive while widget teardown only detaches widget
+pointers. A generation counter drops results after workspace changes and
+before Replace All confirmation. Replace All is gated by an app callback that
+refuses when any editor has unsaved changes, then confirms in a dialog; after
+completion changed paths reload clean open editors and notify jdtls.
+`lsp_bridge` forwards every `publishDiagnostics` payload (including empty
+arrays and URIs with no open editor) to a `problems_panel` keyed by URI,
+sorted by path/line/column, and cleared on `lsp.exited` or workspace change.

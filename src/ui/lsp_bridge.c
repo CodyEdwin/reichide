@@ -1199,16 +1199,21 @@ static void apply_diagnostics(RhLspBridge *self, JsonObject *obj) {
             break;
         }
     }
+    JsonNode *diags_node = NULL;
+    if (json_object_has_member(obj, "diagnostics")) {
+        diags_node = json_object_get_member(obj, "diagnostics");
+    }
+    /* The problems panel tracks every URI, including unopened files. */
+    if (self->callbacks.diagnostics != NULL) {
+        self->callbacks.diagnostics(uri, diags_node, self->user_data);
+    }
     if (doc == NULL) {
         return;
     }
     rh_editor_clear_lsp_diagnostics(doc->editor);
     JsonArray *diags = NULL;
-    if (json_object_has_member(obj, "diagnostics")) {
-        JsonNode *node = json_object_get_member(obj, "diagnostics");
-        if (JSON_NODE_HOLDS_ARRAY(node)) {
-            diags = json_node_get_array(node);
-        }
+    if (diags_node != NULL && JSON_NODE_HOLDS_ARRAY(diags_node)) {
+        diags = json_node_get_array(diags_node);
     }
     guint count = diags != NULL ? json_array_get_length(diags) : 0;
     for (guint i = 0; i < count; i++) {
@@ -1311,6 +1316,9 @@ void rh_lsp_bridge_handle_event(RhLspBridge *self, const char *event,
         if (self->started) {
             self->ready = FALSE;
             self->starting = FALSE;
+            if (self->callbacks.diagnostics != NULL) {
+                self->callbacks.diagnostics(NULL, NULL, self->user_data);
+            }
             status_emit(self, "Java language server stopped", FALSE);
         }
     }

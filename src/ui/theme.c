@@ -188,9 +188,19 @@ void rh_theme_apply_css(const RhSettings *settings) {
         ".rh-dialog-detail { color: %s; font-size: 11px; }\n"
         ".rh-find-button { padding: 2px 6px; font-size: 11px; min-height: 0; }\n"
         ".rh-find-status { font-size: 11px; color: %s; }\n"
-        "popover.rh-find-popover { background-color: %s; border: 1px solid %s; }\n",
+        "popover.rh-find-popover { background-color: %s; border: 1px solid %s; }\n"
+        ".rh-problems-summary { color: %s; font-size: 11px; }\n"
+        ".rh-problems-list { background-color: %s; }\n"
+        ".rh-problem-path { color: %s; font-size: 12px; font-weight: 600; }\n"
+        ".rh-problem-message { color: %s; font-size: 11px; }\n"
+        ".rh-problem-error { color: #e05a5a; font-size: 11px; font-weight: 700; }\n"
+        ".rh-problem-warning { color: #e0a53a; font-size: 11px; font-weight: 700; }\n"
+        ".rh-problem-info { color: #6fa8ff; font-size: 11px; font-weight: 700; }\n"
+        ".rh-problem-hint { color: %s; font-size: 11px; font-weight: 700; }\n"
+        ".rh-sidebar-notebook > header tab { padding: 4px 6px;"
+        "  font-size: 11px; min-height: 0; }\n",
         c->editor_bg, c->fg, c->accent, c->fg, c->dim, c->dim, c->panel_bg,
-        c->border);
+        c->border, c->dim, c->editor_bg, c->fg, c->dim, c->dim);
     char *combined = g_strconcat(css, "\n", agent_css, "\n", dialog_css, NULL);
     g_free(css);
     g_free(agent_css);
