@@ -23,8 +23,10 @@ SemVer; see `VERSIONING.md`.
   `/tmp`, and simulates a dying engine (pending ping fails cleanly, then a
   replacement engine starts and answers ping). Live-verified launching
   `build/reichide` from `/tmp` with no classpath environment: Engine status
-  ready, agent spawned and listed sessions. `make test` passes 55 C + 20 Java
-  tests (75 total); smoke clean; version 0.18.1.
+  ready, agent spawned and listed sessions. Build objects now depend on
+  `Makefile` so version-only bumps recompile with the new `RH_VERSION`.
+  `make test` passes 55 C + 20 Java tests (75 total); smoke clean; version
+  0.18.1.
 
 ## 0.18.0 — 2026-12-16
 

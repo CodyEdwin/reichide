@@ -54,7 +54,7 @@ all: $(BIN) $(ENGINE_JAR)
 version:
 	@echo $(VERSION)
 
-$(BUILD)/obj/%.o: src/%.c
+$(BUILD)/obj/%.o: src/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(WARNINGS) $(CPPFLAGS) -c $< -o $@
 
