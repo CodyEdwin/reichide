@@ -48,6 +48,25 @@ typedef struct {
     gboolean close_after_save;
 } RhEditorTab;
 
+typedef struct {
+    char *path;
+    char *name;
+    char *description;
+    char *group;
+} RhGradleTask;
+
+static void gradle_task_free(gpointer data) {
+    RhGradleTask *task = data;
+    if (task == NULL) {
+        return;
+    }
+    g_free(task->path);
+    g_free(task->name);
+    g_free(task->description);
+    g_free(task->group);
+    g_free(task);
+}
+
 struct _RhApp {
     GtkApplication *gtk_app;
     GtkWindow *window;
@@ -83,6 +102,9 @@ struct _RhApp {
     gboolean pending_agent_attach;
 
     GPtrArray *tabs; /* RhEditorTab* */
+    GPtrArray *gradle_tasks; /* RhGradleTask* discovered by last sync */
+    char *sync_workspace;    /* workspace of in-flight sync request */
+    gboolean open_task_picker_after_sync;
     RhEngine *engine;
     RhLspBridge *lsp;
     gboolean engine_started;
@@ -96,8 +118,10 @@ static void update_status(RhApp *self);
 static void open_file(RhApp *self, const char *path);
 static void set_workspace(RhApp *self, const char *path);
 static void show_settings(RhApp *self);
-static void start_gradle_sync(RhApp *self);
+static gboolean start_gradle_sync(RhApp *self);
 static void start_gradle_task(RhApp *self, const char *task_text);
+static void present_gradle_task_picker(RhApp *self);
+static void show_gradle_custom_task_dialog(RhApp *self);
 static void save_editor(RhApp *self, RhEditor *editor);
 static void save_editor_as(RhApp *self, RhEditor *editor);
 static void destroy_tab(RhApp *self, RhEditorTab *tab, gboolean free_editor);
@@ -250,17 +274,84 @@ static void on_engine_response_error(RhApp *self, const char *what,
     update_status(self);
 }
 
+static void collect_gradle_tasks(GPtrArray *tasks, JsonNode *project_node) {
+    if (project_node == NULL || !JSON_NODE_HOLDS_OBJECT(project_node)) {
+        return;
+    }
+    JsonObject *project = json_node_get_object(project_node);
+    if (json_object_has_member(project, "tasks")) {
+        JsonNode *tasks_node = json_object_get_member(project, "tasks");
+        if (JSON_NODE_HOLDS_ARRAY(tasks_node)) {
+            JsonArray *array = json_node_get_array(tasks_node);
+            guint length = json_array_get_length(array);
+            for (guint i = 0; i < length; i++) {
+                JsonNode *item = json_array_get_element(array, i);
+                if (item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) {
+                    continue;
+                }
+                JsonObject *obj = json_node_get_object(item);
+                const char *name = json_object_get_string_member_with_default(
+                    obj, "name", "");
+                const char *path = json_object_get_string_member_with_default(
+                    obj, "path", "");
+                if (path[0] == '\0') {
+                    path = name;
+                }
+                if (path[0] == '\0') {
+                    continue;
+                }
+                RhGradleTask *task = g_new0(RhGradleTask, 1);
+                task->path = g_strdup(path);
+                task->name = g_strdup(name);
+                task->description = g_strdup(
+                    json_object_get_string_member_with_default(
+                        obj, "description", ""));
+                task->group = g_strdup(
+                    json_object_get_string_member_with_default(
+                        obj, "group", ""));
+                g_ptr_array_add(tasks, task);
+            }
+        }
+    }
+    if (json_object_has_member(project, "children")) {
+        JsonNode *children_node = json_object_get_member(project, "children");
+        if (JSON_NODE_HOLDS_ARRAY(children_node)) {
+            JsonArray *children = json_node_get_array(children_node);
+            guint length = json_array_get_length(children);
+            for (guint i = 0; i < length; i++) {
+                collect_gradle_tasks(tasks,
+                                     json_array_get_element(children, i));
+            }
+        }
+    }
+}
+
+static void reset_sync_request(RhApp *self) {
+    self->syncing = FALSE;
+    g_clear_pointer(&self->sync_workspace, g_free);
+    self->open_task_picker_after_sync = FALSE;
+}
+
 static void on_sync_response(RhEngine *engine, gboolean ok, JsonNode *result,
                              const char *error_message, gpointer user_data) {
     (void)engine;
     RhApp *self = user_data;
     self->syncing = FALSE;
+    gboolean stale = g_strcmp0(self->sync_workspace, self->workspace) != 0;
+    g_clear_pointer(&self->sync_workspace, g_free);
+    gboolean show_picker = self->open_task_picker_after_sync;
+    self->open_task_picker_after_sync = FALSE;
     if (!ok) {
         on_engine_response_error(self, "Gradle sync", error_message);
         return;
     }
     if (result == NULL || !JSON_NODE_HOLDS_OBJECT(result)) {
         on_engine_response_error(self, "Gradle sync", "malformed result");
+        return;
+    }
+    if (stale) {
+        append_output(self, "==> Ignored stale Gradle sync result");
+        update_status(self);
         return;
     }
     JsonObject *obj = json_node_get_object(result);
@@ -272,19 +363,26 @@ static void on_sync_response(RhEngine *engine, gboolean ok, JsonNode *result,
         ? json_object_get_string_member_with_default(project, "name", "?") : "?";
     const char *version = gradle != NULL
         ? json_object_get_string_member_with_default(gradle, "version", "?") : "?";
-    gint64 task_count = 0;
-    if (project != NULL && json_object_has_member(project, "tasks")) {
-        JsonNode *tasks_node = json_object_get_member(project, "tasks");
-        if (JSON_NODE_HOLDS_ARRAY(tasks_node)) {
-            task_count = json_array_get_length(json_node_get_array(tasks_node));
-        }
+    if (self->gradle_tasks != NULL) {
+        g_ptr_array_set_size(self->gradle_tasks, 0);
     }
+    JsonNode *project_node = project != NULL
+        ? json_object_get_member(obj, "project") : NULL;
+    if (self->gradle_tasks != NULL && project_node != NULL) {
+        collect_gradle_tasks(self->gradle_tasks, project_node);
+    }
+    guint task_count = self->gradle_tasks != NULL
+                           ? self->gradle_tasks->len : 0;
     GString *msg = g_string_new("==> Gradle sync complete: ");
-    g_string_append_printf(msg, "%s (Gradle %s, %" G_GINT64_FORMAT " tasks)",
-                           name, version, task_count);
+    g_string_append_printf(msg, "%s (Gradle %s, %u task%s)",
+                           name, version, task_count,
+                           task_count == 1 ? "" : "s");
     append_output(self, msg->str);
     g_string_free(msg, TRUE);
     update_status(self);
+    if (show_picker) {
+        present_gradle_task_picker(self);
+    }
 }
 
 static void on_run_response(RhEngine *engine, gboolean ok, JsonNode *result,
@@ -297,32 +395,36 @@ static void on_run_response(RhEngine *engine, gboolean ok, JsonNode *result,
     }
 }
 
-static void start_gradle_sync(RhApp *self) {
+static gboolean start_gradle_sync(RhApp *self) {
     if (self->workspace == NULL) {
         append_output(self, "==> Open a folder before syncing Gradle");
-        return;
+        return FALSE;
     }
     if (!ensure_engine(self)) {
-        return;
+        self->open_task_picker_after_sync = FALSE;
+        return FALSE;
     }
     JsonObject *params = build_gradle_params(self);
     JsonNode *node = json_node_alloc();
     json_node_init_object(node, params);
     json_object_unref(params);
     GError *error = NULL;
+    g_free(self->sync_workspace);
+    self->sync_workspace = g_strdup(self->workspace);
     self->syncing = TRUE;
     gboolean ok = rh_engine_call(self->engine, "gradle.sync", node,
                                  on_sync_response, self, &error) != 0;
     json_node_free(node);
     if (!ok) {
-        self->syncing = FALSE;
+        reset_sync_request(self);
         on_engine_response_error(self, "Gradle sync",
                                  error != NULL ? error->message : "engine call failed");
     } else {
-        append_output(self, "==> Syncing Gradle project…");
+        append_output(self, "==> Syncing Gradle project\xE2\x80\xA6");
     }
     g_clear_error(&error);
     update_status(self);
+    return ok;
 }
 
 static void start_gradle_task(RhApp *self, const char *task_text) {
@@ -862,6 +964,10 @@ static void set_workspace(RhApp *self, const char *path) {
             rh_problems_panel_set_root(self->problems_panel, canonical);
             rh_problems_panel_clear(self->problems_panel);
         }
+        if (self->gradle_tasks != NULL) {
+            g_ptr_array_set_size(self->gradle_tasks, 0);
+        }
+        self->open_task_picker_after_sync = FALSE;
     }
     g_free(self->workspace);
     self->workspace = canonical;
@@ -995,15 +1101,7 @@ static void on_run_task_entry_activate(GtkEntry *entry, gpointer user_data) {
     }
 }
 
-static void action_gradle_run(GSimpleAction *action, GVariant *parameter,
-                              gpointer user_data) {
-    (void)action;
-    (void)parameter;
-    RhApp *self = user_data;
-    if (self->workspace == NULL) {
-        append_output(self, "==> Open a folder before running Gradle");
-        return;
-    }
+static void show_gradle_custom_task_dialog(RhApp *self) {
     GtkWidget *dialog = gtk_window_new();
     gtk_window_set_title(GTK_WINDOW(dialog), "Run Gradle Tasks");
     gtk_window_set_transient_for(GTK_WINDOW(dialog), self->window);
@@ -1039,6 +1137,71 @@ static void action_gradle_run(GSimpleAction *action, GVariant *parameter,
     gtk_window_set_child(GTK_WINDOW(dialog), box);
     gtk_window_present(GTK_WINDOW(dialog));
     gtk_widget_grab_focus(entry);
+}
+
+static void on_gradle_task_activated(const char *id, gpointer user_data) {
+    RhApp *self = user_data;
+    if (id == NULL) {
+        return;
+    }
+    if (g_strcmp0(id, "@custom") == 0) {
+        show_gradle_custom_task_dialog(self);
+        return;
+    }
+    start_gradle_task(self, id);
+}
+
+static void present_gradle_task_picker(RhApp *self) {
+    RhQuickPickOptions opts = rh_quick_pick_options_default();
+    opts.title = "Run Gradle Task";
+    opts.placeholder = "Search Gradle tasks";
+    opts.empty_text = "No matching Gradle tasks";
+    opts.width = 640;
+    opts.height = 460;
+    opts.max_results = 300;
+    RhQuickPick *picker = rh_quick_pick_new(self->window, &opts);
+    if (self->gradle_tasks != NULL) {
+        for (guint i = 0; i < self->gradle_tasks->len; i++) {
+            RhGradleTask *task = g_ptr_array_index(self->gradle_tasks, i);
+            const char *detail =
+                task->description != NULL && task->description[0] != '\0'
+                    ? task->description
+                    : (task->group != NULL ? task->group : "");
+            char *search = g_strdup_printf("%s %s %s %s", task->path,
+                                           task->name, task->description,
+                                           task->group);
+            rh_quick_pick_add(picker, task->path, task->path, detail, search);
+            g_free(search);
+        }
+    }
+    rh_quick_pick_add(picker, "@custom", "Custom task\xE2\x80\xA6",
+                      "Type a task name or arguments",
+                      "custom manual entry task");
+    rh_quick_pick_present(picker, on_gradle_task_activated, self, NULL, NULL);
+}
+
+static void action_gradle_run(GSimpleAction *action, GVariant *parameter,
+                              gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (self->workspace == NULL) {
+        append_output(self, "==> Open a folder before running Gradle");
+        return;
+    }
+    if (self->gradle_tasks == NULL || self->gradle_tasks->len == 0) {
+        if (self->syncing) {
+            append_output(self,
+                          "==> Gradle sync is already running; retry shortly");
+            return;
+        }
+        self->open_task_picker_after_sync = TRUE;
+        if (!start_gradle_sync(self)) {
+            self->open_task_picker_after_sync = FALSE;
+        }
+        return;
+    }
+    present_gradle_task_picker(self);
 }
 
 typedef struct {
@@ -3729,6 +3892,7 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
     }
     g_free(settings_path);
     self->tabs = g_ptr_array_new();
+    self->gradle_tasks = g_ptr_array_new_with_free_func(gradle_task_free);
     self->initial_paths = g_ptr_array_new_with_free_func(g_free);
     self->build_log_display = g_string_new(NULL);
     self->engine = rh_engine_new(on_engine_event, self);
@@ -3784,6 +3948,10 @@ void rh_app_free(RhApp *self) {
     }
     rh_settings_free(self->settings);
     g_free(self->workspace);
+    if (self->gradle_tasks != NULL) {
+        g_ptr_array_unref(self->gradle_tasks);
+    }
+    g_free(self->sync_workspace);
     g_ptr_array_unref(self->initial_paths);
     g_string_free(self->build_log_display, TRUE);
     g_free(self);

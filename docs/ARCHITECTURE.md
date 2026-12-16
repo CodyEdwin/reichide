@@ -37,8 +37,9 @@ reichide (C, GTK4)  ── stdio JSON-RPC lines ──  java reichide-engine
 
 All public C types are opaque structs (`Rh*`) with explicit ownership in
 headers. `ui/app.c` owns the window, tabs (`RhEditorTab`), settings, project
-tree and engine; tabs own their `RhEditor`; `RhProjectTree` takes ownership of
-the scanned `RhNode` tree.
+tree, cached Gradle task list (`RhGradleTask`, populated from `gradle.sync`)
+and engine; tabs own their `RhEditor`; `RhProjectTree` takes ownership of the
+scanned `RhNode` tree.
 
 ## Java packages
 

@@ -33,6 +33,11 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader
   from the selected Gradle installation, so the engine starts without Gradle.
+- **Gradle tasks**: Run Task… opens a fuzzy chooser over tasks discovered by
+  the last sync (name/path/group/description, multi-project supported) with a
+  Custom task… entry for arbitrary task names/arguments; the first Run Task
+  auto-syncs the project when no task cache exists yet, and stale sync results
+  after a workspace switch are ignored.
 - **OpenCode agent (ACP)**: integrated right-hand chat panel talking to
   `opencode acp` through the engine's ACP client — lazy start, streaming
   messages/thoughts, tool-call and plan cards, permission prompts, model /

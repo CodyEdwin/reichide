@@ -184,3 +184,15 @@ symlinks and known binary extensions omitted, 20k cap), then adds relative-path
 items on the main thread with the absolute path as the activation id. The
 Command Palette reuses the same picker with a static table of parameterless
 application actions and invokes them through `GActionGroup`.
+
+## ADR-014: Cached Gradle tasks and stale-sync guard (2026-12-15)
+
+**Decision:** `ui/app.c` recursively collects tasks from the `project` tree
+of a successful `gradle.sync` response (path, name, description, group) into
+a workspace-scoped cache cleared whenever the workspace changes. Gradle → Run
+Task… presents a `ui/quick_pick` chooser over that cache plus a “Custom task…”
+row that opens the original free-form task/arguments entry dialog. When the
+cache is empty, Run Task starts a sync and shows the chooser on success. Each
+sync request records the workspace it was issued for; the response callback
+drops results whose recorded workspace no longer matches the active
+workspace so switching folders mid-sync cannot populate the wrong task list.

@@ -119,3 +119,16 @@ Append-only narrative of decisions, incidents and verified results.
   commands to Open Settings… and launched settings, and Show Problems switched
   the sidebar page. `make test` passes 32 C + 19 Java tests; smoke clean;
   version 0.8.0.
+
+- **2026-12-15 — 0.9.0 Gradle task chooser.** Added recursive task parsing
+  from `gradle.sync` project/children JSON into app-owned `RhGradleTask`
+  array (path/name/description/group) with cleanup on workspace switch and
+  app free; changed Run Task… to a fuzzy quick-pick chooser over cached tasks
+  plus a Custom task… row reopening the manual entry dialog; Run Task now
+  auto-syncs when cache is empty and presents the chooser after success;
+  added in-flight sync workspace tracking to ignore stale results and count
+  all project tasks in sync completion output. Live-verified under Wayland:
+  fresh workspace → command palette Run Task auto-synced, chooser listed 31
+  tasks + Custom task, fuzzy `hello` selected `:hello`, Enter ran Gradle and
+  Output finished successfully. `make test` passes 32 C + 19 Java tests;
+  smoke clean; version 0.9.0.

@@ -2,6 +2,25 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.9.0 — 2026-12-15
+
+- **Gradle task chooser**: successful `gradle.sync` responses are parsed
+  recursively through multi-project children into a cached task list
+  (path/name/description/group), cleared on workspace switch. Gradle → Run
+  Task… now opens a fuzzy picker (`ui/quick_pick`) over discovered tasks with
+  descriptions and a “Custom task…” entry for the manual task/argument dialog.
+- **Auto-sync on first Run Task**: if no tasks are cached yet, Run Task
+  starts a sync and presents the task picker automatically on success;
+  failures leave a clear output message. In-flight syncs tag their workspace
+  so a stale response after switching folders is ignored rather than
+  populating the new workspace; sync status/counts report total tasks across
+  projects.
+- Verified live under Wayland with the demo Gradle project: Run Task from the
+  command palette auto-synced, listed 31 tasks + Custom task, fuzzy `hello`
+  selected `:hello`, Enter ran the build and Output ended with “Gradle build
+  finished successfully”. `make test` passes 32 C + 19 Java tests; smoke
+  clean; version 0.9.0.
+
 ## 0.8.0 — 2026-12-15
 
 - **Core fuzzy matcher** (`core/fuzzy`): pure, case-insensitive Unicode
