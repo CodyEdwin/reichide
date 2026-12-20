@@ -207,6 +207,9 @@ void rh_lsp_bridge_resolve_code_action(RhLspBridge *self, RhEditor *editor,
                                        JsonNode *action);
 /* Organize imports for the document via the JDT LS command. */
 void rh_lsp_bridge_organize_imports(RhLspBridge *self, RhEditor *editor);
+/* Run JDT LS source.cleanUp for the document and apply the resulting edit;
+ * always invokes callbacks.edit_applied(editor, "cleanup") when done. */
+void rh_lsp_bridge_cleanup(RhLspBridge *self, RhEditor *editor);
 /* Document symbols for @editor or workspace symbols matching @query;
  * calls callbacks.symbols. Workspace symbols work even with no open doc. */
 void rh_lsp_bridge_document_symbols(RhLspBridge *self, RhEditor *editor);

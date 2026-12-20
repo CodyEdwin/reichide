@@ -12,6 +12,7 @@
  */
 #include "reichide/ui/lsp_bridge.h"
 
+#include "reichide/core/javasource.h"
 #include "reichide/core/markdown.h"
 #include "reichide/core/snippet.h"
 #include "reichide/core/textpos.h"
@@ -61,7 +62,8 @@ typedef enum {
     CALL_TYPE_HIERARCHY_ITEM,
     CALL_WILL_RENAME_FILES,
     CALL_ON_TYPE_FORMAT,
-    CALL_CODE_ACTION_RESOLVE
+    CALL_CODE_ACTION_RESOLVE,
+    CALL_SOURCE_CLEANUP
 } LspCallKind;
 
 typedef struct {
@@ -1082,6 +1084,55 @@ void rh_lsp_bridge_call_response(RhEngine *engine, gboolean ok, JsonNode *result
         if (ok && result != NULL && JSON_NODE_HOLDS_ARRAY(result) &&
             editor != NULL) {
             apply_editor_edits(editor, result);
+        }
+        break;
+    }
+    case CALL_SOURCE_CLEANUP: {
+        if (ok && result != NULL && JSON_NODE_HOLDS_ARRAY(result) &&
+            editor != NULL) {
+            JsonArray *actions = json_node_get_array(result);
+            guint n = json_array_get_length(actions);
+            for (guint i = 0; i < n; i++) {
+                JsonNode *node = json_array_get_element(actions, i);
+                if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+                    continue;
+                }
+                JsonObject *action = json_node_get_object(node);
+                if (json_object_has_member(action, "disabled")) {
+                    continue;
+                }
+                if (json_object_has_member(action, "edit")) {
+                    apply_workspace_edit(self,
+                        json_object_get_member(action, "edit"));
+                    break;
+                }
+                if (json_object_has_member(action, "command")) {
+                    JsonNode *cmd_node = json_object_get_member(action,
+                                                               "command");
+                    const char *cmd = "";
+                    JsonNode *args = NULL;
+                    if (cmd_node != NULL && JSON_NODE_HOLDS_OBJECT(cmd_node)) {
+                        JsonObject *co = json_node_get_object(cmd_node);
+                        cmd = json_object_get_string_member_with_default(
+                            co, "command", "");
+                        if (json_object_has_member(co, "arguments")) {
+                            args = json_object_get_member(co, "arguments");
+                        }
+                    } else if (cmd_node != NULL &&
+                               JSON_NODE_HOLDS_VALUE(cmd_node) &&
+                               json_node_get_value_type(cmd_node) ==
+                                   G_TYPE_STRING) {
+                        cmd = json_node_get_string(cmd_node);
+                    }
+                    if (cmd[0] != '\0') {
+                        rh_lsp_bridge_execute_command(self, editor, cmd, args);
+                        break;
+                    }
+                }
+            }
+        }
+        if (editor != NULL && self->callbacks.edit_applied != NULL) {
+            self->callbacks.edit_applied(editor, "cleanup", self->user_data);
         }
         break;
     }
@@ -2526,6 +2577,45 @@ void rh_lsp_bridge_organize_imports(RhLspBridge *self, RhEditor *editor) {
     send_execute_command(self, editor, "java.edit.organizeImports", args);
 }
 
+void rh_lsp_bridge_cleanup(RhLspBridge *self, RhEditor *editor) {
+    LspDoc *doc = (self != NULL && editor != NULL && self->ready)
+        ? find_doc(self, editor) : NULL;
+    if (doc == NULL) {
+        if (self != NULL && editor != NULL &&
+            self->callbacks.edit_applied != NULL) {
+            self->callbacks.edit_applied(editor, "cleanup", self->user_data);
+        }
+        return;
+    }
+    JsonObject *lsp_params = json_object_new();
+    JsonObject *td = json_object_new();
+    json_object_set_string_member(td, "uri", doc->uri);
+    json_object_set_object_member(lsp_params, "textDocument", td);
+    JsonObject *start = json_object_new();
+    json_object_set_int_member(start, "line", 0);
+    json_object_set_int_member(start, "character", 0);
+    JsonObject *end = json_object_new();
+    json_object_set_int_member(end, "line", 0);
+    json_object_set_int_member(end, "character", 0);
+    JsonObject *range = json_object_new();
+    json_object_set_object_member(range, "start", start);
+    json_object_set_object_member(range, "end", end);
+    json_object_set_object_member(lsp_params, "range", range);
+    JsonObject *context = json_object_new();
+    json_object_set_array_member(context, "diagnostics", json_array_new());
+    json_object_set_int_member(context, "triggerKind", 1);
+    JsonArray *only = json_array_new();
+    JsonNode *kind_node = json_node_new(JSON_NODE_VALUE);
+    json_node_set_string(kind_node, "source.cleanUp");
+    json_array_add_element(only, kind_node);
+    json_object_set_array_member(context, "only", only);
+    json_object_set_object_member(lsp_params, "context", context);
+    JsonObject *wrapper = json_object_new();
+    json_object_set_string_member(wrapper, "method", "textDocument/codeAction");
+    json_object_set_object_member(wrapper, "params", lsp_params);
+    send_doc_request(self, doc, wrapper, CALL_SOURCE_CLEANUP, editor, 0);
+}
+
 void rh_lsp_bridge_notify_file_changed(RhLspBridge *self, const char *path,
                                        int change_type) {
     if (self == NULL || path == NULL || path[0] == '\0' || self->engine == NULL ||
@@ -2595,10 +2685,88 @@ void rh_lsp_bridge_workspace_symbols(RhLspBridge *self, RhEditor *editor,
  * snippet placeholders use smart Java defaults derived from the method
  * signature in label (e.g. println(String x) -> println(""); with caret
  * inside the quotes). */
-static char *completion_expand_text(JsonObject *item, const char *raw,
-                                    gboolean snippet, int *sel_start,
-                                    int *sel_end, GArray **out_stops,
-                                    int *out_exit) {
+typedef struct {
+    RhSnippetContext ctx;
+    char *date;
+    char *time;
+    char *filename;
+    char *filename_base;
+    char *directory;
+    char *filepath;
+    char *workspace;
+    char *enclosing_type;
+} SnippetCtxStorage;
+
+static void snippet_ctx_clear(SnippetCtxStorage *st) {
+    if (st == NULL) {
+        return;
+    }
+    g_free(st->date);
+    g_free(st->time);
+    g_free(st->filename);
+    g_free(st->filename_base);
+    g_free(st->directory);
+    g_free(st->filepath);
+    g_free(st->workspace);
+    g_free(st->enclosing_type);
+    memset(st, 0, sizeof(*st));
+}
+
+static void snippet_ctx_init(SnippetCtxStorage *st, RhLspBridge *bridge,
+                             RhEditor *editor) {
+    memset(st, 0, sizeof(*st));
+    GDateTime *now = g_date_time_new_now_local();
+    if (now != NULL) {
+        st->date = g_date_time_format(now, "%Y-%m-%d");
+        st->time = g_date_time_format(now, "%H:%M:%S");
+        g_date_time_unref(now);
+    }
+    const char *path = editor != NULL ? rh_editor_get_path(editor) : NULL;
+    if (path != NULL && path[0] != '\0') {
+        st->filepath = g_strdup(path);
+        st->filename = g_path_get_basename(path);
+        st->directory = g_path_get_dirname(path);
+        st->filename_base = g_strdup(st->filename);
+        char *dot = strrchr(st->filename_base, '.');
+        if (dot != NULL && dot != st->filename_base) {
+            *dot = '\0';
+        }
+    }
+    if (bridge != NULL && bridge->workspace != NULL &&
+        bridge->workspace[0] != '\0') {
+        st->workspace = g_path_get_basename(bridge->workspace);
+    }
+    if (editor != NULL) {
+        char *text = rh_editor_get_text(editor, NULL);
+        if (text != NULL) {
+            char *enclosing = rh_java_enclosing_path(
+                text, rh_editor_get_cursor_offset(editor));
+            if (enclosing != NULL && enclosing[0] != '\0') {
+                const char *sep = strstr(enclosing, " \xE2\x80\xBA ");
+                st->enclosing_type = sep != NULL
+                    ? g_strndup(enclosing, (gsize)(sep - enclosing))
+                    : g_strdup(enclosing);
+            }
+            g_free(enclosing);
+            g_free(text);
+        }
+    }
+    st->ctx.user = g_get_user_name();
+    st->ctx.date = st->date;
+    st->ctx.time = st->time;
+    st->ctx.filename = st->filename;
+    st->ctx.filename_base = st->filename_base;
+    st->ctx.directory = st->directory;
+    st->ctx.filepath = st->filepath;
+    st->ctx.workspace = st->workspace;
+    st->ctx.enclosing_type = st->enclosing_type;
+}
+
+static char *completion_expand_text_ctx(JsonObject *item, const char *raw,
+                                        gboolean snippet, int *sel_start,
+                                        int *sel_end, GArray **out_stops,
+                                        int *out_exit,
+                                        const RhSnippetContext *context) {
     *sel_start = 0;
     *sel_end = 0;
     *out_stops = NULL;
@@ -2628,8 +2796,8 @@ static char *completion_expand_text(JsonObject *item, const char *raw,
         }
     }
     RhSnippetResult expanded = {0};
-    if (rh_snippet_expand(raw, (const char *const *)defaults, omit, count,
-                          &expanded)) {
+    if (rh_snippet_expand_ex(raw, (const char *const *)defaults, omit,
+                             count, context, &expanded)) {
         *sel_start = expanded.sel_start;
         *sel_end = expanded.sel_end;
         *out_stops = expanded.stops;
@@ -2663,9 +2831,26 @@ static char *completion_expand_text(JsonObject *item, const char *raw,
     return g_strdup(raw);
 }
 
+static char *completion_expand_text(RhLspBridge *self, RhEditor *editor,
+                                    JsonObject *item, const char *raw,
+                                    gboolean snippet, int *sel_start,
+                                    int *sel_end, GArray **out_stops,
+                                    int *out_exit) {
+    if (!snippet) {
+        return completion_expand_text_ctx(item, raw, snippet, sel_start,
+                                          sel_end, out_stops, out_exit, NULL);
+    }
+    SnippetCtxStorage storage;
+    snippet_ctx_init(&storage, self, editor);
+    char *result = completion_expand_text_ctx(
+        item, raw, snippet, sel_start, sel_end, out_stops, out_exit,
+        &storage.ctx);
+    snippet_ctx_clear(&storage);
+    return result;
+}
+
 gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
                                         JsonNode *item) {
-    (void)self;
     if (editor == NULL || item == NULL || !JSON_NODE_HOLDS_OBJECT(item)) {
         return FALSE;
     }
@@ -2690,7 +2875,7 @@ gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
                 const char *raw = json_object_get_string_member_with_default(
                     te, "newText", "");
                 main_span.text = completion_expand_text(
-                    obj, raw, snippet, &sel_start, &sel_end,
+                    self, editor, obj, raw, snippet, &sel_start, &sel_end,
                     &snippet_stops, &snippet_exit);
                 have_main = TRUE;
             }
@@ -2774,7 +2959,7 @@ gboolean rh_lsp_bridge_apply_completion(RhLspBridge *self, RhEditor *editor,
         main_span.start = cursor - prefix_chars;
         main_span.end = cursor;
         main_span.text = completion_expand_text(
-            obj, insert, snippet, &sel_start, &sel_end,
+            self, editor, obj, insert, snippet, &sel_start, &sel_end,
             &snippet_stops, &snippet_exit);
         g_free(text);
         have_main = TRUE;

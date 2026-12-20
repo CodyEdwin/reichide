@@ -238,7 +238,7 @@ struct _RhApp {
 
     /* format/organize-imports on save pipeline */
     RhEditor *pending_save_editor;
-    int pending_save_stage; /* 1 waiting format, 2 waiting organize imports */
+    int pending_save_stage; /* 1 format, 2 organize imports, 3 cleanUp */
 
     /* multi-file refactoring undo snapshots */
     GPtrArray *refactor_undo_stack; /* RefactorEdit* */
@@ -1749,14 +1749,18 @@ static void save_editor_internal(RhApp *self, RhEditor *editor,
         gboolean format = rh_settings_get_format_on_save(self->settings);
         gboolean organize =
             rh_settings_get_organize_imports_on_save(self->settings);
-        if (format || organize) {
+        gboolean cleanup = rh_settings_get_cleanup_on_save(self->settings);
+        if (format || organize || cleanup) {
             self->pending_save_editor = editor;
             if (format) {
                 self->pending_save_stage = 1;
                 rh_lsp_bridge_format(self->lsp, editor);
-            } else {
+            } else if (organize) {
                 self->pending_save_stage = 2;
                 rh_lsp_bridge_organize_imports(self->lsp, editor);
+            } else {
+                self->pending_save_stage = 3;
+                rh_lsp_bridge_cleanup(self->lsp, editor);
             }
         }
     }
@@ -1780,12 +1784,28 @@ static void on_lsp_document_edited(RhEditor *editor, const char *source,
             rh_lsp_bridge_organize_imports(self->lsp, editor);
             return;
         }
+        if (rh_settings_get_cleanup_on_save(self->settings)) {
+            self->pending_save_stage = 3;
+            rh_lsp_bridge_cleanup(self->lsp, editor);
+            return;
+        }
         self->pending_save_editor = NULL;
         self->pending_save_stage = 0;
         save_editor_internal(self, editor, FALSE);
         return;
     }
     if (self->pending_save_stage == 2) {
+        if (rh_settings_get_cleanup_on_save(self->settings)) {
+            self->pending_save_stage = 3;
+            rh_lsp_bridge_cleanup(self->lsp, editor);
+            return;
+        }
+        self->pending_save_editor = NULL;
+        self->pending_save_stage = 0;
+        save_editor_internal(self, editor, FALSE);
+        return;
+    }
+    if (self->pending_save_stage == 3) {
         self->pending_save_editor = NULL;
         self->pending_save_stage = 0;
         save_editor_internal(self, editor, FALSE);

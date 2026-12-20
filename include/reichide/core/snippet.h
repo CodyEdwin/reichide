@@ -43,6 +43,32 @@ gboolean rh_snippet_expand(const char *snippet,
                            guint n_placeholders,
                            RhSnippetResult *out);
 
+/* Template variables available to snippet expansion. All fields are borrowed
+ * strings (nullable); date is YYYY-MM-DD, time is HH:MM:SS, filename_base is
+ * the filename without its last extension. */
+typedef struct {
+    const char *user;
+    const char *date;
+    const char *time;
+    const char *filename;
+    const char *filename_base;
+    const char *directory;
+    const char *filepath;
+    const char *workspace;
+    const char *enclosing_type;
+} RhSnippetContext;
+
+/* Like rh_snippet_expand(), resolving `${name}` template variables from
+ * @context (Eclipse aliases date/user/enclosing_type plus TM_FILENAME,
+ * CURRENT_YEAR, etc.). Unknown variables and a NULL context keep the literal
+ * `${name}` unchanged. */
+gboolean rh_snippet_expand_ex(const char *snippet,
+                              const char *const *placeholder_defaults,
+                              const gboolean *omit_placeholder,
+                              guint n_placeholders,
+                              const RhSnippetContext *context,
+                              RhSnippetResult *out);
+
 /* Smart Java literal for a completion-label parameter type:
  * String/CharSequence -> "", char -> '', boolean -> false, integers -> 0,
  * float/double -> 0.0f/0.0, arrays -> new T[0], other references -> null.

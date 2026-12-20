@@ -641,3 +641,20 @@ GPtrArray and presented in a filterable chooser dialog (relative path plus
 line:column); selecting a row dispatches the same idle opener used for direct
 jumps. Single-location responses skip the dialog. This applies uniformly to
 references, call hierarchy, type hierarchy, and implementation results.
+
+## ADR-039: Snippet template variables and save-time JDT cleanup (2026-12-16)
+
+**Decision:** Template variable resolution is implemented inside the pure
+snippet parser via `RhSnippetContext` + `rh_snippet_expand_ex()` so the
+expansion rules (aliases, nested placeholders, unknown-variable preservation)
+are unit-testable. The UI-facing context (local date/time, user, editor
+filename/path, workspace basename, enclosing Java type via javasource) is built
+only in `lsp_bridge` at completion-application time. Existing
+`rh_snippet_expand()` delegates to the new API with a NULL context.
+
+Save actions gain a third LSP stage: `rh_lsp_bridge_cleanup()` sends
+`textDocument/codeAction` limited to `source.cleanUp`, applies the first
+usable action edit (or executes its command), and always calls
+`edit_applied(editor, "cleanup")` so `pending_save_stage` cannot hang even when
+the server is unavailable or returns no actions. The final save re-runs without
+actions to persist server-side edits.

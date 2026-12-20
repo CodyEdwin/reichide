@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.28.0).
+ReichIDE (as of 0.29.0).
 
 ---
 
@@ -75,7 +75,7 @@ ReichIDE (as of 0.28.0).
 - [x] Constructor completion (`new ` trigger) and override/implementation completions
 - [x] Guess method arguments ("Guess Method Arguments" content assist setting)
 - [x] Local variable and field name suggestions (`name`/`newName` proposals)
-- [ ] Template variable resolution (date, user, enclosing type)
+- [x] Template variable resolution (date, user, enclosing type)
 
 ## 4. Signature Help
 
@@ -191,7 +191,7 @@ ReichIDE (as of 0.28.0).
       and import from Eclipse `.epf`/XML formatter settings
 - [~] Line wrapping, indentation, blank lines, brace style, comment formatting options
 - [x] Organize imports (`Shift+Alt+O`, `source.organizeImports`) — exists as code action
-- [~] Clean Up (`source.cleanUp`) on save with selectable clean-up profile
+- [x] Clean Up (`source.cleanUp`) on save with selectable clean-up profile
 - [~] Sort members (`source.sortMembers`) and sort imports order
 - [~] Add/remove `final` modifiers, `this.` qualifier, `@Override`, `@Nullable`
 - [x] Fix indentation and trim trailing whitespace (editor-level)

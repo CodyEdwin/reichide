@@ -483,3 +483,11 @@ Append-only narrative of decisions, incidents and verified results.
   messages toast. Replaced first-location-only navigation with a filterable
   Locations chooser dialog for multi-result references/hierarchy requests.
   `make test` 93 C + 23 Java = 116 tests, 0 failed; smoke clean.
+
+- **2026-12-16 — 0.29.0 snippet variables + JDT LS source.cleanUp on save.**
+  Added RhSnippetContext/rh_snippet_expand_ex with date/time/user/filename/
+  directory/filepath/workspace/enclosing-type variables and nested placeholder
+  support; lsp_bridge builds context from editor path/workspace/enclosing Java
+  type. Added rh_lsp_bridge_cleanup (source.cleanUp codeAction) and wired save
+  pipeline stage 3 after format/organize imports. `make test` passes 94 C + 23
+  Java = 117 test cases (0 failed); smoke clean.

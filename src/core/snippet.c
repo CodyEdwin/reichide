@@ -26,6 +26,7 @@ typedef struct {
     const char *const *defaults;
     const gboolean *omit;
     guint n_placeholders;
+    const RhSnippetContext *ctx;
 } SnippetParser;
 
 static void append_bytes(SnippetParser *sp, const char *data, gsize len) {
@@ -143,6 +144,98 @@ static void parser_remove_trailing_comma(SnippetParser *sp) {
     }
 }
 
+static gboolean snippet_var_is(const char *name, gsize len, const char *lit) {
+    return len == strlen(lit) && g_ascii_strncasecmp(name, lit, len) == 0;
+}
+
+/* Resolve a template variable name to a newly allocated value, or NULL when
+ * unknown. Known variables with missing context fields resolve to "". */
+static char *snippet_lookup_variable(const RhSnippetContext *ctx,
+                                     const char *name, gsize len) {
+    if (ctx == NULL) {
+        return NULL;
+    }
+    const char *plain = "";
+    if (snippet_var_is(name, len, "user") ||
+        snippet_var_is(name, len, "username")) {
+        return g_strdup(ctx->user != NULL ? ctx->user : plain);
+    }
+    if (snippet_var_is(name, len, "date") ||
+        snippet_var_is(name, len, "current_date")) {
+        return g_strdup(ctx->date != NULL ? ctx->date : plain);
+    }
+    if (snippet_var_is(name, len, "time") ||
+        snippet_var_is(name, len, "current_time")) {
+        return g_strdup(ctx->time != NULL ? ctx->time : plain);
+    }
+    if (snippet_var_is(name, len, "year") ||
+        snippet_var_is(name, len, "current_year") ||
+        snippet_var_is(name, len, "month") ||
+        snippet_var_is(name, len, "current_month") ||
+        snippet_var_is(name, len, "day") ||
+        snippet_var_is(name, len, "current_day")) {
+        if (ctx->date == NULL || strlen(ctx->date) < 10) {
+            return g_strdup(plain);
+        }
+        if (snippet_var_is(name, len, "year") ||
+            snippet_var_is(name, len, "current_year")) {
+            return g_strndup(ctx->date, 4);
+        }
+        if (snippet_var_is(name, len, "month") ||
+            snippet_var_is(name, len, "current_month")) {
+            return g_strndup(ctx->date + 5, 2);
+        }
+        return g_strndup(ctx->date + 8, 2);
+    }
+    if (snippet_var_is(name, len, "hour") ||
+        snippet_var_is(name, len, "current_hour") ||
+        snippet_var_is(name, len, "minute") ||
+        snippet_var_is(name, len, "current_minute") ||
+        snippet_var_is(name, len, "second") ||
+        snippet_var_is(name, len, "current_second")) {
+        if (ctx->time == NULL || strlen(ctx->time) < 8) {
+            return g_strdup(plain);
+        }
+        if (snippet_var_is(name, len, "hour") ||
+            snippet_var_is(name, len, "current_hour")) {
+            return g_strndup(ctx->time, 2);
+        }
+        if (snippet_var_is(name, len, "minute") ||
+            snippet_var_is(name, len, "current_minute")) {
+            return g_strndup(ctx->time + 3, 2);
+        }
+        return g_strndup(ctx->time + 6, 2);
+    }
+    if (snippet_var_is(name, len, "filename") ||
+        snippet_var_is(name, len, "tm_filename")) {
+        return g_strdup(ctx->filename != NULL ? ctx->filename : plain);
+    }
+    if (snippet_var_is(name, len, "filename_base") ||
+        snippet_var_is(name, len, "tm_filename_base")) {
+        return g_strdup(ctx->filename_base != NULL ? ctx->filename_base
+                                                   : plain);
+    }
+    if (snippet_var_is(name, len, "directory") ||
+        snippet_var_is(name, len, "tm_directory")) {
+        return g_strdup(ctx->directory != NULL ? ctx->directory : plain);
+    }
+    if (snippet_var_is(name, len, "filepath") ||
+        snippet_var_is(name, len, "tm_filepath")) {
+        return g_strdup(ctx->filepath != NULL ? ctx->filepath : plain);
+    }
+    if (snippet_var_is(name, len, "workspace") ||
+        snippet_var_is(name, len, "workspace_name") ||
+        snippet_var_is(name, len, "project_name")) {
+        return g_strdup(ctx->workspace != NULL ? ctx->workspace : plain);
+    }
+    if (snippet_var_is(name, len, "enclosing_type") ||
+        snippet_var_is(name, len, "primary_type_name")) {
+        return g_strdup(ctx->enclosing_type != NULL ? ctx->enclosing_type
+                                                    : plain);
+    }
+    return NULL;
+}
+
 static void parse_fragment(const char **pp, const char *end, SnippetParser *sp,
                            gboolean stop_at_brace);
 
@@ -198,6 +291,26 @@ static void parse_fragment(const char **pp, const char *end, SnippetParser *sp,
             }
             if (p[1] == '{') {
                 const char *q = p + 2;
+                if (q < end &&
+                    (g_ascii_isalpha(*q) || *q == '_')) {
+                    const char *name_start = q;
+                    while (q < end &&
+                           (g_ascii_isalnum(*q) || *q == '_')) {
+                        q++;
+                    }
+                    if (q < end && *q == '}') {
+                        char *value = snippet_lookup_variable(
+                            sp->ctx, name_start, (gsize)(q - name_start));
+                        if (value != NULL) {
+                            append_text(sp, value);
+                            g_free(value);
+                        } else {
+                            append_bytes(sp, p, (gsize)(q + 1 - p));
+                        }
+                        p = q + 1;
+                        continue;
+                    }
+                }
                 gboolean has_digits = FALSE;
                 int index = 0;
                 while (q < end && g_ascii_isdigit(*q)) {
@@ -318,11 +431,12 @@ void rh_snippet_result_clear(RhSnippetResult *result) {
     result->exit_pos = 0;
 }
 
-gboolean rh_snippet_expand(const char *snippet,
-                           const char *const *placeholder_defaults,
-                           const gboolean *omit_placeholder,
-                           guint n_placeholders,
-                           RhSnippetResult *out) {
+gboolean rh_snippet_expand_ex(const char *snippet,
+                              const char *const *placeholder_defaults,
+                              const gboolean *omit_placeholder,
+                              guint n_placeholders,
+                              const RhSnippetContext *context,
+                              RhSnippetResult *out) {
     if (out == NULL || snippet == NULL) {
         return FALSE;
     }
@@ -341,6 +455,7 @@ gboolean rh_snippet_expand(const char *snippet,
         .defaults = placeholder_defaults,
         .omit = omit_placeholder,
         .n_placeholders = n_placeholders,
+        .ctx = context,
     };
     const char *p = snippet;
     const char *end = snippet + strlen(snippet);
@@ -372,6 +487,15 @@ gboolean rh_snippet_expand(const char *snippet,
     out->exit_pos = sp.have_zero ? sp.zero_start : sp.chars;
     out->text = g_string_free(sp.out, FALSE);
     return TRUE;
+}
+
+gboolean rh_snippet_expand(const char *snippet,
+                           const char *const *placeholder_defaults,
+                           const gboolean *omit_placeholder,
+                           guint n_placeholders,
+                           RhSnippetResult *out) {
+    return rh_snippet_expand_ex(snippet, placeholder_defaults,
+                                omit_placeholder, n_placeholders, NULL, out);
 }
 
 static char *trimmed_copy(const char *start, const char *end) {

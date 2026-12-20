@@ -92,6 +92,49 @@ static void test_omit_choices_and_nesting(void) {
     rh_snippet_result_clear(&r);
 }
 
+static void test_template_variables(void) {
+    const RhSnippetContext ctx = {
+        .user = "alice",
+        .date = "2026-12-20",
+        .time = "09:05:07",
+        .filename = "Main.java",
+        .filename_base = "Main",
+        .directory = "/proj/src",
+        .filepath = "/proj/src/Main.java",
+        .workspace = "Java Game",
+        .enclosing_type = "Main",
+    };
+    RhSnippetResult r = {0};
+    RH_CHECK(rh_snippet_expand_ex(
+        "${user}|${date} ${time}|${CURRENT_YEAR}-${CURRENT_MONTH}-${CURRENT_DAY}"
+        "|${CURRENT_HOUR}:${CURRENT_MINUTE}:${CURRENT_SECOND}"
+        "|${TM_FILENAME}|${TM_FILENAME_BASE}|${TM_DIRECTORY}|${TM_FILEPATH}"
+        "|${enclosing_type}|${project_name}",
+        NULL, NULL, 0, &ctx, &r));
+    RH_CHECK_STR_EQ(r.text,
+        "alice|2026-12-20 09:05:07|2026-12-20|09:05:07"
+        "|Main.java|Main|/proj/src|/proj/src/Main.java|Main|Java Game");
+    rh_snippet_result_clear(&r);
+
+    /* Variables inside placeholders expand before selection recording. */
+    RH_CHECK(rh_snippet_expand_ex("class ${1:${enclosing_type}} { $0 }",
+                                  NULL, NULL, 0, &ctx, &r));
+    RH_CHECK_STR_EQ(r.text, "class Main {  }");
+    RH_CHECK(r.stops != NULL && r.stops->len == 1);
+    RhSnippetStop *stop = &g_array_index(r.stops, RhSnippetStop, 0);
+    RH_CHECK_INT_EQ(stop->start, 6);
+    RH_CHECK_INT_EQ(stop->end, 10);
+    rh_snippet_result_clear(&r);
+
+    /* Unknown variables stay literal when context exists or is NULL. */
+    RH_CHECK(rh_snippet_expand_ex("${doesNotExist}", NULL, NULL, 0, &ctx, &r));
+    RH_CHECK_STR_EQ(r.text, "${doesNotExist}");
+    rh_snippet_result_clear(&r);
+    RH_CHECK(rh_snippet_expand("${user}", NULL, NULL, 0, &r));
+    RH_CHECK_STR_EQ(r.text, "${user}");
+    rh_snippet_result_clear(&r);
+}
+
 static void test_java_defaults_and_label_types(void) {
     gboolean inside = FALSE;
     char *lit = rh_snippet_java_default("String", &inside);
@@ -153,4 +196,5 @@ RH_TEST_MAIN("snippet", {
     RH_RUN(test_placeholder_defaults);
     RH_RUN(test_omit_choices_and_nesting);
     RH_RUN(test_java_defaults_and_label_types);
+    RH_RUN(test_template_variables);
 })

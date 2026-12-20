@@ -2,6 +2,25 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.29.0 — 2026-12-16
+
+- **Snippet template variable resolution.** Added `RhSnippetContext` and
+  `rh_snippet_expand_ex()` to `core/snippet`: expands `${user}`, `${date}`,
+  `${time}`, `${CURRENT_YEAR/MONTH/DAY/HOUR/MINUTE/SECOND}`,
+  `${TM_FILENAME}`, `${TM_FILENAME_BASE}`, `${TM_DIRECTORY}`,
+  `${TM_FILEPATH}`, `${workspace}`/`${project_name}`, and
+  `${enclosing_type}`/`${primary_type_name}` (case-insensitive aliases;
+  nested variables inside placeholders work; unknown variables stay literal).
+  Completion snippet application now builds context from the editor path,
+  current local date/time, workspace name, and enclosing Java type.
+- **JDT LS `source.cleanUp` on save.** `rh_lsp_bridge_cleanup()` requests
+  `textDocument/codeAction` with `only: ["source.cleanUp"]`, applies the first
+  available edit/command, and always signals completion so the save pipeline
+  advances. Save actions now run format → organize imports → cleanUp → final
+  save when each option is enabled.
+- **Tests and verification.** Added snippet-variable unit tests. `make test`
+  passes 94 C + 23 Java = 117 test cases (0 failed); smoke clean.
+
 ## 0.28.0 — 2026-12-16
 
 - **LSP progress and actionable notifications in the UI.** `lsp_bridge` now
