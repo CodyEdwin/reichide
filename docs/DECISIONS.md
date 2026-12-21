@@ -692,3 +692,18 @@ start) and after each successful non-stale Gradle sync so server classpaths
 track build changes. Javadoc location is persisted as a project preference and
 surfaced in the Build Path dialog; deeper per-library attachment remains a
 future refinement.
+
+## ADR-042: Java launch configurations and self-spawned debuggee process (2026-12-20)
+
+**Decision:** Java application launches are separate from Gradle run
+configurations in `core/java_runs` (`~/.config/reichide/java-run-configs.ini`),
+storing name, main class, program args, VM args, working directory and raw
+`KEY=VALUE` environment text. Validation lives in the core module so UI and
+reload paths share identical rules. App-launched configurations resolve
+relative working directories against the active project root and forward env
+as a JSON object. The engine's `DebugService.launch` no longer relies on the
+JDI CommandLineLaunch connector (which cannot set env/cwd); it starts the JVM
+with `java -agentlib:jdwp=...` through `ProcessBuilder` (cwd/env/program args),
+attaches to a reserved loopback port, emits `debug.started`, and resumes after
+250 ms so the client can install breakpoints first. Early launch failures
+return captured process output.

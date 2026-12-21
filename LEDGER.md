@@ -506,3 +506,12 @@ Append-only narrative of decisions, incidents and verified results.
   sync trigger; settings javadoc_location persisted/UI/Build Path display;
   lsp_bridge import_projects command on ServiceReady and Gradle sync. `make
   test` passes 96 C + 23 Java = 119 test cases (0 failed); smoke clean.
+
+- **2026-12-20 — 0.32.0 Java run configurations, debugger env/workdir, run-config lifetime fix.**
+  Added core/java_runs (INI persistence, env validation, tests), Java Run
+  Configurations dialog, Run/Debug Java Configuration pickers, Manage dialog
+  and Run Last Launch. Engine DebugService now spawns java with JDWP and
+  attaches, honoring working_dir/env/args with delayed resume; new engine test
+  covers env/workdir/args. Fixed settings open/close freeing RhRunConfigs and
+  free run configs with app. `make test` passes 100 C + 24 Java = 124 cases
+  (0 failed); smoke clean.

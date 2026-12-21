@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.31.0).
+ReichIDE (as of 0.32.0).
 
 ---
 
@@ -264,14 +264,14 @@ ReichIDE (as of 0.31.0).
 ## 16. Running, Debugging & Launch
 
 - [x] Gradle task discovery/run with streaming output, cancel, arguments, configs
-- [~] Java run configurations (main class, program args, VM args, JRE, env,
+- [x] Java run configurations (main class, program args, VM args, JRE, env,
       working directory, per-launch and shared configs)
 - [x] Run/Debug current file (main method detection)
 - [~] JDWP debugger: breakpoints (line, method, exception, conditional),
       suspend/resume/step over/into/out, call stack, variables view, watches,
       evaluate expression, threads, hot code replace, drop to frame
 - [~] Hit count and breakpoint actions/conditions
-- [ ] Debug configs persisted alongside Gradle run configurations
+- [x] Debug configs persisted alongside Gradle run configurations
 - [~] Launch error reporting and console hyperlinks to stack trace lines
 - [~] Run history and re-run last launch
 - [x] Remote JVM attach (`-agentlib:jdwp` attach configs)

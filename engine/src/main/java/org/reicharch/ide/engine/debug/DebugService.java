@@ -64,13 +64,18 @@ import org.reicharch.ide.engine.util.Argv;
 import org.reicharch.ide.engine.util.Json;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -152,35 +157,128 @@ public final class DebugService implements AutoCloseable {
         String programArgs = Json.stringOr(params, "args", "");
         String vmArgs = Json.stringOr(params, "vm_args", "");
         String javaHome = Json.stringOr(params, "java_home", "").trim();
+        String workingDir = Json.stringOr(params, "working_dir", "").trim();
+        if (workingDir.isEmpty()) {
+            workingDir = workspace;
+        }
+        if (!Files.isDirectory(Paths.get(workingDir))) {
+            throw RpcException.invalidParams(
+                    "working directory does not exist: " + workingDir);
+        }
         close();
 
-        Session s = new Session();
-        LaunchingConnector connector = Bootstrap.virtualMachineManager().defaultConnector();
-        Map<String, Connector.Argument> arguments = connector.defaultArguments();
-        if (arguments.containsKey("home") && !javaHome.isEmpty()) {
-            arguments.get("home").setValue(javaHome);
+        String javaExe = javaHome.isEmpty()
+                ? Paths.get(System.getProperty("java.home"), "bin", "java").toString()
+                : Paths.get(javaHome, "bin", "java").toString();
+        if (!Files.isExecutable(Paths.get(javaExe))) {
+            throw RpcException.invalidParams("Java executable not found: " + javaExe);
         }
-        arguments.get("main").setValue(
-                programArgs.isEmpty() ? mainClass : mainClass + " " + programArgs);
-        StringBuilder options = new StringBuilder();
-        if (!vmArgs.isEmpty()) {
-            options.append(vmArgs).append(' ');
+        int port;
+        try (ServerSocket socket = new ServerSocket(0, 1,
+                InetAddress.getByName("127.0.0.1"))) {
+            port = socket.getLocalPort();
+        } catch (IOException e) {
+            throw RpcException.serverError(
+                    "Cannot reserve JDWP port: " + e.getMessage());
         }
-        if (!classpath.isEmpty()) {
-            options.append("-classpath ").append(quoteOption(classpath));
-        }
-        arguments.get("options").setValue(options.toString().trim());
-        arguments.get("suspend").setValue("true");
-        VirtualMachine vm;
+
+        List<String> command = new ArrayList<>();
+        command.add(javaExe);
+        command.add("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,"
+                + "address=127.0.0.1:" + port);
         try {
-            vm = connector.launch(arguments);
-        } catch (Exception e) {
+            command.addAll(Argv.split(vmArgs));
+            if (!classpath.isEmpty()) {
+                command.add("-classpath");
+                command.add(classpath);
+            }
+            command.add(mainClass);
+            command.addAll(Argv.split(programArgs));
+        } catch (IllegalArgumentException e) {
+            throw RpcException.invalidParams("arguments: " + e.getMessage());
+        }
+
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.directory(new File(workingDir));
+        if (params.has("env") && params.get("env").isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry
+                    : params.getAsJsonObject("env").entrySet()) {
+                if (entry.getValue().isJsonPrimitive()) {
+                    builder.environment().put(entry.getKey(),
+                            entry.getValue().getAsString());
+                }
+            }
+        }
+        Process process;
+        try {
+            process = builder.start();
+        } catch (IOException e) {
             throw RpcException.serverError(
                     "Cannot launch debuggee: " + (e.getMessage() == null
                             ? e.getClass().getSimpleName() : e.getMessage()));
         }
+
+        AttachingConnector connector = null;
+        for (AttachingConnector candidate
+                : Bootstrap.virtualMachineManager().attachingConnectors()) {
+            if ("com.sun.jdi.SocketAttach".equals(candidate.name())) {
+                connector = candidate;
+                break;
+            }
+        }
+        if (connector == null) {
+            process.destroyForcibly();
+            throw RpcException.serverError("JDWP socket attaching connector unavailable");
+        }
+        VirtualMachine vm = null;
+        Exception lastError = null;
+        for (int attempt = 0; attempt < 120; attempt++) {
+            if (!process.isAlive()) {
+                String output = drainProcessOutput(process);
+                throw RpcException.serverError(
+                        "Debuggee exited before attaching (exit "
+                                + process.exitValue() + ")"
+                                + (output.isEmpty() ? "" : ": " + output));
+            }
+            Map<String, Connector.Argument> arguments = connector.defaultArguments();
+            if (arguments.containsKey("hostname")) {
+                arguments.get("hostname").setValue("127.0.0.1");
+            }
+            if (arguments.containsKey("port")) {
+                arguments.get("port").setValue(String.valueOf(port));
+            }
+            if (arguments.containsKey("timeout")) {
+                arguments.get("timeout").setValue("500");
+            }
+            try {
+                vm = connector.attach(arguments);
+                break;
+            } catch (Exception e) {
+                lastError = e;
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        if (vm == null) {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+            String output = drainProcessOutput(process);
+            String detail = lastError == null ? "" : lastError.getMessage();
+            if (output.length() > 0) {
+                detail = detail.isEmpty() ? output : detail + ": " + output;
+            }
+            throw RpcException.serverError("Cannot attach debugger to launched JVM: "
+                    + (detail.isEmpty() ? "timeout" : detail));
+        }
+
+        Session s = new Session();
         s.vm = vm;
-        s.process = vm.process();
+        s.process = process;
         s.erm = vm.eventRequestManager();
         synchronized (lock) {
             session = s;
@@ -194,6 +292,7 @@ public final class DebugService implements AutoCloseable {
         JsonObject started = Json.object();
         started.addProperty("started", true);
         started.addProperty("main_class", mainClass);
+        started.addProperty("working_dir", workingDir);
         started.add("process", data(""));
         events.event("debug.started", started);
 
@@ -202,7 +301,47 @@ public final class DebugService implements AutoCloseable {
         s.eventThread = new Thread(() -> eventLoop(s), "reichide-debug-events");
         s.eventThread.setDaemon(true);
         s.eventThread.start();
+        /* Give the client a short window to install breakpoints before the
+         * suspended-at-startup JVM is allowed to run main(). */
+        Thread resumeThread = new Thread(() -> {
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (!s.terminated.get() && s.vm != null) {
+                try {
+                    s.vm.resume();
+                } catch (Exception ignored) {
+                    // already running or disconnected
+                }
+            }
+        }, "reichide-debug-resume");
+        resumeThread.setDaemon(true);
+        resumeThread.start();
         return started;
+    }
+
+    private static String drainProcessOutput(Process process) {
+        try {
+            if (!process.waitFor(500, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly();
+            }
+            String out = new String(process.getInputStream().readAllBytes(),
+                    StandardCharsets.UTF_8).trim();
+            String err = new String(process.getErrorStream().readAllBytes(),
+                    StandardCharsets.UTF_8).trim();
+            if (out.isEmpty()) {
+                return err;
+            }
+            if (err.isEmpty()) {
+                return out;
+            }
+            return out + "\n" + err;
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /** Attach to a running JVM's JDWP socket. Params: host?, port. */
@@ -356,7 +495,10 @@ public final class DebugService implements AutoCloseable {
                 boolean resume = true;
                 for (Event event : set) {
                     if (event instanceof VMStartEvent) {
-                        resume = true;
+                        /* Keep the VM suspended; launch() schedules a short
+                         * delayed resume so breakpoints can be installed, and
+                         * attach() resumes explicitly when requested. */
+                        resume = false;
                     } else if (event instanceof ClassPrepareEvent cpe) {
                         installPendingForClass(s, cpe.referenceType());
                         resume = true;

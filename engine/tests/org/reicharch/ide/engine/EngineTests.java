@@ -1472,6 +1472,64 @@ public final class EngineTests {
         }
     }
 
+    private static void testDebugServiceEnvAndWorkingDir() throws Exception {
+        Path dir = tempDir("rh-debug-env-");
+        Path src = dir.resolve("EnvMain.java");
+        Path classes = dir.resolve("classes");
+        Path work = dir.resolve("run-here");
+        Files.createDirectories(classes);
+        Files.createDirectories(work);
+        Files.writeString(src,
+                "public class EnvMain {\n"
+                + "    public static void main(String[] args) {\n"
+                + "        System.out.println(\"ENV=\" + System.getenv(\"RH_TEST_VAR\"));\n"
+                + "        System.out.println(\"CWD=\" + System.getProperty(\"user.dir\"));\n"
+                + "        System.out.println(\"ARGS=\" + String.join(\",\", args));\n"
+                + "    }\n"
+                + "}\n");
+        String javac = System.getProperty("java.home") + "/bin/javac";
+        Process compile = new ProcessBuilder(javac, "-g", "-d", classes.toString(),
+                src.toString()).redirectErrorStream(true).start();
+        String compileOut = new String(compile.getInputStream().readAllBytes(),
+                StandardCharsets.UTF_8);
+        checkEq(compile.waitFor(), 0, "env debug program compiled: " + compileOut);
+        CaptureSink sink = new CaptureSink();
+        DebugService debug = new DebugService(sink);
+        try {
+            JsonObject params = Json.object();
+            params.addProperty("workspace", dir.toString());
+            params.addProperty("main_class", "EnvMain");
+            params.addProperty("working_dir", work.toString());
+            params.addProperty("args", "one two");
+            JsonObject env = Json.object();
+            env.addProperty("RH_TEST_VAR", "hello-env");
+            params.add("env", env);
+            JsonArray cp = new JsonArray();
+            cp.add(classes.toString());
+            params.add("classpath", cp);
+            debug.launch(params);
+            check(waitForEvent(sink.events, "debug.started", d -> true, 3000) != null,
+                    "env debug.started emitted");
+            check(waitForEvent(sink.events, "debug.terminated", d -> true, 15000) != null,
+                    "env debuggee terminated");
+            StringBuilder output = new StringBuilder();
+            for (JsonObject ev : sink.events) {
+                if ("debug.output".equals(Json.stringOr(ev, "event", ""))
+                        && ev.has("data") && ev.get("data").isJsonObject()) {
+                    output.append(Json.stringOr(
+                            ev.getAsJsonObject("data"), "line", "")).append('\n');
+                }
+            }
+            String text = output.toString();
+            check(text.contains("ENV=hello-env"), "environment passed: " + text);
+            check(text.contains("CWD=" + work.toRealPath()), "working dir honored: " + text);
+            check(text.contains("ARGS=one,two"), "program args passed: " + text);
+        } finally {
+            debug.close();
+            cleanup(dir);
+        }
+    }
+
     private static void testDebugServiceAttach() throws Exception {
         Path dir = tempDir("rh-debug-attach-");
         Path src = dir.resolve("DebugMain.java");
@@ -2720,6 +2778,8 @@ public final class EngineTests {
         test("lsp service basics", EngineTests::testLspServiceBasics);
         test("lsp service with jdtls", EngineTests::testLspServiceWithJdtls);
         test("debug service", EngineTests::testDebugService);
+        test("debug service env and working dir",
+                EngineTests::testDebugServiceEnvAndWorkingDir);
         test("debug service attach", EngineTests::testDebugServiceAttach);
         test("acp framing", EngineTests::testAcpFraming);
         test("acp connection", EngineTests::testAcpConnection);

@@ -37,6 +37,7 @@
 #include "reichide/core/project.h"
 #include "reichide/core/projects.h"
 #include "reichide/core/run_configs.h"
+#include "reichide/core/java_runs.h"
 #include "reichide/core/settings.h"
 #include "reichide/core/util.h"
 #include "reichide/core/workspace.h"
@@ -60,6 +61,7 @@
 #include "reichide/ui/quick_open.h"
 #include "reichide/ui/quick_pick.h"
 #include "reichide/ui/run_configs_dialog.h"
+#include "reichide/ui/java_runs_dialog.h"
 #include "reichide/ui/project_tree.h"
 #include "reichide/ui/search_panel.h"
 #include "reichide/ui/settings_dialog.h"
@@ -255,6 +257,13 @@ struct _RhApp {
 
     RhSettingsDialog *settings_dialog;
     RhRunConfigs *run_configs;
+    RhJavaRuns *java_runs;
+    char *last_launch_main;
+    char *last_launch_args;
+    char *last_launch_vm_args;
+    char *last_launch_dir;
+    char *last_launch_env;
+    gboolean last_launch_debug;
     gboolean settings_gradle_done;
     gboolean settings_gradle_ok;
     guint settings_gradle_count;
@@ -485,6 +494,14 @@ static void action_debug_java(GSimpleAction *action, GVariant *parameter,
                               gpointer user_data);
 static void action_run_java(GSimpleAction *action, GVariant *parameter,
                             gpointer user_data);
+static void action_java_run_configs(GSimpleAction *action, GVariant *parameter,
+                                    gpointer user_data);
+static void action_java_debug_configs(GSimpleAction *action,
+                                      GVariant *parameter, gpointer user_data);
+static void action_java_manage_configs(GSimpleAction *action,
+                                       GVariant *parameter, gpointer user_data);
+static void action_run_last_launch(GSimpleAction *action, GVariant *parameter,
+                                   gpointer user_data);
 static void action_run_test_at_cursor(GSimpleAction *action,
                                       GVariant *parameter, gpointer user_data);
 static void action_debug_test_at_cursor(GSimpleAction *action,
@@ -2877,10 +2894,6 @@ static void settings_discovery_reset(RhApp *self) {
     self->settings_jdk_done = FALSE;
     self->settings_jdk_ok = FALSE;
     self->settings_jdk_count = 0;
-    if (self->run_configs != NULL) {
-        rh_run_configs_free(self->run_configs);
-        self->run_configs = NULL;
-    }
     g_clear_pointer(&self->settings_gradle_error, g_free);
     g_clear_pointer(&self->settings_jdk_error, g_free);
 }
@@ -5834,27 +5847,71 @@ static void collect_debug_jars(JsonArray *cp, const char *dir, guint *count) {
     g_dir_close(handle);
 }
 
-static void debug_launch_java(RhApp *self, gboolean debug_mode) {
-    RhEditor *editor = active_editor(self);
-    if (editor == NULL || !editor_is_java_source(editor)) {
-        append_output(self, "==> Open a Java file with a main method first");
-        return;
-    }
-    char *text = rh_editor_get_text(editor, NULL);
-    char *main_class = text != NULL ? rh_java_find_main_class(text) : NULL;
-    g_free(text);
-    if (main_class == NULL) {
-        append_output(self, "==> No static void main(String[] args) method found");
+static void remember_last_launch(RhApp *self, const char *main_class,
+                                 const char *args, const char *vm_args,
+                                 const char *working_dir, const char *env,
+                                 gboolean debug_mode) {
+    g_free(self->last_launch_main);
+    self->last_launch_main = g_strdup(main_class);
+    g_free(self->last_launch_args);
+    self->last_launch_args = g_strdup(args != NULL ? args : "");
+    g_free(self->last_launch_vm_args);
+    self->last_launch_vm_args = g_strdup(vm_args != NULL ? vm_args : "");
+    g_free(self->last_launch_dir);
+    self->last_launch_dir = g_strdup(working_dir != NULL ? working_dir : "");
+    g_free(self->last_launch_env);
+    self->last_launch_env = g_strdup(env != NULL ? env : "");
+    self->last_launch_debug = debug_mode;
+}
+
+static void launch_java_application(RhApp *self, const char *main_class,
+                                    const char *program_args,
+                                    const char *vm_args,
+                                    const char *working_dir,
+                                    const char *env_text,
+                                    gboolean debug_mode) {
+    if (main_class == NULL || main_class[0] == '\0') {
+        append_output(self, "==> Main class is required");
         return;
     }
     const char *root = project_root(self);
     if (root == NULL) {
-        g_free(main_class);
         append_output(self, "==> Open a project or folder before running Java");
         return;
     }
+    char *resolved_dir = NULL;
+    if (working_dir != NULL && working_dir[0] != '\0') {
+        resolved_dir = g_path_is_absolute(working_dir)
+            ? g_strdup(working_dir)
+            : g_build_filename(root, working_dir, NULL);
+    } else {
+        resolved_dir = g_strdup(root);
+    }
+    if (!g_file_test(resolved_dir, G_FILE_TEST_IS_DIR)) {
+        char *msg = g_strdup_printf("==> Working directory does not exist: %s",
+                                    resolved_dir);
+        append_output(self, msg);
+        g_free(msg);
+        g_free(resolved_dir);
+        return;
+    }
+    char **env_keys = NULL;
+    char **env_values = NULL;
+    GError *env_error = NULL;
+    if (!rh_java_runs_parse_env(env_text, &env_keys, &env_values,
+                                &env_error)) {
+        char *msg = g_strdup_printf("==> Invalid environment: %s",
+            env_error != NULL ? env_error->message : "parse error");
+        append_output(self, msg);
+        g_free(msg);
+        g_clear_error(&env_error);
+        g_free(resolved_dir);
+        return;
+    }
     if (!ensure_engine(self)) {
-        g_free(main_class);
+        g_strfreev(env_keys);
+        g_strfreev(env_values);
+        g_free(resolved_dir);
         return;
     }
     JsonObject *params = json_object_new();
@@ -5885,18 +5942,197 @@ static void debug_launch_java(RhApp *self, gboolean debug_mode) {
     collect_debug_jars(cp, libs, &jar_count);
     g_free(libs);
     json_object_set_array_member(params, "classpath", cp);
-    json_object_set_string_member(params, "args", "");
-    json_object_set_string_member(params, "vm_args", "");
+    json_object_set_string_member(params, "args",
+                                  program_args != NULL ? program_args : "");
+    json_object_set_string_member(params, "vm_args",
+                                  vm_args != NULL ? vm_args : "");
+    json_object_set_string_member(params, "working_dir", resolved_dir);
+    JsonObject *env_obj = json_object_new();
+    for (guint i = 0; env_keys != NULL && env_keys[i] != NULL; i++) {
+        json_object_set_string_member(env_obj, env_keys[i],
+                                      env_values[i] != NULL ? env_values[i] : "");
+    }
+    json_object_set_object_member(params, "env", env_obj);
+    g_strfreev(env_keys);
+    g_strfreev(env_values);
+
     self->debug_starting = TRUE;
     self->debug_run_mode = !debug_mode;
     self->debug_install_bps = debug_mode;
+    remember_last_launch(self, main_class, program_args, vm_args,
+                         resolved_dir, env_text, debug_mode);
     char *msg = debug_mode
         ? g_strdup_printf("==> Starting debugger for %s", main_class)
         : g_strdup_printf("==> Running %s", main_class);
     append_output(self, msg);
     g_free(msg);
     debug_call(self, "debug.launch", params, on_debug_launch_response, self);
+    g_free(resolved_dir);
+}
+
+static void debug_launch_java(RhApp *self, gboolean debug_mode) {
+    RhEditor *editor = active_editor(self);
+    if (editor == NULL || !editor_is_java_source(editor)) {
+        append_output(self, "==> Open a Java file with a main method first");
+        return;
+    }
+    char *text = rh_editor_get_text(editor, NULL);
+    char *main_class = text != NULL ? rh_java_find_main_class(text) : NULL;
+    g_free(text);
+    if (main_class == NULL) {
+        append_output(self, "==> No static void main(String[] args) method found");
+        return;
+    }
+    launch_java_application(self, main_class, "", "", NULL, NULL, debug_mode);
     g_free(main_class);
+}
+
+static void on_java_runs_saved(const RhJavaRuns *runs, gpointer user_data) {
+    RhApp *self = user_data;
+    RhJavaRuns *copy = rh_java_runs_clone(runs);
+    rh_java_runs_free(self->java_runs);
+    self->java_runs = copy;
+    char *path = rh_java_runs_default_path();
+    GError *error = NULL;
+    if (!rh_java_runs_save(self->java_runs, path, &error)) {
+        char *msg = g_strdup_printf("==> Cannot save Java run configurations: %s",
+            error != NULL ? error->message : "unknown error");
+        append_output(self, msg);
+        g_free(msg);
+        g_clear_error(&error);
+    } else {
+        append_output(self, "==> Java run configurations saved");
+    }
+    g_free(path);
+}
+
+static void open_java_runs_manager(RhApp *self) {
+    rh_java_runs_dialog_present(self->window, self->java_runs,
+                                on_java_runs_saved, self);
+}
+
+typedef struct {
+    RhApp *app;
+    gboolean debug_mode;
+} JavaConfigPickCtx;
+
+static void on_java_config_picked(const char *id, gpointer user_data) {
+    JavaConfigPickCtx *ctx = user_data;
+    RhApp *self = ctx->app;
+    if (id == NULL) {
+        return;
+    }
+    if (g_strcmp0(id, "@manage") == 0) {
+        open_java_runs_manager(self);
+        return;
+    }
+    guint index = 0;
+    if (!rh_java_runs_find(self->java_runs, id, &index)) {
+        char *msg = g_strdup_printf("==> Unknown Java configuration: %s", id);
+        append_output(self, msg);
+        g_free(msg);
+        return;
+    }
+    RhJavaRunView view = {0};
+    if (rh_java_runs_get(self->java_runs, index, &view)) {
+        launch_java_application(self, view.main_class, view.args,
+                                view.vm_args, view.working_dir, view.env,
+                                ctx->debug_mode);
+    }
+}
+
+static void present_java_config_picker(RhApp *self, gboolean debug_mode) {
+    RhQuickPickOptions opts = rh_quick_pick_options_default();
+    opts.title = debug_mode ? "Debug Java Configuration"
+                            : "Run Java Configuration";
+    opts.placeholder = "Search saved Java run configurations";
+    opts.empty_text = "No saved Java run configurations";
+    opts.width = 660;
+    opts.height = 440;
+    opts.max_results = 200;
+    RhQuickPick *picker = rh_quick_pick_new(self->window, &opts);
+    guint count = rh_java_runs_count(self->java_runs);
+    for (guint i = 0; i < count; i++) {
+        RhJavaRunView view = {0};
+        if (!rh_java_runs_get(self->java_runs, i, &view)) {
+            continue;
+        }
+        GString *detail = g_string_new(view.main_class);
+        if (view.args != NULL && view.args[0] != '\0') {
+            g_string_append_c(detail, ' ');
+            g_string_append(detail, view.args);
+        }
+        char *search = g_strdup_printf("%s %s %s %s", view.name,
+                                       view.main_class, view.args, view.vm_args);
+        rh_quick_pick_add(picker, view.name, view.name, detail->str, search);
+        g_free(search);
+        g_string_free(detail, TRUE);
+    }
+    rh_quick_pick_add(picker, "@manage",
+                      "Manage Java run configurations\xE2\x80\xA6",
+                      "Create, edit or delete saved Java configurations",
+                      "manage edit delete new java run configurations");
+    JavaConfigPickCtx *ctx = g_new0(JavaConfigPickCtx, 1);
+    ctx->app = self;
+    ctx->debug_mode = debug_mode;
+    rh_quick_pick_present(picker, on_java_config_picked, ctx, g_free, ctx);
+}
+
+static void action_java_run_configs(GSimpleAction *action, GVariant *parameter,
+                                    gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (project_root(self) == NULL) {
+        append_output(self, "==> Open a project or folder before running Java");
+        return;
+    }
+    if (rh_java_runs_count(self->java_runs) == 0) {
+        open_java_runs_manager(self);
+        return;
+    }
+    present_java_config_picker(self, FALSE);
+}
+
+static void action_java_debug_configs(GSimpleAction *action,
+                                      GVariant *parameter, gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (project_root(self) == NULL) {
+        append_output(self, "==> Open a project or folder before running Java");
+        return;
+    }
+    if (rh_java_runs_count(self->java_runs) == 0) {
+        open_java_runs_manager(self);
+        return;
+    }
+    present_java_config_picker(self, TRUE);
+}
+
+static void action_java_manage_configs(GSimpleAction *action,
+                                       GVariant *parameter, gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    open_java_runs_manager(user_data);
+}
+
+static void action_run_last_launch(GSimpleAction *action, GVariant *parameter,
+                                   gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    if (self->last_launch_main == NULL ||
+        self->last_launch_main[0] == '\0') {
+        append_output(self, "==> No previous Java launch to rerun");
+        return;
+    }
+    launch_java_application(self, self->last_launch_main,
+                            self->last_launch_args,
+                            self->last_launch_vm_args,
+                            self->last_launch_dir,
+                            self->last_launch_env,
+                            self->last_launch_debug);
 }
 
 typedef struct {
@@ -7104,6 +7340,10 @@ static const CommandDef COMMAND_DEFS[] = {
     {"debug-toggle-breakpoint", "Toggle Breakpoint", "Run"},
     {"run-java", "Run Java File", "Run"},
     {"debug-java", "Debug Java File", "Run"},
+    {"java-run-configs", "Run Java Configuration…", "Run"},
+    {"java-debug-configs", "Debug Java Configuration…", "Run"},
+    {"java-manage-configs", "Manage Java Run Configurations…", "Run"},
+    {"run-last-launch", "Run Last Java Launch", "Run"},
     {"run-test-at-cursor", "Run JUnit Test at Cursor", "Run"},
     {"debug-test-at-cursor", "Debug JUnit Test at Cursor", "Run"},
     {"debug-attach", "Attach Debugger to JVM…", "Run"},
@@ -10350,6 +10590,14 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.run-java</attribute></item>"
     "        <item><attribute name='label'>Debug Java File</attribute>"
     "          <attribute name='action'>app.debug-java</attribute></item>"
+    "        <item><attribute name='label'>Run Java Configuration…</attribute>"
+    "          <attribute name='action'>app.java-run-configs</attribute></item>"
+    "        <item><attribute name='label'>Debug Java Configuration…</attribute>"
+    "          <attribute name='action'>app.java-debug-configs</attribute></item>"
+    "        <item><attribute name='label'>Manage Java Run Configurations…</attribute>"
+    "          <attribute name='action'>app.java-manage-configs</attribute></item>"
+    "        <item><attribute name='label'>Run Last Launch</attribute>"
+    "          <attribute name='action'>app.run-last-launch</attribute></item>"
     "        <item><attribute name='label'>Run JUnit Test at Cursor</attribute>"
     "          <attribute name='action'>app.run-test-at-cursor</attribute></item>"
     "        <item><attribute name='label'>Debug JUnit Test at Cursor</attribute>"
@@ -11358,6 +11606,10 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "debug-toggle-breakpoint", .activate = action_debug_toggle_breakpoint},
         {.name = "run-java", .activate = action_run_java},
         {.name = "debug-java", .activate = action_debug_java},
+        {.name = "java-run-configs", .activate = action_java_run_configs},
+        {.name = "java-debug-configs", .activate = action_java_debug_configs},
+        {.name = "java-manage-configs", .activate = action_java_manage_configs},
+        {.name = "run-last-launch", .activate = action_run_last_launch},
         {.name = "run-test-at-cursor", .activate = action_run_test_at_cursor},
         {.name = "debug-test-at-cursor", .activate = action_debug_test_at_cursor},
         {.name = "debug-attach", .activate = action_debug_attach},
@@ -11563,6 +11815,14 @@ RhApp *rh_app_new(GtkApplication *gtk_app, gboolean smoke) {
         g_clear_error(&run_configs_error);
     }
     g_free(run_configs_path);
+    self->java_runs = rh_java_runs_new();
+    char *java_runs_path = rh_java_runs_default_path();
+    GError *java_runs_error = NULL;
+    if (!rh_java_runs_load(self->java_runs, java_runs_path,
+                           &java_runs_error)) {
+        g_clear_error(&java_runs_error);
+    }
+    g_free(java_runs_path);
     self->projects = rh_projects_new();
     self->completion_pending_offset = -1;
     self->completion_selected_index = -1;
@@ -11730,6 +11990,19 @@ void rh_app_free(RhApp *self) {
         rh_projects_free(self->projects);
         self->projects = NULL;
     }
+    if (self->run_configs != NULL) {
+        rh_run_configs_free(self->run_configs);
+        self->run_configs = NULL;
+    }
+    if (self->java_runs != NULL) {
+        rh_java_runs_free(self->java_runs);
+        self->java_runs = NULL;
+    }
+    g_clear_pointer(&self->last_launch_main, g_free);
+    g_clear_pointer(&self->last_launch_args, g_free);
+    g_clear_pointer(&self->last_launch_vm_args, g_free);
+    g_clear_pointer(&self->last_launch_dir, g_free);
+    g_clear_pointer(&self->last_launch_env, g_free);
     rh_settings_free(self->settings);
     if (self->keymap != NULL) {
         rh_keymap_free(self->keymap);

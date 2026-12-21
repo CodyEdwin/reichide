@@ -2,6 +2,29 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.32.0 — 2026-12-20
+
+- **Saved Java run configurations.** New pure `core/java_runs` module persists
+  named Java launches (main class, program arguments, VM arguments, working
+  directory, `KEY=VALUE` environment lines) atomically in
+  `~/.config/reichide/java-run-configs.ini`, with validation, duplicate-name
+  rejection and duplicate/invalid env checks. Added the Java Run
+  Configurations dialog and Run-menu/palette actions: Run Java Configuration…,
+  Debug Java Configuration…, Manage Java Run Configurations…, and Run Last
+  Launch.
+- **Debugger working directory and environment.** The engine now launches the
+  debuggee JVM itself with JDWP and attaches over a reserved loopback port, so
+  `working_dir`, `env`, VM arguments and shell-quoted program arguments are
+  honored exactly. The suspended-at-startup JVM gets a short window to install
+  breakpoints before resuming; early process failures include captured output.
+- **Reliability fix.** Opening or closing Settings no longer frees the in-memory
+  Gradle run-configuration list (and the list is now freed with the app);
+  configurations could previously appear empty until restart.
+- **Tests and verification.** Added `test_java_runs` (CRUD/validation, env
+  parsing, INI round-trip, clone/error handling) and an engine test launching a
+  debuggee with custom working directory, environment and arguments. `make
+  test` passes 100 C + 24 Java = 124 test cases (0 failed); smoke clean.
+
 ## 0.31.0 — 2026-12-16
 
 - **Projects tree live filter.** Added a Filter files entry above the Files

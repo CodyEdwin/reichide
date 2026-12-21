@@ -7,7 +7,7 @@
 #   engine/src/   Java engine packages (protocol, gradle, util)
 #   tests/        C unit/integration tests; engine/tests/ Java test suite
 #   packaging/    desktop entry and icon assets
-VERSION := 0.31.0
+VERSION := 0.32.0
 PREFIX ?= /usr/local
 DESTDIR ?=
 
@@ -37,16 +37,16 @@ ENGINE_JAR := $(BUILD)/reichide-engine.jar
 ENGINE_JAVA_SRCS := $(shell find engine/src/main/java -name '*.java')
 ENGINE_TEST_SRCS := $(shell find engine/tests -name '*.java')
 CORE_SRCS := src/core/util.c src/core/settings.c src/core/workspace.c src/core/syntax.c src/core/textpos.c src/core/search.c src/core/textedit.c src/core/fuzzy.c src/core/argv.c src/core/run_configs.c src/core/fileops.c src/core/project.c src/core/projects.c src/core/pty.c src/core/snippet.c \
-             src/core/markdown.c src/core/word_completion.c src/core/javasource.c src/core/javagen.c src/core/tasks.c src/core/cleanup.c src/core/diff.c src/core/session.c src/core/history.c src/core/keymap.c src/core/zip.c src/core/multicursor.c src/core/junit_results.c src/core/templates.c
+             src/core/markdown.c src/core/word_completion.c src/core/javasource.c src/core/javagen.c src/core/tasks.c src/core/cleanup.c src/core/diff.c src/core/session.c src/core/history.c src/core/keymap.c src/core/zip.c src/core/multicursor.c src/core/junit_results.c src/core/templates.c src/core/java_runs.c
 HEADERS := $(shell find include -name '*.h')
 APP_SRCS := $(CORE_SRCS) src/engine/engine.c \
             src/ui/theme.c src/ui/editor.c src/ui/project_tree.c \
             src/ui/project_selector.c src/ui/file_chooser.c \
             src/ui/workspace_launcher.c src/ui/new_project_dialog.c src/ui/new_java_dialog.c src/ui/keybindings_dialog.c \
             src/ui/import_project_dialog.c \
-            src/ui/settings_dialog.c src/ui/run_configs_dialog.c src/ui/quick_pick.c src/ui/quick_open.c src/ui/search_panel.c src/ui/problems_panel.c src/ui/diff_dialog.c src/ui/jar_viewer.c src/ui/junit_results_dialog.c src/ui/debug_panel.c src/ui/outline_panel.c src/ui/tasks_panel.c src/ui/tests_panel.c src/ui/lsp_bridge.c src/ui/agent_panel.c src/ui/terminal_panel.c src/ui/find_replace.c src/ui/app.c src/main.c
+            src/ui/settings_dialog.c src/ui/run_configs_dialog.c src/ui/java_runs_dialog.c src/ui/quick_pick.c src/ui/quick_open.c src/ui/search_panel.c src/ui/problems_panel.c src/ui/diff_dialog.c src/ui/jar_viewer.c src/ui/junit_results_dialog.c src/ui/debug_panel.c src/ui/outline_panel.c src/ui/tasks_panel.c src/ui/tests_panel.c src/ui/lsp_bridge.c src/ui/agent_panel.c src/ui/terminal_panel.c src/ui/find_replace.c src/ui/app.c src/main.c
 APP_OBJS := $(patsubst src/%.c,$(BUILD)/obj/%.o,$(APP_SRCS))
-CORE_TEST_NAMES := util settings workspace syntax textpos search textedit fuzzy argv run_configs fileops project projects pty snippet markdown word_completion javasource javagen tasks cleanup diff session history keymap zip multicursor junit_results templates
+CORE_TEST_NAMES := util settings workspace syntax textpos search textedit fuzzy argv run_configs fileops project projects pty snippet markdown word_completion javasource javagen tasks cleanup diff session history keymap zip multicursor junit_results templates java_runs
 CORE_TEST_BINS := $(addprefix $(BUILD)/test_,$(CORE_TEST_NAMES))
 TEST_BINS := $(CORE_TEST_BINS) $(BUILD)/test_engine_client
 
