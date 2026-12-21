@@ -2,6 +2,7 @@
  * reichide/tests/test_search.c — unit tests for core/search.c.
  */
 #include "reichide/core/search.h"
+#include "reichide/core/zip.h"
 
 #include "rh_test.h"
 
@@ -322,10 +323,148 @@ static void test_search_replace(void) {
     g_free(root);
 }
 
+static void put16(GByteArray *out, guint16 v) {
+    guint8 b[2] = {(guint8)(v & 0xff), (guint8)(v >> 8)};
+    g_byte_array_append(out, b, 2);
+}
+
+static void put32(GByteArray *out, guint32 v) {
+    guint8 b[4] = {(guint8)(v & 0xff), (guint8)(v >> 8),
+                   (guint8)(v >> 16), (guint8)(v >> 24)};
+    g_byte_array_append(out, b, 4);
+}
+
+/* Build a minimal stored-method ZIP with one text entry for archive search. */
+static void write_test_jar(const char *path, const char *entry,
+                           const char *data) {
+    GByteArray *out = g_byte_array_new();
+    guint32 data_len = (guint32)strlen(data);
+    guint16 name_len = (guint16)strlen(entry);
+    put32(out, 0x04034b50u);
+    put16(out, 20);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put32(out, 0);
+    put32(out, data_len);
+    put32(out, data_len);
+    put16(out, name_len);
+    put16(out, 0);
+    g_byte_array_append(out, (const guint8 *)entry, name_len);
+    g_byte_array_append(out, (const guint8 *)data, data_len);
+    guint32 cd_offset = out->len;
+    put32(out, 0x02014b50u);
+    put16(out, 20);
+    put16(out, 20);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put32(out, 0);
+    put32(out, data_len);
+    put32(out, data_len);
+    put16(out, name_len);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put32(out, 0);
+    put32(out, 0);
+    g_byte_array_append(out, (const guint8 *)entry, name_len);
+    guint32 cd_size = out->len - cd_offset;
+    put32(out, 0x06054b50u);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 1);
+    put16(out, 1);
+    put32(out, cd_size);
+    put32(out, cd_offset);
+    put16(out, 0);
+    g_file_set_contents(path, (const gchar *)out->data, out->len, NULL);
+    g_byte_array_free(out, TRUE);
+}
+
+static void test_search_archives(void) {
+    GError *error = NULL;
+    char *root = g_dir_make_tmp("rh-search-jar-XXXXXX", &error);
+    RH_CHECK(root != NULL);
+    rh_test_write(root, "a.txt", "needle in file\n");
+    char *lib = g_build_filename(root, "lib", NULL);
+    g_mkdir_with_parents(lib, 0700);
+    char *jar = g_build_filename(lib, "sample.jar", NULL);
+    write_test_jar(jar,
+                   "pkg/A.java",
+                   "class A {\n  int value = needle;\n}\n");
+
+    RhSearchOptions opts = rh_search_options_default();
+    opts.query = "needle";
+    RhSearchResult *res = rh_search_run(root, &opts, &error);
+    RH_CHECK(res != NULL && error == NULL);
+    RH_CHECK_INT_EQ(rh_search_result_length(res), 1);
+    const RhSearchMatch *m = rh_search_result_get(res, 0);
+    RH_CHECK(m->entry == NULL);
+    rh_search_result_free(res);
+
+    opts.include_archives = TRUE;
+    res = rh_search_run(root, &opts, &error);
+    RH_CHECK(res != NULL && error == NULL);
+    RH_CHECK_INT_EQ(rh_search_result_length(res), 2);
+    const RhSearchMatch *arch = NULL;
+    for (guint i = 0; i < rh_search_result_length(res); i++) {
+        const RhSearchMatch *candidate = rh_search_result_get(res, i);
+        if (candidate->entry != NULL) {
+            arch = candidate;
+        }
+    }
+    RH_CHECK(arch != NULL);
+    RH_CHECK_STR_EQ(arch->path, jar);
+    RH_CHECK_STR_EQ(arch->entry, "pkg/A.java");
+    RH_CHECK_INT_EQ(arch->line, 2);
+    RH_CHECK(arch->preview != NULL && strstr(arch->preview, "needle") != NULL);
+    rh_search_result_free(res);
+
+    /* Entry glob filtering applies to archive members. */
+    opts.file_patterns = "*.java";
+    res = rh_search_run(root, &opts, &error);
+    RH_CHECK(res != NULL);
+    RH_CHECK_INT_EQ(rh_search_result_length(res), 1);
+    RH_CHECK(rh_search_result_get(res, 0)->entry != NULL);
+    rh_search_result_free(res);
+    opts.file_patterns = "*.md";
+    res = rh_search_run(root, &opts, &error);
+    RH_CHECK(res != NULL);
+    RH_CHECK_INT_EQ(rh_search_result_length(res), 0);
+    rh_search_result_free(res);
+    opts.file_patterns = NULL;
+
+    /* Replace updates regular files but leaves archives untouched. */
+    RhReplaceStats stats = {0};
+    RH_CHECK(rh_search_replace(root, &opts, "clamp", &stats, &error));
+    RH_CHECK(error == NULL);
+    RH_CHECK_INT_EQ(stats.files_changed, 1);
+    RH_CHECK_INT_EQ(stats.replacements, 1);
+    rh_replace_stats_clear(&stats);
+    RhZip *zip = rh_zip_open(jar, &error);
+    RH_CHECK(zip != NULL);
+    char *data = NULL;
+    gsize len = 0;
+    RH_CHECK(rh_zip_read_entry(zip, 0, &data, &len, &error));
+    RH_CHECK(data != NULL && strstr(data, "needle") != NULL);
+    g_free(data);
+    rh_zip_free(zip);
+
+    g_free(jar);
+    g_free(lib);
+    rh_test_remove_tree(root);
+    g_free(root);
+}
+
 RH_TEST_MAIN("search", {
     RH_RUN(test_pattern_literal);
     RH_RUN(test_pattern_regex_and_literal_meta);
     RH_RUN(test_pattern_replace);
     RH_RUN(test_search_run);
     RH_RUN(test_search_replace);
+    RH_RUN(test_search_archives);
 })

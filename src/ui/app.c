@@ -4665,7 +4665,7 @@ static void action_java_refactor_actions(GSimpleAction *action,
 static void action_java_quick_assist(GSimpleAction *action,
                                      GVariant *parameter, gpointer user_data) {
     (void)action; (void)parameter;
-    run_filtered_code_actions(user_data, "quickfix");
+    run_filtered_code_actions(user_data, "quickfix,quickassist");
 }
 
 static void action_java_fold_toggle(GSimpleAction *action,
@@ -6785,6 +6785,15 @@ static void on_search_open_match(const char *path, int line, int column,
                                  gpointer user_data) {
     RhApp *self = user_data;
     if (path == NULL || path[0] == '\0') {
+        return;
+    }
+    const char *entry_sep = strstr(path, "!/");
+    if (entry_sep != NULL) {
+        char *archive = g_strndup(path, (gsize)(entry_sep - path));
+        const char *entry = entry_sep + 2;
+        rh_jar_viewer_present_entry_at(self->window, archive, entry,
+                                       line > 0 ? line - 1 : -1);
+        g_free(archive);
         return;
     }
     open_file(self, path);

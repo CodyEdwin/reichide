@@ -658,3 +658,20 @@ usable action edit (or executes its command), and always calls
 `edit_applied(editor, "cleanup")` so `pending_save_stage` cannot hang even when
 the server is unavailable or returns no actions. The final save re-runs without
 actions to persist server-side edits.
+
+## ADR-040: Archive text search and read-only replace boundary (2026-12-16)
+
+**Decision:** Workspace search treats `.jar`/`.zip` files as archive containers
+only when `RhSearchOptions.include_archives` is set (Search panel `JARs`
+toggle). `core/search` opens each archive with `core/zip`, applies the existing
+file-pattern globs to member paths, enforces the same size/binary/UTF-8 checks
+as files, and records matches with `RhSearchMatch.path` = archive path and
+`entry` = member name. Results render as `archive!/entry:line:column`; clicking
+one routes `app.on_search_open_match` to
+`rh_jar_viewer_present_entry_at()`, which selects the member and scrolls the
+preview to the matching line. `rh_search_replace` explicitly skips archive
+files (read-only boundary) so replace cannot corrupt zipped content.
+
+Filtered code-action requests accept a comma-separated `only` kind list,
+allowing Quick Assist to request both `quickfix` and `quickassist` in one
+`textDocument/codeAction` call.

@@ -2482,9 +2482,17 @@ void rh_lsp_bridge_code_actions_filtered(RhLspBridge *self, RhEditor *editor,
     json_object_set_int_member(context, "triggerKind", 1);
     if (only_kind != NULL && only_kind[0] != '\0') {
         JsonArray *only = json_array_new();
-        JsonNode *kind_node = json_node_new(JSON_NODE_VALUE);
-        json_node_set_string(kind_node, only_kind);
-        json_array_add_element(only, kind_node);
+        char **kinds = g_strsplit(only_kind, ",", -1);
+        for (guint i = 0; kinds[i] != NULL; i++) {
+            char *kind = g_strstrip(kinds[i]);
+            if (kind[0] == '\0') {
+                continue;
+            }
+            JsonNode *kind_node = json_node_new(JSON_NODE_VALUE);
+            json_node_set_string(kind_node, kind);
+            json_array_add_element(only, kind_node);
+        }
+        g_strfreev(kinds);
         json_object_set_array_member(context, "only", only);
     }
     json_object_set_object_member(lsp_params, "context", context);

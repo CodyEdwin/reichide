@@ -33,6 +33,7 @@ struct _RhSearchPanel {
     GtkWidget *case_btn;
     GtkWidget *regex_btn;
     GtkWidget *hidden_btn;
+    GtkWidget *archives_btn;
     GtkWidget *pattern_entry;
 
     char *workspace;
@@ -138,8 +139,12 @@ static void on_result_activated(GtkListBox *list, GtkListBoxRow *row,
     const RhSearchMatch *match = rh_search_result_get(self->result,
                                                       (guint)index);
     if (match != NULL) {
-        self->callbacks.open_match(match->path, match->line, match->column,
+        char *open_path = match->entry != NULL
+            ? g_strdup_printf("%s!/%s", match->path, match->entry)
+            : g_strdup(match->path);
+        self->callbacks.open_match(open_path, match->line, match->column,
                                    self->user_data);
+        g_free(open_path);
     }
 }
 
@@ -164,8 +169,11 @@ static void rebuild_results(RhSearchPanel *self) {
         gtk_widget_set_margin_start(box, 6);
         gtk_widget_set_margin_end(box, 6);
         char *relative = relative_path(self, match->path);
-        char *location = g_strdup_printf("%s:%d:%d", relative, match->line,
-                                         match->column);
+        char *location = match->entry != NULL
+            ? g_strdup_printf("%s!/%s:%d:%d", relative, match->entry,
+                              match->line, match->column)
+            : g_strdup_printf("%s:%d:%d", relative, match->line,
+                              match->column);
         GtkWidget *loc_label = gtk_label_new(location);
         gtk_label_set_xalign(GTK_LABEL(loc_label), 0.0f);
         gtk_label_set_ellipsize(GTK_LABEL(loc_label), PANGO_ELLIPSIZE_MIDDLE);
@@ -240,6 +248,8 @@ static SearchJob *search_job_new(RhSearchPanel *self, const char *query,
         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->regex_btn));
     job->opts.include_hidden =
         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->hidden_btn));
+    job->opts.include_archives = self->archives_btn != NULL &&
+        gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->archives_btn));
     job->opts.max_results = 0;
     job->opts.max_file_size = 0;
     job->opts.file_patterns = NULL;
@@ -527,6 +537,7 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     self->case_btn = NULL;
     self->regex_btn = NULL;
     self->hidden_btn = NULL;
+    self->archives_btn = NULL;
     self->pattern_entry = NULL;
 }
 
@@ -579,12 +590,14 @@ RhSearchPanel *rh_search_panel_new(const RhSearchPanelCallbacks *callbacks,
     self->case_btn = make_toggle("Aa", "Match case");
     self->regex_btn = make_toggle(".*", "Regular expression");
     self->hidden_btn = make_toggle("Hidden", "Include hidden files");
+    self->archives_btn = make_toggle("JARs", "Search inside JAR/ZIP archives");
     self->search_button = gtk_button_new_with_label("Search");
     gtk_widget_add_css_class(self->search_button, "suggested-action");
     gtk_widget_add_css_class(self->search_button, "rh-find-button");
     gtk_box_append(GTK_BOX(options), self->case_btn);
     gtk_box_append(GTK_BOX(options), self->regex_btn);
     gtk_box_append(GTK_BOX(options), self->hidden_btn);
+    gtk_box_append(GTK_BOX(options), self->archives_btn);
     gtk_box_append(GTK_BOX(options), self->search_button);
     gtk_box_append(GTK_BOX(self->root), options);
 

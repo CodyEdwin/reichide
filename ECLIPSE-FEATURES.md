@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.29.0).
+ReichIDE (as of 0.30.0).
 
 ---
 
@@ -124,7 +124,7 @@ ReichIDE (as of 0.29.0).
 - [~] Workspace symbol resolve (location lazily) and `containerName` grouping
 - [x] Symbol kind filtering and query syntax (`type:`, `method:`)
 - [x] Project-wide Java index persistence (jdtls handles its own index cache)
-- [ ] Search for references in JARs / source attachments
+- [~] Search for references in JARs / source attachments
 - [x] "Open Implementation" for interfaces and abstract methods
 
 ## 8. Diagnostics & Problem Reporting
@@ -312,7 +312,7 @@ ReichIDE (as of 0.29.0).
 - [~] Replace occurrences in file/project with server-validated renames
 - [x] Occurrence highlighting while cursor is on a symbol
 - [~] File type filters, regex, case, whole-word toggles (search panel has basics)
-- [ ] Search in JARs / source attachments
+- [~] Search in JARs / source attachments
 
 ## 19. Quick Fixes & Save Actions (Eclipse Classics)
 

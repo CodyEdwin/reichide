@@ -2,6 +2,24 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.30.0 — 2026-12-16
+
+- **Search inside JAR/ZIP archives.** Added a `JARs` toggle to the Search
+  panel; `core/search` gained `RhSearchOptions.include_archives` and
+  `RhSearchMatch.entry`. Archive entries are decompressed via `core/zip`,
+  filtered by the existing file-pattern globs (e.g. `*.java` matches paths
+  inside JARs), scanned for text/binary safety and reported as
+  `archive.jar!/entry:line:column` results. Clicking a JAR result opens the
+  JAR Viewer with that entry selected, previewed, and scrolled to the match
+  line. Workspace replace skips archives so they stay read-only.
+- **Quick Assist now includes `quickassist` actions.** Filtered code-action
+  requests accept comma-separated `only` kinds; the Quick Assist / Quick Fix
+  menu requests both `quickfix` and `quickassist` so modify/rewrite assists
+  appear alongside fixes.
+- **Tests and verification.** Added stored-ZIP archive search, entry filtering,
+  binary/read-only replace tests. `make test` passes 95 C + 23 Java = 118 test
+  cases (0 failed); smoke clean.
+
 ## 0.29.0 — 2026-12-16
 
 - **Snippet template variable resolution.** Added `RhSnippetContext` and

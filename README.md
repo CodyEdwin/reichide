@@ -98,7 +98,8 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   Eclipse-style Quick Fix text links, JUnit test run/debug at cursor, project
   tree test runs, selectable Clean Up profiles with JDT `source.cleanUp` on
   save, snippet template variables, LSP progress/actionable notifications in
-  the status bar, and a filterable multi-location navigation chooser.
+  the status bar, a filterable multi-location navigation chooser, and workspace
+  search inside JAR/ZIP archives with entry previews.
 - **Engine**: newline-delimited JSON-RPC over stdio; Gradle installation
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader

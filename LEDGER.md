@@ -491,3 +491,11 @@ Append-only narrative of decisions, incidents and verified results.
   type. Added rh_lsp_bridge_cleanup (source.cleanUp codeAction) and wired save
   pipeline stage 3 after format/organize imports. `make test` passes 94 C + 23
   Java = 117 test cases (0 failed); smoke clean.
+
+- **2026-12-16 — 0.30.0 Search in JAR/ZIP archives + Quick Assist kinds.**
+  Added include_archives/RhSearchMatch.entry to core/search (zip member
+  scanning, previews, entry glob filtering; replace skips archives), Search
+  panel JARs toggle, archive!/entry result opening into JAR viewer preview
+  scrolled to line; filtered code actions accept comma-separated only kinds and
+  Quick Assist requests quickfix+quickassist. `make test` passes 95 C + 23 Java
+  = 118 test cases (0 failed); smoke clean.

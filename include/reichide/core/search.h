@@ -72,13 +72,15 @@ typedef struct {
     guint max_results;        /* 0 = 2000 */
     gsize max_file_size;      /* 0 = 2 MiB; larger files are skipped */
     const char *file_patterns;/* optional comma-separated globs (*.java,*.md) */
+    gboolean include_archives;/* also scan text entries in workspace .jar/.zip */
 } RhSearchOptions;
 
 RhSearchOptions rh_search_options_default(void);
 
 typedef struct {
     char *path;     /* canonical absolute path (owned by result) */
-    int line;       /* 1-based */
+    char *entry;    /* archive entry name for .jar/.zip matches, else NULL */
+    int line;       /* 1-based (line within entry for archives) */
     int column;     /* 1-based Unicode codepoint column */
     char *preview;  /* UTF-8 line preview without line terminator */
 } RhSearchMatch;

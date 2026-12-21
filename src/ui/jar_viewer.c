@@ -77,15 +77,10 @@ static char *hex_dump(const guint8 *data, gsize len) {
     return g_string_free(out, FALSE);
 }
 
-static void on_entry_activated(GtkListBox *list, GtkListBoxRow *row,
-                               gpointer user_data) {
-    (void)list;
-    JarViewer *viewer = user_data;
-    if (viewer == NULL || row == NULL || viewer->zip == NULL) {
+static void jar_viewer_show_entry(JarViewer *viewer, int index, int line0) {
+    if (viewer == NULL || viewer->zip == NULL) {
         return;
     }
-    int index = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row),
-                                                  "rh-zip-index")) - 1;
     if (index < 0 || (guint)index >= rh_zip_entry_count(viewer->zip)) {
         return;
     }
@@ -128,6 +123,26 @@ static void on_entry_activated(GtkListBox *list, GtkListBoxRow *row,
         gtk_label_set_text(GTK_LABEL(viewer->status), text);
         g_free(text);
     }
+    if (line0 >= 0) {
+        int lines = gtk_text_buffer_get_line_count(viewer->preview_buffer);
+        GtkTextIter iter;
+        gtk_text_buffer_get_iter_at_line(viewer->preview_buffer, &iter,
+                                         MIN(line0, MAX(0, lines - 1)));
+        gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(viewer->preview), &iter,
+                                     0.1, FALSE, 0.0, 0.0);
+    }
+}
+
+static void on_entry_activated(GtkListBox *list, GtkListBoxRow *row,
+                               gpointer user_data) {
+    (void)list;
+    JarViewer *viewer = user_data;
+    if (viewer == NULL || row == NULL) {
+        return;
+    }
+    int index = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row),
+                                                  "rh-zip-index")) - 1;
+    jar_viewer_show_entry(viewer, index, -1);
 }
 
 static void on_filter_changed(GtkEditable *editable, gpointer user_data) {
@@ -144,7 +159,8 @@ static void on_filter_changed(GtkEditable *editable, gpointer user_data) {
     g_free(folded);
 }
 
-void rh_jar_viewer_present(GtkWindow *parent, const char *path) {
+static void jar_viewer_present_internal(GtkWindow *parent, const char *path,
+                                        const char *entry_name, int line0) {
     if (path == NULL || path[0] == '\0') {
         return;
     }
@@ -229,6 +245,26 @@ void rh_jar_viewer_present(GtkWindow *parent, const char *path) {
                                g_utf8_casefold(entry->name, -1), g_free);
         gtk_list_box_append(GTK_LIST_BOX(viewer->list), row);
     }
+    if (entry_name != NULL && entry_name[0] != '\0') {
+        GtkListBoxRow *target = NULL;
+        int target_index = -1;
+        for (GtkWidget *child = gtk_widget_get_first_child(viewer->list);
+             child != NULL; child = gtk_widget_get_next_sibling(child)) {
+            int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child),
+                                                        "rh-zip-index")) - 1;
+            const RhZipEntry *entry = idx >= 0
+                ? rh_zip_entry_get(zip, (guint)idx) : NULL;
+            if (entry != NULL && g_strcmp0(entry->name, entry_name) == 0) {
+                target = GTK_LIST_BOX_ROW(child);
+                target_index = idx;
+                break;
+            }
+        }
+        if (target != NULL) {
+            gtk_list_box_select_row(GTK_LIST_BOX(viewer->list), target);
+            jar_viewer_show_entry(viewer, target_index, line0);
+        }
+    }
     GtkWidget *list_scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(list_scroll),
                                   viewer->list);
@@ -266,4 +302,14 @@ void rh_jar_viewer_present(GtkWindow *parent, const char *path) {
     gtk_box_append(GTK_BOX(root), bottom);
     gtk_window_set_child(viewer->window, root);
     gtk_window_present(viewer->window);
+}
+
+
+void rh_jar_viewer_present(GtkWindow *parent, const char *path) {
+    jar_viewer_present_internal(parent, path, NULL, -1);
+}
+
+void rh_jar_viewer_present_entry_at(GtkWindow *parent, const char *path,
+                                    const char *entry_name, int line) {
+    jar_viewer_present_internal(parent, path, entry_name, line);
 }
