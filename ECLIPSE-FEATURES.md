@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.30.0).
+ReichIDE (as of 0.31.0).
 
 ---
 
@@ -246,10 +246,10 @@ ReichIDE (as of 0.30.0).
 - [~] Project properties: compiler compliance, source/target, encoding,
       formatter, save actions, code style
 - [~] Package Explorer grouping (packages, source folders, libraries, projects)
-- [ ] Working sets and project filters
-- [ ] Convert project to Gradle/Maven or add nature (`org.eclipse.jdt.core.javanature`)
+- [~] Working sets and project filters
+- [x] Convert project to Gradle/Maven or add nature (`org.eclipse.jdt.core.javanature`)
 - [~] `.classpath` / `.project` / `org.eclipse.jdt.core.prefs` compatibility
-- [ ] Javadoc location configuration
+- [~] Javadoc location configuration
 
 ## 15. Testing (JUnit)
 
@@ -292,7 +292,7 @@ ReichIDE (as of 0.30.0).
 - [x] `workspace/executeClientCommand` handling (e.g. `OpenFile`, `OpenLocation`,
       `GoToLocation`, `RunJava`, `DebugJava`, `OpenJavaDoc`, `ShowReferences`)
 - [~] jdtls progress notifications and "Importing projects" / "Building" status
-- [ ] `java.project.import` command on workspace load and Gradle sync
+- [x] `java.project.import` command on workspace load and Gradle sync
 - [~] jdtls delegate command parameter validation and error surfacing
 - [x] `textDocument/inlayHint` resolve and refresh
 - [x] `workspace/symbol` include container info

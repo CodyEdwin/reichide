@@ -499,3 +499,10 @@ Append-only narrative of decisions, incidents and verified results.
   scrolled to line; filtered code actions accept comma-separated only kinds and
   Quick Assist requests quickfix+quickassist. `make test` passes 95 C + 23 Java
   = 118 test cases (0 failed); smoke clean.
+
+- **2026-12-16 — 0.31.0 project filter, Gradle conversion, Javadoc setting, project import.**
+  Added project tree live path filter entry + rh_project_tree_set_filter;
+  core/project rh_project_convert_to_gradle with tests + tree/File action and
+  sync trigger; settings javadoc_location persisted/UI/Build Path display;
+  lsp_bridge import_projects command on ServiceReady and Gradle sync. `make
+  test` passes 96 C + 23 Java = 119 test cases (0 failed); smoke clean.

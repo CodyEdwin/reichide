@@ -27,6 +27,7 @@ struct _RhProjectTree {
     GtkWidget *delete_button;
     char *context_path;
     gboolean context_is_dir;
+    char *filter_folded;
 };
 
 /* ---- context menu ----------------------------------------------------- */
@@ -86,6 +87,13 @@ static void on_run_tests_clicked(GtkButton *button, gpointer user_data) {
     (void)button;
     RhProjectTree *self = user_data;
     invoke_context_action(self, self->callbacks.on_run_tests, FALSE);
+}
+
+static void on_convert_gradle_clicked(GtkButton *button,
+                                      gpointer user_data) {
+    (void)button;
+    RhProjectTree *self = user_data;
+    invoke_context_action(self, self->callbacks.on_convert_gradle, TRUE);
 }
 
 static void on_refresh_clicked(GtkButton *button, gpointer user_data) {
@@ -152,6 +160,39 @@ static void on_right_click(GtkGestureClick *gesture, int n_press,
 
 /* ---- row construction ------------------------------------------------- */
 
+static gboolean node_path_contains(const RhNode *node, const char *folded) {
+    const char *path = rh_node_path(node);
+    if (path == NULL) {
+        return FALSE;
+    }
+    char *lower = g_utf8_casefold(path, -1);
+    gboolean hit = lower != NULL && strstr(lower, folded) != NULL;
+    g_free(lower);
+    return hit;
+}
+
+static gboolean node_matches_filter(const RhNode *node, const char *folded) {
+    if (folded == NULL || folded[0] == '\0') {
+        return TRUE;
+    }
+    if (node == NULL) {
+        return FALSE;
+    }
+    if (node_path_contains(node, folded)) {
+        return TRUE;
+    }
+    if (!rh_node_is_dir(node)) {
+        return FALSE;
+    }
+    GPtrArray *children = rh_node_children(node);
+    for (guint i = 0; children != NULL && i < children->len; i++) {
+        if (node_matches_filter(g_ptr_array_index(children, i), folded)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static void on_row_activated(GtkListBox *list, GtkListBoxRow *row,
                              gpointer user_data) {
     (void)list;
@@ -185,6 +226,10 @@ static void add_rows(RhProjectTree *self, const RhNode *dir, int depth) {
     for (guint i = 0; i < children->len; i++) {
         const RhNode *node = g_ptr_array_index(children, i);
         gboolean is_dir = rh_node_is_dir(node);
+        if (self->filter_folded != NULL && self->filter_folded[0] != '\0' &&
+            !node_matches_filter(node, self->filter_folded)) {
+            continue;
+        }
         GtkWidget *row = gtk_list_box_row_new();
         g_object_set_data_full(G_OBJECT(row), "rh-path",
                                g_strdup(rh_node_path(node)), g_free);
@@ -198,9 +243,11 @@ static void add_rows(RhProjectTree *self, const RhNode *dir, int depth) {
         gtk_widget_set_margin_top(box, 1);
         gtk_widget_set_margin_bottom(box, 1);
 
-        gboolean expanded = is_dir &&
+        gboolean filter_active = self->filter_folded != NULL &&
+                                 self->filter_folded[0] != '\0';
+        gboolean expanded = is_dir && (filter_active ||
                             g_hash_table_contains(self->expanded,
-                                                  rh_node_path(node));
+                                                  rh_node_path(node)));
         GtkWidget *arrow = gtk_label_new("");
         gtk_label_set_text(GTK_LABEL(arrow), is_dir ? (expanded ? "▾" : "▸")
                                                     : " ");
@@ -281,6 +328,8 @@ RhProjectTree *rh_project_tree_new(const RhProjectTreeCallbacks *callbacks,
         "Refresh", G_CALLBACK(on_refresh_clicked), self));
     gtk_box_append(GTK_BOX(menu), make_context_button(
         "Run Tests", G_CALLBACK(on_run_tests_clicked), self));
+    gtk_box_append(GTK_BOX(menu), make_context_button(
+        "Convert to Gradle", G_CALLBACK(on_convert_gradle_clicked), self));
     gtk_popover_set_child(GTK_POPOVER(self->popover), menu);
     gtk_widget_set_parent(self->popover, self->overlay);
 
@@ -303,6 +352,7 @@ void rh_project_tree_free(RhProjectTree *self) {
     }
     g_hash_table_unref(self->expanded);
     g_free(self->context_path);
+    g_free(self->filter_folded);
     g_free(self);
 }
 
@@ -366,4 +416,20 @@ void rh_project_tree_refresh(RhProjectTree *self) {
         add_rows(self, self->root, 0);
     }
     self->rebuilding = FALSE;
+}
+
+
+void rh_project_tree_set_filter(RhProjectTree *self, const char *filter) {
+    if (self == NULL) {
+        return;
+    }
+    char *folded = (filter != NULL && filter[0] != '\0')
+        ? g_utf8_casefold(filter, -1) : NULL;
+    if (g_strcmp0(self->filter_folded, folded) == 0) {
+        g_free(folded);
+        return;
+    }
+    g_free(self->filter_folded);
+    self->filter_folded = folded;
+    rh_project_tree_refresh(self);
 }

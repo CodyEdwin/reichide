@@ -35,6 +35,7 @@ typedef struct {
     RhProjectTreeActionFunc on_delete;
     RhProjectTreeActionFunc on_refresh;
     RhProjectTreeActionFunc on_run_tests;
+    RhProjectTreeActionFunc on_convert_gradle;
 } RhProjectTreeCallbacks;
 
 RhProjectTree *rh_project_tree_new(const RhProjectTreeCallbacks *callbacks,
@@ -53,6 +54,11 @@ void rh_project_tree_set_root_preserve(RhProjectTree *self, RhNode *root);
 
 /* Add @path to the expanded set and refresh (no-op when NULL). */
 void rh_project_tree_expand(RhProjectTree *self, const char *path);
+
+/* Filter visible rows by a case-insensitive substring matched against each
+ * node's path; parent folders with matching descendants stay visible and
+ * expanded. NULL/empty clears the filter. */
+void rh_project_tree_set_filter(RhProjectTree *self, const char *filter);
 
 void rh_project_tree_clear(RhProjectTree *self);
 

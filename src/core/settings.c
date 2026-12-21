@@ -79,6 +79,7 @@ struct _RhSettings {
     char *java_compliance;
     gboolean annotation_processing;
     char *project_jdk;
+    char *javadoc_location;
     gboolean null_analysis;
     gboolean guess_arguments;
     /* window */
@@ -160,6 +161,7 @@ RhSettings *rh_settings_new(void) {
     self->java_compliance = g_strdup("17");
     self->annotation_processing = FALSE;
     self->project_jdk = g_strdup("");
+    self->javadoc_location = g_strdup("");
     self->null_analysis = FALSE;
     self->guess_arguments = TRUE;
 
@@ -218,6 +220,7 @@ RhSettings *rh_settings_clone(const RhSettings *self) {
     copy->java_compliance = g_strdup(self->java_compliance);
     copy->annotation_processing = self->annotation_processing;
     copy->project_jdk = g_strdup(self->project_jdk);
+    copy->javadoc_location = g_strdup(self->javadoc_location);
     copy->null_analysis = self->null_analysis;
     copy->guess_arguments = self->guess_arguments;
     copy->window_width = self->window_width;
@@ -247,6 +250,7 @@ void rh_settings_free(RhSettings *self) {
     g_free(self->import_order);
     g_free(self->java_compliance);
     g_free(self->project_jdk);
+    g_free(self->javadoc_location);
     g_free(self->last_workspace);
     g_free(self);
 }
@@ -375,6 +379,8 @@ gboolean rh_settings_load(RhSettings *self, const char *path, GError **error) {
     load_bool(kf, GROUP_JDTLS, "annotation_processing",
               &self->annotation_processing);
     load_string(kf, GROUP_JDTLS, "project_jdk", &self->project_jdk);
+    load_string(kf, GROUP_JDTLS, "javadoc_location",
+                &self->javadoc_location);
     load_bool(kf, GROUP_JDTLS, "null_analysis", &self->null_analysis);
     load_bool(kf, GROUP_JDTLS, "guess_arguments", &self->guess_arguments);
 
@@ -481,6 +487,8 @@ gboolean rh_settings_save(const RhSettings *self, const char *path,
     g_key_file_set_boolean(kf, GROUP_JDTLS, "annotation_processing",
                            self->annotation_processing);
     g_key_file_set_string(kf, GROUP_JDTLS, "project_jdk", self->project_jdk);
+    g_key_file_set_string(kf, GROUP_JDTLS, "javadoc_location",
+                          self->javadoc_location);
     g_key_file_set_boolean(kf, GROUP_JDTLS, "null_analysis",
                            self->null_analysis);
     g_key_file_set_boolean(kf, GROUP_JDTLS, "guess_arguments",
@@ -740,6 +748,12 @@ void rh_settings_set_java_compliance(RhSettings *self, const char *value) {
     if (self->java_compliance[0] == '\0') {
         set_string(&self->java_compliance, "17");
     }
+}
+const char *rh_settings_get_javadoc_location(const RhSettings *self) {
+    return self->javadoc_location;
+}
+void rh_settings_set_javadoc_location(RhSettings *self, const char *value) {
+    set_string(&self->javadoc_location, value);
 }
 const char *rh_settings_get_project_jdk(const RhSettings *self) {
     return self->project_jdk;

@@ -675,3 +675,20 @@ files (read-only boundary) so replace cannot corrupt zipped content.
 Filtered code-action requests accept a comma-separated `only` kind list,
 allowing Quick Assist to request both `quickfix` and `quickassist` in one
 `textDocument/codeAction` call.
+
+## ADR-041: Gradle conversion, project filtering and project-import command (2026-12-16)
+
+**Decision:** `rh_project_convert_to_gradle()` is a pure core filesystem
+operation that refuses already-Gradle folders, generates Gradle build files
+atomically, preserves legacy `src/` layouts through `sourceSets`, creates test
+source roots, and only fills missing Eclipse metadata. UI actions route through
+one helper that refreshes the tree, registers the project, notifies jdtls, and
+syncs Gradle when the active project changed. The Files tree filter is held in
+`RhProjectTree` as a case-folded substring; matching nodes and an ancestor path
+are shown and expanded without mutating saved expansion state.
+
+`java.project.import` is requested on jdtls ServiceReady (once per server
+start) and after each successful non-stale Gradle sync so server classpaths
+track build changes. Javadoc location is persisted as a project preference and
+surfaced in the Build Path dialog; deeper per-library attachment remains a
+future refinement.

@@ -95,6 +95,7 @@ struct _RhSettingsDialog {
     GtkEntry *import_order;
     GtkEntry *java_compliance;
     GtkEntry *project_jdk;
+    GtkEntry *javadoc_location;
     GtkCheckButton *annotation_processing;
     GtkCheckButton *null_analysis;
 };
@@ -653,6 +654,10 @@ static GtkWidget *build_java_page(RhSettingsDialog *self) {
     GtkWidget *jdk_row = make_path_row(
         rh_settings_get_project_jdk(self->draft), &self->project_jdk);
     grid_add(GTK_GRID(grid), row++, "Project JDK", jdk_row);
+    self->javadoc_location = GTK_ENTRY(make_entry(
+        rh_settings_get_javadoc_location(self->draft)));
+    grid_add(GTK_GRID(grid), row++, "Javadoc location",
+             GTK_WIDGET(self->javadoc_location));
     self->annotation_processing = GTK_CHECK_BUTTON(make_check(
         "Enable annotation processing",
         rh_settings_get_annotation_processing(self->draft)));
@@ -767,6 +772,8 @@ static void apply_from_widgets(RhSettingsDialog *self) {
         gtk_editable_get_text(GTK_EDITABLE(self->java_compliance)));
     rh_settings_set_project_jdk(draft,
         gtk_editable_get_text(GTK_EDITABLE(self->project_jdk)));
+    rh_settings_set_javadoc_location(draft,
+        gtk_editable_get_text(GTK_EDITABLE(self->javadoc_location)));
     rh_settings_set_annotation_processing(draft,
         gtk_check_button_get_active(self->annotation_processing));
     rh_settings_set_null_analysis(draft,

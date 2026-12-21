@@ -158,6 +158,8 @@ const char *rh_settings_get_java_compliance(const RhSettings *self);
 void rh_settings_set_java_compliance(RhSettings *self, const char *value);
 gboolean rh_settings_get_annotation_processing(const RhSettings *self);
 void rh_settings_set_annotation_processing(RhSettings *self, gboolean value);
+const char *rh_settings_get_javadoc_location(const RhSettings *self);
+void rh_settings_set_javadoc_location(RhSettings *self, const char *value);
 const char *rh_settings_get_project_jdk(const RhSettings *self);
 void rh_settings_set_project_jdk(RhSettings *self, const char *value);
 gboolean rh_settings_get_null_analysis(const RhSettings *self);

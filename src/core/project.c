@@ -719,3 +719,125 @@ gboolean rh_project_import(const char *source, const char *workspace,
     g_free(target);
     return ok;
 }
+
+
+gboolean rh_project_convert_to_gradle(const char *folder, GError **error) {
+    if (folder == NULL || folder[0] == '\0' ||
+        !g_file_test(folder, G_FILE_TEST_IS_DIR)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                    "Project folder does not exist");
+        return FALSE;
+    }
+    if (rh_project_is_gradle(folder)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                    "Folder is already a Gradle project");
+        return FALSE;
+    }
+    char *canonical = g_canonicalize_filename(folder, NULL);
+    char *base = g_path_get_basename(canonical);
+    if (base == NULL || base[0] == '\0') {
+        g_free(base);
+        free(canonical);
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "Cannot determine project name");
+        return FALSE;
+    }
+    char *escaped_name = escape_gradle(base);
+    char *settings = g_strdup_printf("rootProject.name = '%s'\n",
+                                     escaped_name);
+    char *settings_path = g_build_filename(canonical, "settings.gradle", NULL);
+    gboolean ok = write_text(settings_path, settings, error);
+    g_free(settings_path);
+    g_free(settings);
+    g_free(escaped_name);
+
+    char *legacy_src = g_build_filename(canonical, "src", NULL);
+    char *main_java = g_build_filename(canonical, "src", "main", "java", NULL);
+    gboolean use_legacy = g_file_test(legacy_src, G_FILE_TEST_IS_DIR) &&
+                          !g_file_test(main_java, G_FILE_TEST_IS_DIR);
+    if (ok) {
+        char *build = use_legacy
+            ? g_strdup(
+                  "plugins {\n"
+                  "    id 'java'\n"
+                  "}\n\n"
+                  "group = 'org.example'\n"
+                  "version = '0.1.0'\n\n"
+                  "repositories {\n"
+                  "    mavenCentral()\n"
+                  "}\n\n"
+                  "sourceSets {\n"
+                  "    main {\n"
+                  "        java {\n"
+                  "            srcDirs = ['src']\n"
+                  "        }\n"
+                  "    }\n"
+                  "}\n")
+            : g_strdup(
+                  "plugins {\n"
+                  "    id 'java'\n"
+                  "}\n\n"
+                  "group = 'org.example'\n"
+                  "version = '0.1.0'\n\n"
+                  "repositories {\n"
+                  "    mavenCentral()\n"
+                  "}\n");
+        char *build_path = g_build_filename(canonical, "build.gradle", NULL);
+        ok = write_text(build_path, build, error);
+        g_free(build_path);
+        g_free(build);
+    }
+    if (ok && !use_legacy) {
+        ok = ensure_dir(main_java, error);
+    }
+    char *test_java = g_build_filename(canonical, "src", "test", "java", NULL);
+    if (ok) {
+        ok = ensure_dir(test_java, error);
+    }
+    g_free(test_java);
+    g_free(main_java);
+    g_free(legacy_src);
+
+    /* Eclipse metadata makes the converted folder importable in both IDEs. */
+    char *project_xml = g_build_filename(canonical, ".project", NULL);
+    if (ok && !g_file_test(project_xml, G_FILE_TEST_IS_REGULAR)) {
+        char *escaped = escape_xml(base);
+        char *xml = g_strdup_printf(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<projectDescription>\n"
+            "\t<name>%s</name>\n"
+            "\t<comment></comment>\n"
+            "\t<projects></projects>\n"
+            "\t<buildSpec>\n"
+            "\t\t<buildCommand>\n"
+            "\t\t\t<name>org.eclipse.jdt.core.javabuilder</name>\n"
+            "\t\t\t<arguments></arguments>\n"
+            "\t\t</buildCommand>\n"
+            "\t</buildSpec>\n"
+            "\t<natures>\n"
+            "\t\t<nature>org.eclipse.jdt.core.javanature</nature>\n"
+            "\t</natures>\n"
+            "</projectDescription>\n",
+            escaped);
+        ok = write_text(project_xml, xml, error);
+        g_free(xml);
+        g_free(escaped);
+    }
+    g_free(project_xml);
+    char *classpath = g_build_filename(canonical, ".classpath", NULL);
+    if (ok && !g_file_test(classpath, G_FILE_TEST_IS_REGULAR)) {
+        const char *xml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<classpath>\n"
+            "\t<classpathentry kind=\"src\" path=\"src/main/java\"/>\n"
+            "\t<classpathentry kind=\"src\" path=\"src/test/java\"/>\n"
+            "\t<classpathentry kind=\"con\" path=\"org.eclipse.jdt.launching.JRE_CONTAINER\"/>\n"
+            "\t<classpathentry kind=\"output\" path=\"bin\"/>\n"
+            "</classpath>\n";
+        ok = write_text(classpath, xml, error);
+    }
+    g_free(classpath);
+    g_free(base);
+    free(canonical);
+    return ok;
+}

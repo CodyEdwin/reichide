@@ -120,6 +120,7 @@ struct _RhLspBridge {
     gboolean supports_code_lens;
     gboolean supports_folding_range;
     gboolean supports_pull_diagnostics;
+    gboolean project_import_requested;
 };
 
 /* ---- JSON helpers ---------------------------------------------------- */
@@ -1744,6 +1745,7 @@ static void lsp_start_internal(RhLspBridge *self, const char *workspace,
     self->started = TRUE;
     self->starting = TRUE;
     self->ready = FALSE;
+    self->project_import_requested = FALSE;
     status_emit(self, "Java language server starting…", FALSE);
 
     JsonObject *params = json_object_new();
@@ -2057,6 +2059,10 @@ void rh_lsp_bridge_handle_event(RhLspBridge *self, const char *event,
         const char *message = json_object_get_string_member_with_default(obj, "message", "");
         if (g_strcmp0(type, "ServiceReady") == 0 ||
             g_strcmp0(message, "Ready") == 0) {
+            if (!self->project_import_requested) {
+                self->project_import_requested = TRUE;
+                rh_lsp_bridge_import_projects(self);
+            }
             for (guint i = 0; i < self->docs->len; i++) {
                 LspDoc *doc = g_ptr_array_index(self->docs, i);
                 rh_lsp_bridge_request_semantics(self, doc->editor);
@@ -2622,6 +2628,13 @@ void rh_lsp_bridge_cleanup(RhLspBridge *self, RhEditor *editor) {
     json_object_set_string_member(wrapper, "method", "textDocument/codeAction");
     json_object_set_object_member(wrapper, "params", lsp_params);
     send_doc_request(self, doc, wrapper, CALL_SOURCE_CLEANUP, editor, 0);
+}
+
+void rh_lsp_bridge_import_projects(RhLspBridge *self) {
+    if (self == NULL || !self->ready) {
+        return;
+    }
+    rh_lsp_bridge_execute_command(self, NULL, "java.project.import", NULL);
 }
 
 void rh_lsp_bridge_notify_file_changed(RhLspBridge *self, const char *path,

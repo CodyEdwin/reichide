@@ -210,6 +210,8 @@ void rh_lsp_bridge_organize_imports(RhLspBridge *self, RhEditor *editor);
 /* Run JDT LS source.cleanUp for the document and apply the resulting edit;
  * always invokes callbacks.edit_applied(editor, "cleanup") when done. */
 void rh_lsp_bridge_cleanup(RhLspBridge *self, RhEditor *editor);
+/* Ask jdtls to import/reload workspace projects (java.project.import). */
+void rh_lsp_bridge_import_projects(RhLspBridge *self);
 /* Document symbols for @editor or workspace symbols matching @query;
  * calls callbacks.symbols. Workspace symbols work even with no open doc. */
 void rh_lsp_bridge_document_symbols(RhLspBridge *self, RhEditor *editor);

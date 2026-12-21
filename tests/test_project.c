@@ -318,10 +318,57 @@ static void test_import_project(void) {
     g_free(root);
 }
 
+static void test_convert_to_gradle(void) {
+    char *parent = g_dir_make_tmp("rh-convert-gradle-XXXXXX", NULL);
+    RH_CHECK(parent != NULL);
+    GError *error = NULL;
+    char *project_dir = NULL;
+    RH_CHECK(rh_project_create(parent, "Legacy App", RH_PROJECT_PLAIN_JAVA,
+                               "org.demo", "Main", TRUE, &project_dir,
+                               &error));
+    RH_CHECK(error == NULL);
+    RH_CHECK(!rh_project_is_gradle(project_dir));
+    /* Plain project has src/Main.java (legacy layout) and Eclipse metadata. */
+    RH_CHECK(rh_project_convert_to_gradle(project_dir, &error));
+    RH_CHECK(error == NULL);
+    RH_CHECK(rh_project_is_gradle(project_dir));
+    char *build = g_build_filename(project_dir, "build.gradle", NULL);
+    char *text = read_text(build);
+    RH_CHECK(strstr(text, "id 'java'") != NULL);
+    RH_CHECK(strstr(text, "srcDirs = ['src']") != NULL);
+    g_free(text);
+    char *settings = g_build_filename(project_dir, "settings.gradle", NULL);
+    text = read_text(settings);
+    RH_CHECK(strstr(text, "rootProject.name = 'Legacy App'") != NULL);
+    g_free(text);
+    char *test_dir = g_build_filename(project_dir, "src", "test", "java", NULL);
+    RH_CHECK(g_file_test(test_dir, G_FILE_TEST_IS_DIR));
+    g_free(test_dir);
+
+    error = NULL;
+    RH_CHECK(!rh_project_convert_to_gradle(project_dir, &error));
+    RH_CHECK(error != NULL && error->code == G_IO_ERROR_EXISTS);
+    g_clear_error(&error);
+    error = NULL;
+    RH_CHECK(!rh_project_convert_to_gradle("/nonexistent-rh-convert", &error));
+    RH_CHECK(error != NULL);
+    g_clear_error(&error);
+
+    GError *ignored = NULL;
+    rh_fileops_delete(project_dir, &ignored);
+    g_clear_error(&ignored);
+    g_free(build);
+    g_free(settings);
+    g_free(project_dir);
+    g_rmdir(parent);
+    g_free(parent);
+}
+
 RH_TEST_MAIN("project", {
     RH_RUN(test_validation);
     RH_RUN(test_create_gradle_app);
     RH_RUN(test_create_gradle_library);
     RH_RUN(test_create_plain_and_validation);
     RH_RUN(test_import_project);
+    RH_RUN(test_convert_to_gradle);
 })

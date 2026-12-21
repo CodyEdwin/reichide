@@ -62,4 +62,11 @@ gboolean rh_project_import(const char *source, const char *workspace,
                            const char *name, char **out_project_dir,
                            GError **error);
 
+/* Convert an existing non-Gradle Java folder into a Gradle project in place:
+ * writes settings.gradle and build.gradle atomically (using src/main/java or
+ * an existing legacy src/ folder via sourceSets), ensures test source folders,
+ * and adds Eclipse .project/.classpath metadata when missing. Fails when the
+ * folder is missing or is already a Gradle project. */
+gboolean rh_project_convert_to_gradle(const char *folder, GError **error);
+
 #endif /* REICHIDE_CORE_PROJECT_H */

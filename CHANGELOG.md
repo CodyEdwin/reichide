@@ -2,6 +2,25 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.31.0 — 2026-12-16
+
+- **Projects tree live filter.** Added a Filter files entry above the Files
+  tree and `rh_project_tree_set_filter()`: case-insensitive path matching keeps
+  matching files and ancestor folders visible/expanded while filtering.
+- **Convert plain Java projects to Gradle.** New pure
+  `rh_project_convert_to_gradle()` writes `settings.gradle`/`build.gradle`
+  atomically (using legacy `src/` via `sourceSets` when needed), ensures test
+  source dirs, and adds missing Eclipse `.project`/`.classpath` metadata.
+  Available from the project tree context menu and File → Convert Project to
+  Gradle; triggers Gradle sync when converting the active project.
+- **Javadoc location setting.** Added persisted `javadoc_location` setting,
+  Settings → Java entry, and display in Java Build Path & Dependencies.
+- **`java.project.import` integration.** `lsp_bridge` requests
+  `java.project.import` once after jdtls ServiceReady and after successful
+  Gradle syncs via `rh_lsp_bridge_import_projects()`.
+- **Tests and verification.** Added project conversion tests. `make test`
+  passes 96 C + 23 Java = 119 test cases (0 failed); smoke clean.
+
 ## 0.30.0 — 2026-12-16
 
 - **Search inside JAR/ZIP archives.** Added a `JARs` toggle to the Search

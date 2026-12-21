@@ -845,6 +845,9 @@ static void on_sync_response(RhEngine *engine, gboolean ok, JsonNode *result,
     append_output(self, msg->str);
     g_string_free(msg, TRUE);
     update_status(self);
+    if (self->lsp != NULL) {
+        rh_lsp_bridge_import_projects(self->lsp);
+    }
     if (show_picker) {
         present_gradle_task_picker(self);
     }
@@ -6065,12 +6068,16 @@ static void action_java_build_path(GSimpleAction *action, GVariant *parameter,
         "<b>JRE System Library:</b> %s\n"
         "<b>Java compliance:</b> %s\n"
         "<b>Annotation processing:</b> %s\n"
+        "<b>Javadoc location:</b> %s\n"
         "<b>Null analysis:</b> %s\n\n",
         root,
         configured_jdk != NULL && configured_jdk[0] != '\0'
             ? configured_jdk : "Auto-detected project JDK",
         rh_settings_get_java_compliance(self->settings),
         rh_settings_get_annotation_processing(self->settings) ? "enabled" : "disabled",
+        rh_settings_get_javadoc_location(self->settings)[0] != '\0'
+            ? rh_settings_get_javadoc_location(self->settings)
+            : "Not configured",
         rh_settings_get_null_analysis(self->settings) ? "automatic" : "disabled");
     g_string_append(info, "<b>Source folders</b>\n");
     static const char *const sources[] = {
@@ -6770,6 +6777,65 @@ static void on_tree_run_tests(const char *path, gboolean is_dir,
     g_free(root_canonical);
 }
 
+static void convert_folder_to_gradle(RhApp *self, const char *folder) {
+    if (self == NULL || folder == NULL || folder[0] == '\0') {
+        return;
+    }
+    char *canonical = g_canonicalize_filename(folder, NULL);
+    GError *error = NULL;
+    if (!rh_project_convert_to_gradle(canonical, &error)) {
+        char *msg = g_strdup_printf("==> Cannot convert to Gradle: %s",
+            error != NULL ? error->message : "unknown error");
+        append_output(self, msg);
+        g_free(msg);
+        g_clear_error(&error);
+        g_free(canonical);
+        return;
+    }
+    char *msg = g_strdup_printf("==> Converted to Gradle project: %s",
+                                canonical);
+    append_output(self, msg);
+    g_free(msg);
+    show_toast(self, "Project converted to Gradle");
+    reload_project_tree(self);
+    if (self->projects != NULL && self->workspace != NULL) {
+        GError *ignored = NULL;
+        rh_projects_add(self->projects, self->workspace, canonical, &ignored);
+        g_clear_error(&ignored);
+    }
+    rh_lsp_bridge_notify_file_changed(self->lsp, canonical, 2);
+    if (project_root(self) != NULL &&
+        g_strcmp0(canonical, project_root(self)) == 0) {
+        start_gradle_sync(self);
+    }
+    g_free(canonical);
+}
+
+static void on_tree_convert_gradle(const char *path, gboolean is_dir,
+                                   gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || path == NULL || path[0] == '\0') {
+        return;
+    }
+    char *folder = is_dir ? g_strdup(path) : rh_path_dirname(path);
+    convert_folder_to_gradle(self, folder);
+    g_free(folder);
+}
+
+static void action_project_convert_gradle(GSimpleAction *action,
+                                          GVariant *parameter,
+                                          gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    const char *root = project_root(self);
+    if (root == NULL) {
+        append_output(self, "==> Open a project or folder first");
+        return;
+    }
+    convert_folder_to_gradle(self, root);
+}
+
 static void refresh_editor_panels(RhApp *self) {
     if (self == NULL) {
         return;
@@ -6965,6 +7031,7 @@ typedef struct {
 static const CommandDef COMMAND_DEFS[] = {
     {"new-project", "New Project…", "File"},
     {"import-project", "Import Project…", "File"},
+    {"project-convert-gradle", "Convert Project to Gradle", "File"},
     {"open-project", "Open Project…", "File"},
     {"open-workspace", "Open Workspace…", "File"},
     {"switch-workspace", "Switch Workspace…", "File"},
@@ -10049,6 +10116,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.new-project</attribute></item>"
     "        <item><attribute name='label'>Import Project…</attribute>"
     "          <attribute name='action'>app.import-project</attribute></item>"
+    "        <item><attribute name='label'>Convert Project to Gradle</attribute>"
+    "          <attribute name='action'>app.project-convert-gradle</attribute></item>"
     "        <item><attribute name='label'>Open Project…</attribute>"
     "          <attribute name='action'>app.open-project</attribute></item>"
     "      </section>"
@@ -11036,6 +11105,15 @@ static void on_center_paned_width(GObject *object, GParamSpec *pspec,
     apply_center_paned_width(self);
 }
 
+static void on_project_filter_changed(GtkEditable *editable,
+                                      gpointer user_data) {
+    RhApp *self = user_data;
+    if (self != NULL && self->project_tree != NULL) {
+        rh_project_tree_set_filter(self->project_tree,
+                                   gtk_editable_get_text(editable));
+    }
+}
+
 static GtkWidget *build_main_content(RhApp *self) {
     self->main_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
 
@@ -11048,6 +11126,7 @@ static GtkWidget *build_main_content(RhApp *self) {
         .on_delete = on_tree_delete,
         .on_refresh = on_tree_refresh,
         .on_run_tests = on_tree_run_tests,
+        .on_convert_gradle = on_tree_convert_gradle,
     };
     self->project_tree = rh_project_tree_new(&tree_callbacks, self);
     GtkWidget *sidebar_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -11061,6 +11140,16 @@ static GtkWidget *build_main_content(RhApp *self) {
     gtk_notebook_set_show_border(GTK_NOTEBOOK(self->sidebar_notebook), FALSE);
     GtkWidget *files_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_vexpand(files_page, TRUE);
+    GtkWidget *file_filter = gtk_search_entry_new();
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(file_filter),
+                                          "Filter files\xE2\x80\xA6");
+    gtk_widget_set_margin_top(file_filter, 3);
+    gtk_widget_set_margin_bottom(file_filter, 3);
+    gtk_widget_set_margin_start(file_filter, 5);
+    gtk_widget_set_margin_end(file_filter, 5);
+    g_signal_connect(file_filter, "changed",
+                     G_CALLBACK(on_project_filter_changed), self);
+    gtk_box_append(GTK_BOX(files_page), file_filter);
     gtk_box_append(GTK_BOX(files_page),
                    rh_project_tree_get_widget(self->project_tree));
     gtk_notebook_append_page(GTK_NOTEBOOK(self->sidebar_notebook), files_page,
@@ -11191,6 +11280,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "open-project", .activate = action_open_project},
         {.name = "new-project", .activate = action_new_project},
         {.name = "import-project", .activate = action_import_project},
+        {.name = "project-convert-gradle", .activate = action_project_convert_gradle},
         {.name = "switch-workspace", .activate = action_switch_workspace},
         {.name = "open-file", .activate = action_open_file},
         {.name = "quick-open", .activate = action_quick_open},
