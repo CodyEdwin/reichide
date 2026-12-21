@@ -524,3 +524,14 @@ Append-only narrative of decisions, incidents and verified results.
   refactor_preview dialog invoked for refactor/source code actions with Apply
   Changes/Cancel. Tests: test_formatter_profile, test_textpatch. `make test`
   passes 105 C + 24 Java = 129 cases (0 failed); smoke clean.
+
+- **2026-12-20 — 0.34.0 Gradle Eclipse classpath model in Build Path + whole-word search.**
+  Engine ToolingGradleBackend sync adds project.eclipse from EclipseProject
+  (source dirs/output/includes/excludes, libraries with resolved modules,
+  source/javadoc attachments, access rules, containers, project deps,
+  natures, Java settings); test extended with java plugin + libs/extra.jar.
+  App stores last project_model and Build Path renders resolved classpath.
+  core/search gained whole_word + rh_text_pattern_new_ex + Search panel Word
+  toggle. `make test` passes 106 C + 24 Java = 130 cases (0 failed); smoke
+  clean. (Also fixed Code-tab Android IME typing duplication in ReichArch
+  0.0.108: capture-phase composition/input handling in terminal asset.)

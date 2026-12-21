@@ -27,10 +27,20 @@ import org.gradle.tooling.LongRunningOperation;
 import org.gradle.tooling.ModelBuilder;
 import org.gradle.tooling.ProjectConnection;
 import org.gradle.tooling.model.DomainObjectSet;
+import org.gradle.tooling.model.GradleModuleVersion;
 import org.gradle.tooling.model.GradleProject;
 import org.gradle.tooling.model.GradleTask;
 import org.gradle.tooling.model.UnsupportedMethodException;
 import org.gradle.tooling.model.build.BuildEnvironment;
+import org.gradle.tooling.model.eclipse.AccessRule;
+import org.gradle.tooling.model.eclipse.ClasspathAttribute;
+import org.gradle.tooling.model.eclipse.EclipseClasspathContainer;
+import org.gradle.tooling.model.eclipse.EclipseExternalDependency;
+import org.gradle.tooling.model.eclipse.EclipseJavaSourceSettings;
+import org.gradle.tooling.model.eclipse.EclipseProject;
+import org.gradle.tooling.model.eclipse.EclipseProjectDependency;
+import org.gradle.tooling.model.eclipse.EclipseProjectNature;
+import org.gradle.tooling.model.eclipse.EclipseSourceDirectory;
 
 import org.reicharch.ide.engine.gradle.GradleDiscovery;
 import org.reicharch.ide.engine.gradle.GradleInstallation;
@@ -114,7 +124,17 @@ public final class ToolingGradleBackend implements org.reicharch.ide.engine.grad
                 java.addProperty("home", "");
             }
             result.add("java", java);
-            result.add("project", projectToJson(rootProject));
+            JsonObject projectJson = projectToJson(rootProject);
+            try {
+                ModelBuilder<EclipseProject> eclipseBuilder =
+                        configure(connection.model(EclipseProject.class), params);
+                projectJson.add("eclipse",
+                        eclipseProjectToJson(eclipseBuilder.get()));
+            } catch (Throwable ignored) {
+                // Eclipse metadata is an enhancement; Gradle task/model sync
+                // must still succeed if a build cannot provide it.
+            }
+            result.add("project", projectJson);
             return result;
         } catch (RpcException e) {
             throw e;
@@ -306,6 +326,283 @@ public final class ToolingGradleBackend implements org.reicharch.ide.engine.grad
             operation.setJvmArguments(Argv.split(jvmArgs));
         }
         return operation;
+    }
+
+    private static JsonObject attributesToJson(
+            DomainObjectSet<? extends ClasspathAttribute> attributes) {
+        JsonObject out = Json.object();
+        if (attributes == null) {
+            return out;
+        }
+        for (ClasspathAttribute attribute : attributes) {
+            if (attribute == null || attribute.getName() == null) {
+                continue;
+            }
+            out.addProperty(attribute.getName(),
+                    attribute.getValue() == null ? "" : attribute.getValue());
+        }
+        return out;
+    }
+
+    private static JsonArray accessRulesToJson(
+            DomainObjectSet<? extends AccessRule> rules) {
+        JsonArray out = new JsonArray();
+        if (rules == null) {
+            return out;
+        }
+        for (AccessRule rule : rules) {
+            if (rule == null) {
+                continue;
+            }
+            JsonObject obj = Json.object();
+            obj.addProperty("kind", rule.getKind());
+            obj.addProperty("pattern", rule.getPattern() == null
+                    ? "" : rule.getPattern());
+            out.add(obj);
+        }
+        return out;
+    }
+
+    private static String filePath(File file) {
+        try {
+            return file == null ? "" : file.getAbsolutePath();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private JsonObject eclipseProjectToJson(EclipseProject project) {
+        JsonObject obj = Json.object();
+        obj.addProperty("name", project.getName() == null ? "" : project.getName());
+        try {
+            obj.addProperty("project_dir",
+                    filePath(project.getProjectDirectory()));
+        } catch (Exception ignored) {
+            obj.addProperty("project_dir", "");
+        }
+        try {
+            String output = project.getOutputLocation().getPath();
+            obj.addProperty("output", output == null ? "" : output);
+        } catch (Exception ignored) {
+            obj.addProperty("output", "");
+        }
+        try {
+            EclipseJavaSourceSettings java = project.getJavaSourceSettings();
+            if (java != null) {
+                JsonObject js = Json.object();
+                try {
+                    Object source = java.getClass()
+                            .getMethod("getSourceLanguageLevel").invoke(java);
+                    if (source != null) {
+                        js.addProperty("source", source.toString());
+                    }
+                } catch (Exception ignored) {
+                    // optional tooling property
+                }
+                try {
+                    Object target = java.getClass()
+                            .getMethod("getTargetBytecodeVersion").invoke(java);
+                    if (target != null) {
+                        js.addProperty("target", target.toString());
+                    }
+                } catch (Exception ignored) {
+                    // optional tooling property
+                }
+                try {
+                    if (java.getJdk() != null) {
+                        js.addProperty("jdk",
+                                filePath(java.getJdk().getJavaHome()));
+                    }
+                } catch (Exception ignored) {
+                    // optional tooling property
+                }
+                obj.add("java", js);
+            }
+        } catch (Exception ignored) {
+            // optional tooling property
+        }
+
+        JsonArray sources = new JsonArray();
+        DomainObjectSet<? extends EclipseSourceDirectory> sourceDirs =
+                project.getSourceDirectories();
+        if (sourceDirs != null) {
+            for (EclipseSourceDirectory dir : sourceDirs) {
+                if (dir == null) {
+                    continue;
+                }
+                JsonObject d = Json.object();
+                d.addProperty("path", dir.getPath() == null ? "" : dir.getPath());
+                try {
+                    d.addProperty("dir", filePath(dir.getDirectory()));
+                } catch (Exception ignored) {
+                    d.addProperty("dir", "");
+                }
+                try {
+                    String output = dir.getOutput();
+                    d.addProperty("output", output == null ? "" : output);
+                } catch (Exception ignored) {
+                    d.addProperty("output", "");
+                }
+                try {
+                    JsonArray includes = new JsonArray();
+                    for (String include : dir.getIncludes()) {
+                        if (include != null) {
+                            includes.add(include);
+                        }
+                    }
+                    d.add("includes", includes);
+                    JsonArray excludes = new JsonArray();
+                    for (String exclude : dir.getExcludes()) {
+                        if (exclude != null) {
+                            excludes.add(exclude);
+                        }
+                    }
+                    d.add("excludes", excludes);
+                } catch (Exception ignored) {
+                    d.add("includes", new JsonArray());
+                    d.add("excludes", new JsonArray());
+                }
+                try {
+                    d.add("attributes",
+                            attributesToJson(dir.getClasspathAttributes()));
+                    d.add("access_rules",
+                            accessRulesToJson(dir.getAccessRules()));
+                } catch (Exception ignored) {
+                    d.add("attributes", Json.object());
+                    d.add("access_rules", new JsonArray());
+                }
+                sources.add(d);
+            }
+        }
+        obj.add("source_dirs", sources);
+
+        JsonArray classpath = new JsonArray();
+        DomainObjectSet<? extends EclipseExternalDependency> deps =
+                project.getClasspath();
+        if (deps != null) {
+            for (EclipseExternalDependency dep : deps) {
+                if (dep == null) {
+                    continue;
+                }
+                JsonObject d = Json.object();
+                d.addProperty("kind", "library");
+                d.addProperty("file", filePath(dep.getFile()));
+                File source = null;
+                File javadoc = null;
+                try {
+                    source = dep.getSource();
+                    javadoc = dep.getJavadoc();
+                } catch (Exception ignored) {
+                    // attachments unsupported
+                }
+                d.addProperty("source", filePath(source));
+                d.addProperty("javadoc", filePath(javadoc));
+                GradleModuleVersion mv = dep.getGradleModuleVersion();
+                if (mv != null) {
+                    d.addProperty("module", (mv.getGroup() == null ? "" : mv.getGroup())
+                            + ":" + (mv.getName() == null ? "" : mv.getName())
+                            + ":" + (mv.getVersion() == null ? "" : mv.getVersion()));
+                } else {
+                    String selector = "";
+                    try {
+                        if (dep.getAttemptedSelector() != null
+                                && dep.getAttemptedSelector().getDisplayName() != null) {
+                            selector = dep.getAttemptedSelector().getDisplayName();
+                        }
+                    } catch (Exception ignored) {
+                        // selector unavailable
+                    }
+                    d.addProperty("module", selector);
+                }
+                try {
+                    d.addProperty("resolved", dep.isResolved());
+                } catch (Exception ignored) {
+                    d.addProperty("resolved", true);
+                }
+                try {
+                    d.addProperty("exported", dep.isExported());
+                } catch (Exception ignored) {
+                    d.addProperty("exported", false);
+                }
+                try {
+                    d.add("access_rules", accessRulesToJson(dep.getAccessRules()));
+                    d.add("attributes",
+                            attributesToJson(dep.getClasspathAttributes()));
+                } catch (Exception ignored) {
+                    d.add("access_rules", new JsonArray());
+                    d.add("attributes", Json.object());
+                }
+                classpath.add(d);
+            }
+        }
+        DomainObjectSet<? extends EclipseClasspathContainer> containers =
+                null;
+        try {
+            containers = project.getClasspathContainers();
+        } catch (Exception ignored) {
+            // container model unsupported
+        }
+        if (containers != null) {
+            for (EclipseClasspathContainer container : containers) {
+                if (container == null) {
+                    continue;
+                }
+                JsonObject d = Json.object();
+                d.addProperty("kind", "container");
+                d.addProperty("path", container.getPath() == null
+                        ? "" : container.getPath());
+                d.addProperty("exported", container.isExported());
+                try {
+                    d.add("access_rules",
+                            accessRulesToJson(container.getAccessRules()));
+                    d.add("attributes",
+                            attributesToJson(container.getClasspathAttributes()));
+                } catch (Exception ignored) {
+                    d.add("access_rules", new JsonArray());
+                    d.add("attributes", Json.object());
+                }
+                classpath.add(d);
+            }
+        }
+        obj.add("classpath", classpath);
+
+        JsonArray projectDeps = new JsonArray();
+        DomainObjectSet<? extends EclipseProjectDependency> pdeps =
+                project.getProjectDependencies();
+        if (pdeps != null) {
+            for (EclipseProjectDependency dep : pdeps) {
+                if (dep == null) {
+                    continue;
+                }
+                JsonObject d = Json.object();
+                d.addProperty("path", dep.getPath() == null ? "" : dep.getPath());
+                d.addProperty("exported", dep.isExported());
+                try {
+                    d.add("access_rules", accessRulesToJson(dep.getAccessRules()));
+                } catch (Exception ignored) {
+                    d.add("access_rules", new JsonArray());
+                }
+                projectDeps.add(d);
+            }
+        }
+        obj.add("project_dependencies", projectDeps);
+
+        JsonArray natures = new JsonArray();
+        try {
+            DomainObjectSet<? extends EclipseProjectNature> list =
+                    project.getProjectNatures();
+            if (list != null) {
+                for (EclipseProjectNature nature : list) {
+                    if (nature != null && nature.getId() != null) {
+                        natures.add(nature.getId());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // natures unsupported
+        }
+        obj.add("natures", natures);
+        return obj;
     }
 
     private JsonObject projectToJson(GradleProject project) {

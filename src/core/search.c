@@ -58,13 +58,15 @@ RhSearchOptions rh_search_options_default(void) {
     opts.max_file_size = 0;
     opts.file_patterns = NULL;
     opts.include_archives = FALSE;
+    opts.whole_word = FALSE;
     return opts;
 }
 
 /* ---- RhTextPattern --------------------------------------------------- */
 
-RhTextPattern *rh_text_pattern_new(const char *query, gboolean regex,
-                                   gboolean case_sensitive, GError **error) {
+RhTextPattern *rh_text_pattern_new_ex(const char *query, gboolean regex,
+                                      gboolean case_sensitive,
+                                      gboolean whole_word, GError **error) {
     if (query == NULL || query[0] == '\0') {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                     "Search query is empty");
@@ -76,21 +78,36 @@ RhTextPattern *rh_text_pattern_new(const char *query, gboolean regex,
         escaped = g_regex_escape_string(query, -1);
         pattern = escaped;
     }
+    char *wrapped = NULL;
+    if (whole_word) {
+        wrapped = g_strdup_printf("(?<!\\w)(?:%s)(?!\\w)", pattern);
+        pattern = wrapped;
+    }
     GRegexCompileFlags flags = G_REGEX_MULTILINE;
     if (!case_sensitive) {
         flags |= G_REGEX_CASELESS;
     }
     GError *compile_error = NULL;
     GRegex *compiled = g_regex_new(pattern, flags, 0, &compile_error);
+    g_free(wrapped);
     g_free(escaped);
     if (compiled == NULL) {
-        g_propagate_error(error, compile_error);
+        if (error != NULL) {
+            g_propagate_error(error, compile_error);
+        } else {
+            g_clear_error(&compile_error);
+        }
         return NULL;
     }
     RhTextPattern *self = g_new0(RhTextPattern, 1);
     self->regex = compiled;
     self->is_regex = regex;
     return self;
+}
+
+RhTextPattern *rh_text_pattern_new(const char *query, gboolean regex,
+                                   gboolean case_sensitive, GError **error) {
+    return rh_text_pattern_new_ex(query, regex, case_sensitive, FALSE, error);
 }
 
 void rh_text_pattern_free(RhTextPattern *self) {
@@ -596,8 +613,9 @@ RhSearchResult *rh_search_run(const char *root,
     }
     RhSearchOptions opts = options != NULL ? *options
                                            : rh_search_options_default();
-    RhTextPattern *pattern = rh_text_pattern_new(opts.query, opts.regex,
-                                                 opts.case_sensitive, error);
+    RhTextPattern *pattern = rh_text_pattern_new_ex(opts.query, opts.regex,
+                                                    opts.case_sensitive,
+                                                    opts.whole_word, error);
     if (pattern == NULL) {
         return NULL;
     }
@@ -756,8 +774,9 @@ gboolean rh_search_replace(const char *root, const RhSearchOptions *options,
     }
     RhSearchOptions opts = options != NULL ? *options
                                            : rh_search_options_default();
-    RhTextPattern *pattern = rh_text_pattern_new(opts.query, opts.regex,
-                                                 opts.case_sensitive, error);
+    RhTextPattern *pattern = rh_text_pattern_new_ex(opts.query, opts.regex,
+                                                    opts.case_sensitive,
+                                                    opts.whole_word, error);
     if (pattern == NULL) {
         return FALSE;
     }

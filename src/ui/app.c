@@ -260,6 +260,7 @@ struct _RhApp {
     RhSettingsDialog *settings_dialog;
     RhRunConfigs *run_configs;
     RhJavaRuns *java_runs;
+    JsonNode *project_model; /* last successful Gradle sync project model */
     char *last_launch_main;
     char *last_launch_args;
     char *last_launch_vm_args;
@@ -855,6 +856,13 @@ static void on_sync_response(RhEngine *engine, gboolean ok, JsonNode *result,
     }
     JsonNode *project_node = project != NULL
         ? json_object_get_member(obj, "project") : NULL;
+    if (self->project_model != NULL) {
+        json_node_free(self->project_model);
+        self->project_model = NULL;
+    }
+    if (project_node != NULL) {
+        self->project_model = json_node_copy(project_node);
+    }
     if (self->gradle_tasks != NULL && project_node != NULL) {
         collect_gradle_tasks(self->gradle_tasks, project_node);
     }
@@ -6345,6 +6353,231 @@ static void action_import_formatter_profile(GSimpleAction *action,
                             on_formatter_profile_chosen, self);
 }
 
+static void append_escaped(GString *out, const char *text) {
+    char *escaped = g_markup_escape_text(text != NULL ? text : "", -1);
+    g_string_append(out, escaped);
+    g_free(escaped);
+}
+
+static void append_build_path_model(RhApp *self, GString *info) {
+    if (self == NULL || self->project_model == NULL ||
+        !JSON_NODE_HOLDS_OBJECT(self->project_model)) {
+        return;
+    }
+    JsonObject *project = json_node_get_object(self->project_model);
+    if (!json_object_has_member(project, "eclipse") ||
+        !JSON_NODE_HOLDS_OBJECT(json_object_get_member(project, "eclipse"))) {
+        g_string_append(info,
+            "\nRun Gradle sync to populate resolved source folders, "
+            "classpath libraries, source/Javadoc attachments and access rules.\n");
+        return;
+    }
+    JsonObject *eclipse = json_object_get_object_member(project, "eclipse");
+    const char *output = json_object_get_string_member_with_default(
+        eclipse, "output", "");
+    GString *sources = g_string_new(NULL);
+    if (json_object_has_member(eclipse, "source_dirs")) {
+        JsonArray *arr = json_node_get_array(
+            json_object_get_member(eclipse, "source_dirs"));
+        guint n = json_array_get_length(arr);
+        for (guint i = 0; i < n; i++) {
+            JsonNode *node = json_array_get_element(arr, i);
+            if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+                continue;
+            }
+            JsonObject *dir = json_node_get_object(node);
+            const char *path = json_object_get_string_member_with_default(
+                dir, "path", "");
+            if (path[0] == '\0') {
+                continue;
+            }
+            g_string_append_printf(sources, "  • ");
+            append_escaped(sources, path);
+            const char *dir_output = json_object_get_string_member_with_default(
+                dir, "output", "");
+            if (dir_output[0] != '\0') {
+                g_string_append(sources, "  →  ");
+                append_escaped(sources, dir_output);
+            }
+            if (json_object_has_member(dir, "excludes")) {
+                JsonNode *excludes = json_object_get_member(dir, "excludes");
+                if (excludes != NULL && JSON_NODE_HOLDS_ARRAY(excludes)) {
+                    JsonArray *ex = json_node_get_array(excludes);
+                    guint ex_n = json_array_get_length(ex);
+                    if (ex_n > 0) {
+                        g_string_append(sources, "  (excludes: ");
+                        for (guint j = 0; j < ex_n; j++) {
+                            const char *pattern = json_array_get_string_element(
+                                ex, j);
+                            if (j > 0) {
+                                g_string_append(sources, ", ");
+                            }
+                            append_escaped(sources, pattern);
+                        }
+                        g_string_append(sources, ")");
+                    }
+                }
+            }
+            g_string_append_c(sources, '\n');
+        }
+    }
+    if (sources->len == 0) {
+        g_string_append(sources, "  (Gradle reported no source folders)\n");
+    }
+    g_string_append(info, "\n<b>Gradle Eclipse model — source folders</b>\n");
+    g_string_append(info, sources->str);
+    if (output[0] != '\0') {
+        g_string_append(info, "  output: ");
+        append_escaped(info, output);
+        g_string_append_c(info, '\n');
+    }
+    g_string_free(sources, TRUE);
+
+    g_string_append(info, "\n<b>Resolved classpath</b>\n");
+    guint lib_count = 0;
+    if (json_object_has_member(eclipse, "classpath")) {
+        JsonArray *cp = json_node_get_array(
+            json_object_get_member(eclipse, "classpath"));
+        guint n = json_array_get_length(cp);
+        for (guint i = 0; i < n; i++) {
+            JsonNode *node = json_array_get_element(cp, i);
+            if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+                continue;
+            }
+            JsonObject *dep = json_node_get_object(node);
+            const char *kind = json_object_get_string_member_with_default(
+                dep, "kind", "");
+            if (g_strcmp0(kind, "container") == 0) {
+                const char *path = json_object_get_string_member_with_default(
+                    dep, "path", "");
+                g_string_append(info, "  • <i>container</i> ");
+                append_escaped(info, path);
+                g_string_append_c(info, '\n');
+                continue;
+            }
+            if (g_strcmp0(kind, "library") != 0) {
+                continue;
+            }
+            lib_count++;
+            const char *module = json_object_get_string_member_with_default(
+                dep, "module", "");
+            const char *file = json_object_get_string_member_with_default(
+                dep, "file", "");
+            const char *source = json_object_get_string_member_with_default(
+                dep, "source", "");
+            const char *javadoc = json_object_get_string_member_with_default(
+                dep, "javadoc", "");
+            gboolean resolved = json_object_get_boolean_member_with_default(
+                dep, "resolved", TRUE);
+            g_string_append(info, "  • <b>");
+            if (module[0] != '\0') {
+                append_escaped(info, module);
+            } else {
+                const char *base = strrchr(file, '/');
+                append_escaped(info, base != NULL ? base + 1 : file);
+            }
+            g_string_append(info, "</b>");
+            if (!resolved) {
+                g_string_append(info, " <i>(unresolved)</i>");
+            }
+            if (file[0] != '\0') {
+                g_string_append(info, "\n      jar: ");
+                append_escaped(info, file);
+            }
+            g_string_append(info, "\n      sources: ");
+            if (source[0] != '\0') {
+                append_escaped(info, source);
+            } else {
+                g_string_append(info, "<i>not attached</i>");
+            }
+            g_string_append(info, "\n      javadoc: ");
+            if (javadoc[0] != '\0') {
+                append_escaped(info, javadoc);
+            } else {
+                g_string_append(info, "<i>not attached</i>");
+            }
+            if (json_object_has_member(dep, "access_rules")) {
+                JsonNode *rules_node = json_object_get_member(dep, "access_rules");
+                if (rules_node != NULL && JSON_NODE_HOLDS_ARRAY(rules_node)) {
+                    JsonArray *rules = json_node_get_array(rules_node);
+                    guint rn = json_array_get_length(rules);
+                    for (guint ri = 0; ri < rn; ri++) {
+                        JsonNode *rnode = json_array_get_element(rules, ri);
+                        if (rnode == NULL || !JSON_NODE_HOLDS_OBJECT(rnode)) {
+                            continue;
+                        }
+                        JsonObject *rule = json_node_get_object(rnode);
+                        int rk = (int)json_object_get_int_member_with_default(
+                            rule, "kind", 0);
+                        const char *pattern =
+                            json_object_get_string_member_with_default(
+                                rule, "pattern", "");
+                        const char *label = rk == 1 ? "accessible"
+                                          : rk == 2 ? "forbidden"
+                                          : rk == 4 ? "discouraged"
+                                          : NULL;
+                        if (label != NULL) {
+                            g_string_append(info, "\n      access rule: ");
+                            g_string_append(info, label);
+                            g_string_append(info, " ");
+                            append_escaped(info, pattern);
+                        }
+                    }
+                }
+            }
+            g_string_append_c(info, '\n');
+        }
+    }
+    if (lib_count == 0) {
+        g_string_append(info, "  (no library dependencies resolved)\n");
+    }
+    if (json_object_has_member(eclipse, "project_dependencies")) {
+        JsonNode *pdeps = json_object_get_member(eclipse,
+                                                 "project_dependencies");
+        if (pdeps != NULL && JSON_NODE_HOLDS_ARRAY(pdeps)) {
+            JsonArray *arr = json_node_get_array(pdeps);
+            guint n = json_array_get_length(arr);
+            if (n > 0) {
+                g_string_append(info, "\n<b>Project dependencies</b>\n");
+                for (guint i = 0; i < n; i++) {
+                    JsonNode *node = json_array_get_element(arr, i);
+                    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+                        continue;
+                    }
+                    const char *path = json_object_get_string_member_with_default(
+                        json_node_get_object(node), "path", "");
+                    g_string_append(info, "  • ");
+                    append_escaped(info, path);
+                    g_string_append_c(info, '\n');
+                }
+            }
+        }
+    }
+    if (json_object_has_member(eclipse, "java")) {
+        JsonNode *jnode = json_object_get_member(eclipse, "java");
+        if (jnode != NULL && JSON_NODE_HOLDS_OBJECT(jnode)) {
+            JsonObject *java = json_node_get_object(jnode);
+            const char *src = json_object_get_string_member_with_default(
+                java, "source", "");
+            const char *tgt = json_object_get_string_member_with_default(
+                java, "target", "");
+            const char *jdk = json_object_get_string_member_with_default(
+                java, "jdk", "");
+            if (src[0] != '\0' || tgt[0] != '\0' || jdk[0] != '\0') {
+                g_string_append(info, "\n<b>Gradle Java settings</b>\n  source: ");
+                append_escaped(info, src[0] != '\0' ? src : "?");
+                g_string_append(info, "  target: ");
+                append_escaped(info, tgt[0] != '\0' ? tgt : "?");
+                if (jdk[0] != '\0') {
+                    g_string_append(info, "  jdk: ");
+                    append_escaped(info, jdk);
+                }
+                g_string_append_c(info, '\n');
+            }
+        }
+    }
+}
+
 static void action_java_build_path(GSimpleAction *action, GVariant *parameter,
                                    gpointer user_data) {
     (void)action; (void)parameter;
@@ -6435,6 +6668,7 @@ static void action_java_build_path(GSimpleAction *action, GVariant *parameter,
         "\nPreferred build configuration is managed by Gradle; source "
         "attachments and resolved dependencies follow the project's build "
         "tool configuration.");
+    append_build_path_model(self, info);
     GtkWidget *window = gtk_window_new();
     gtk_window_set_title(GTK_WINDOW(window), "Java Build Path & Dependencies");
     gtk_window_set_transient_for(GTK_WINDOW(window), self->window);
@@ -12132,6 +12366,10 @@ void rh_app_free(RhApp *self) {
     if (self->java_runs != NULL) {
         rh_java_runs_free(self->java_runs);
         self->java_runs = NULL;
+    }
+    if (self->project_model != NULL) {
+        json_node_free(self->project_model);
+        self->project_model = NULL;
     }
     g_clear_pointer(&self->last_launch_main, g_free);
     g_clear_pointer(&self->last_launch_args, g_free);

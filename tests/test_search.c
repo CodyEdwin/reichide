@@ -117,6 +117,23 @@ static void build_ws(const char *root) {
     g_free(bin);
 }
 
+static void test_whole_word(void) {
+    const char *text = "cat catalog cat. scatter\ncat\n";
+    GError *error = NULL;
+    RhTextPattern *pattern = rh_text_pattern_new_ex("cat", FALSE, TRUE, TRUE,
+                                                    &error);
+    RH_CHECK(pattern != NULL && error == NULL);
+    RH_CHECK_INT_EQ(rh_text_pattern_count(pattern, text, strlen(text), 0), 3);
+    RhTextPattern *regex = rh_text_pattern_new_ex("cat|dog", TRUE, TRUE, TRUE,
+                                                  &error);
+    RH_CHECK(regex != NULL && error == NULL);
+    const char *animals = "cat catalog dog hotdog dog.";
+    RH_CHECK_INT_EQ(rh_text_pattern_count(regex, animals, strlen(animals), 0),
+                    3);
+    rh_text_pattern_free(pattern);
+    rh_text_pattern_free(regex);
+}
+
 static void test_search_run(void) {
     GError *error = NULL;
     char *root = g_dir_make_tmp("rh-search-XXXXXX", &error);
@@ -467,4 +484,5 @@ RH_TEST_MAIN("search", {
     RH_RUN(test_search_run);
     RH_RUN(test_search_replace);
     RH_RUN(test_search_archives);
+    RH_RUN(test_whole_word);
 })

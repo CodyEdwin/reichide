@@ -447,8 +447,14 @@ public final class EngineTests {
         Path workspace = tempDir("rh-gradle-proj-");
         try {
             Files.writeString(workspace.resolve("settings.gradle"), "rootProject.name = 'sample'\n");
+            Files.createDirectories(workspace.resolve("src/main/java"));
+            Files.createDirectories(workspace.resolve("src/test/java"));
+            Files.createDirectories(workspace.resolve("libs"));
+            Files.write(workspace.resolve("libs/extra.jar"), new byte[]{0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
             Files.writeString(workspace.resolve("build.gradle"),
-                    "tasks.register('hello') {\n"
+                    "plugins { id 'java' }\n"
+                    + "dependencies { implementation files('libs/extra.jar') }\n"
+                    + "tasks.register('hello') {\n"
                     + "    doLast { println 'HELLO_FROM_GRADLE' }\n"
                     + "}\n");
             CaptureSink sink = new CaptureSink();
@@ -475,6 +481,34 @@ public final class EngineTests {
             }
             check(hasHelp, "sync lists help task");
             check(hasHello, "sync lists hello task");
+            JsonObject projectModel = syncResult.getAsJsonObject("project");
+            check(projectModel.has("eclipse")
+                    && projectModel.get("eclipse").isJsonObject(),
+                    "sync includes Eclipse project model");
+            JsonObject eclipse = projectModel.getAsJsonObject("eclipse");
+            boolean hasMainSource = false;
+            for (JsonElement sdir : eclipse.getAsJsonArray("source_dirs")) {
+                if ("src/main/java".equals(Json.stringOr(
+                        sdir.getAsJsonObject(), "path", ""))) {
+                    hasMainSource = true;
+                }
+            }
+            check(hasMainSource, "Eclipse model lists src/main/java source dir: " + eclipse);
+            check(eclipse.has("classpath")
+                    && eclipse.get("classpath").isJsonArray(),
+                    "Eclipse model includes classpath array");
+            boolean hasExtraJar = false;
+            for (JsonElement dep : eclipse.getAsJsonArray("classpath")) {
+                JsonObject d = dep.getAsJsonObject();
+                if (Json.stringOr(d, "kind", "").equals("library")
+                        && Json.stringOr(d, "file", "").contains("extra.jar")) {
+                    hasExtraJar = true;
+                }
+            }
+            check(hasExtraJar, "Eclipse model includes library classpath entry: " + eclipse);
+            check(eclipse.has("output")
+                    && !Json.stringOr(eclipse, "output", "").isEmpty(),
+                    "Eclipse model includes output location");
 
             // Idle cancel returns cancelling=false.
             JsonObject idleCancel = service.cancel(Json.object()).getAsJsonObject();

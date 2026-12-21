@@ -2,6 +2,29 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.34.0 — 2026-12-20
+
+- **Resolved Gradle dependency & classpath model.** `gradle.sync` now also
+  requests the Gradle Tooling API `EclipseProject` model and attaches it as
+  `project.eclipse`: source folders (path, directory, output, includes,
+  excludes, classpath attributes, access rules), output location, Java
+  source/target/JDK, classpath library/container entries with resolved file,
+  group:name:version module, source/Javadoc attachments, resolution status,
+  exported flag, access rules, project dependencies and natures. Failures to
+  obtain the optional Eclipse model never fail the sync itself.
+- **Java Build Path & Dependencies shows the resolved model.** The Build Path
+  window now lists Gradle source folders with outputs/excludes, resolved
+  libraries with modules and attached source/Javadoc paths (or “not
+  attached”), access rules, containers, project dependencies and Gradle Java
+  source/target/JDK settings, in addition to the local JAR scan.
+- **Whole-word search.** Added `RhSearchOptions.whole_word`,
+  `rh_text_pattern_new_ex()` (word-boundary wrapping that also works for
+  regex alternations) and a **Word** toggle in the Search panel.
+- **Tests and verification.** Extended the engine Gradle sync test with a Java
+  project and local JAR dependency asserting the Eclipse model; added
+  whole-word pattern tests. `make test` passes 106 C + 24 Java = 130 test
+  cases (0 failed); smoke clean.
+
 ## 0.33.0 — 2026-12-20
 
 - **Eclipse formatter profile import.** New pure `core/formatter_profile`

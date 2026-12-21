@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.33.0).
+ReichIDE (as of 0.34.0).
 
 ---
 
@@ -229,7 +229,7 @@ ReichIDE (as of 0.33.0).
 - [~] Libraries: JARs, class folders, external annotations, source attachments
 - [ ] Modulepath/classpath distinction (JPMS) and `module-info.java` support
 - [ ] Project references and composite builds
-- [~] Dependency view (Gradle configurations -> classpath) with resolved versions
+- [x] Dependency view (Gradle configurations -> classpath) with resolved versions
 - [ ] Attach/download sources and Javadoc from Gradle/Maven (`sources`/`javadoc` jars)
 - [~] Java Build Path editor / problems for missing types and wrong classpath
 - [~] Annotation processing factories and generated source folders
@@ -311,7 +311,7 @@ ReichIDE (as of 0.33.0).
 - [~] Call hierarchy integration with search results
 - [~] Replace occurrences in file/project with server-validated renames
 - [x] Occurrence highlighting while cursor is on a symbol
-- [~] File type filters, regex, case, whole-word toggles (search panel has basics)
+- [x] File type filters, regex, case, whole-word toggles (search panel has basics)
 - [~] Search in JARs / source attachments
 
 ## 19. Quick Fixes & Save Actions (Eclipse Classics)

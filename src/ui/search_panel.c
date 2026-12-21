@@ -31,6 +31,7 @@ struct _RhSearchPanel {
     GtkWidget *search_button;
     GtkWidget *replace_button;
     GtkWidget *case_btn;
+    GtkWidget *word_btn;
     GtkWidget *regex_btn;
     GtkWidget *hidden_btn;
     GtkWidget *archives_btn;
@@ -246,6 +247,8 @@ static SearchJob *search_job_new(RhSearchPanel *self, const char *query,
         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->case_btn));
     job->opts.regex =
         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->regex_btn));
+    job->opts.whole_word = self->word_btn != NULL &&
+        gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->word_btn));
     job->opts.include_hidden =
         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->hidden_btn));
     job->opts.include_archives = self->archives_btn != NULL &&
@@ -535,6 +538,7 @@ static void on_root_destroy(GtkWidget *widget, gpointer user_data) {
     self->search_button = NULL;
     self->replace_button = NULL;
     self->case_btn = NULL;
+    self->word_btn = NULL;
     self->regex_btn = NULL;
     self->hidden_btn = NULL;
     self->archives_btn = NULL;
@@ -588,6 +592,7 @@ RhSearchPanel *rh_search_panel_new(const RhSearchPanelCallbacks *callbacks,
     gtk_widget_set_margin_start(options, 6);
     gtk_widget_set_margin_end(options, 6);
     self->case_btn = make_toggle("Aa", "Match case");
+    self->word_btn = make_toggle("Word", "Match whole words only");
     self->regex_btn = make_toggle(".*", "Regular expression");
     self->hidden_btn = make_toggle("Hidden", "Include hidden files");
     self->archives_btn = make_toggle("JARs", "Search inside JAR/ZIP archives");
@@ -595,6 +600,7 @@ RhSearchPanel *rh_search_panel_new(const RhSearchPanelCallbacks *callbacks,
     gtk_widget_add_css_class(self->search_button, "suggested-action");
     gtk_widget_add_css_class(self->search_button, "rh-find-button");
     gtk_box_append(GTK_BOX(options), self->case_btn);
+    gtk_box_append(GTK_BOX(options), self->word_btn);
     gtk_box_append(GTK_BOX(options), self->regex_btn);
     gtk_box_append(GTK_BOX(options), self->hidden_btn);
     gtk_box_append(GTK_BOX(options), self->archives_btn);

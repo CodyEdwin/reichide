@@ -36,6 +36,11 @@ typedef struct _RhTextPattern RhTextPattern;
  * @error for empty queries or invalid regex syntax. */
 RhTextPattern *rh_text_pattern_new(const char *query, gboolean regex,
                                    gboolean case_sensitive, GError **error);
+/* Like rh_text_pattern_new(), with an optional whole-word constraint: matches
+ * must not be immediately preceded or followed by a word character. */
+RhTextPattern *rh_text_pattern_new_ex(const char *query, gboolean regex,
+                                      gboolean case_sensitive,
+                                      gboolean whole_word, GError **error);
 void rh_text_pattern_free(RhTextPattern *self);
 
 /* Find the first non-empty match whose byte start is >= @from. Returns TRUE
@@ -73,6 +78,7 @@ typedef struct {
     gsize max_file_size;      /* 0 = 2 MiB; larger files are skipped */
     const char *file_patterns;/* optional comma-separated globs (*.java,*.md) */
     gboolean include_archives;/* also scan text entries in workspace .jar/.zip */
+    gboolean whole_word;      /* match whole words only */
 } RhSearchOptions;
 
 RhSearchOptions rh_search_options_default(void);

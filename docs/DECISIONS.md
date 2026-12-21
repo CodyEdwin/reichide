@@ -723,3 +723,19 @@ Only Apply invokes the code action, preserving the existing whole-edit undo
 snapshot; quick fixes remain immediate. JS-style patches not representable as
 text edits (create/rename/delete resource operations) are outside the preview
 and handled by existing workspace-edit/resource handling.
+
+## ADR-044: Eclipse project model as Gradle dependency source and whole-word search (2026-12-20)
+
+**Decision:** `gradle.sync` requests `org.gradle.tooling.model.eclipse.EclipseProject`
+in addition to `GradleProject`/`BuildEnvironment` and serializes it under
+`project.eclipse`; any failure obtaining the optional model is swallowed so
+task/model sync still succeeds. The app keeps a deep copy of the last synced
+project as `project_model` and renders its source folders, output, resolved
+classpath (module/file, resolution flag, source/javadoc attachments), access
+rules, containers, project dependencies and Java settings in the Java Build
+Path window; the existing filesystem JAR scan remains as a fallback. Source
+and Javadoc attachments are shown as resolved paths by Gradle; download/edit
+controls remain future work.
+
+Whole-word search compiles patterns as `(?<!\w)(?:PATTERN)(?!\w)` so literal
+and regex searches (including alternations) share identical boundary rules.
