@@ -7,6 +7,7 @@
 #include "rh_test.h"
 
 #include <gio/gio.h>
+#include <string.h>
 #include <glib/gstdio.h>
 
 static void test_epf_to_xml(void) {
@@ -94,7 +95,6 @@ static void test_xml_and_import(void) {
     RH_CHECK(strstr(written, "value=\"tab\"") != NULL);
     g_free(written);
 
-    const char *copy_xml = NULL;
     RH_CHECK(rh_write_file_atomic(xml_path, xml, strlen(xml), &error));
     RH_CHECK(error == NULL);
     profile = NULL;
@@ -102,13 +102,11 @@ static void test_xml_and_import(void) {
     RH_CHECK(error == NULL);
     RH_CHECK_STR_EQ(profile, "Eclipse [built-in]");
     g_free(profile);
-    copy_xml = NULL;
     gsize len = 0;
     RH_CHECK(rh_read_file(out_xml, &written, &len, &error));
     RH_CHECK(error == NULL);
     RH_CHECK_STR_EQ(written, xml);
     g_free(written);
-    (void)copy_xml;
 
     RH_CHECK(!rh_formatter_import_file("/nonexistent-rh-fmt.epf", out_xml,
                                        NULL, &error));

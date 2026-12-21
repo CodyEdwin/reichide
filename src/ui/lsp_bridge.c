@@ -14,7 +14,9 @@
 
 #include "reichide/core/javasource.h"
 #include "reichide/core/markdown.h"
+#include "reichide/core/diff.h"
 #include "reichide/core/snippet.h"
+#include "reichide/core/textpatch.h"
 #include "reichide/core/textpos.h"
 #include "reichide/core/util.h"
 #include "reichide/core/workspace.h"
@@ -1485,6 +1487,222 @@ static void apply_workspace_edit(RhLspBridge *self, JsonNode *edit_node) {
     if (self->callbacks.workspace_edit_after != NULL) {
         self->callbacks.workspace_edit_after(edit_node, self->user_data);
     }
+}
+
+void rh_edit_preview_file_free(gpointer data) {
+    RhEditPreviewFile *file = data;
+    if (file == NULL) {
+        return;
+    }
+    g_free(file->uri);
+    g_free(file->path);
+    g_free(file->before);
+    g_free(file->after);
+    g_free(file);
+}
+
+typedef struct {
+    char *uri;
+    JsonNode *edits; /* borrowed from the WorkspaceEdit being previewed */
+} PreviewChange;
+
+static void preview_change_free(gpointer data) {
+    PreviewChange *change = data;
+    if (change == NULL) {
+        return;
+    }
+    g_free(change->uri);
+    g_free(change);
+}
+
+static void preview_add_change(GPtrArray *changes, GHashTable *seen,
+                               const char *uri, JsonNode *edits) {
+    if (uri == NULL || uri[0] == '\0' || edits == NULL ||
+        !JSON_NODE_HOLDS_ARRAY(edits) || g_hash_table_contains(seen, uri)) {
+        return;
+    }
+    g_hash_table_add(seen, g_strdup(uri));
+    PreviewChange *change = g_new0(PreviewChange, 1);
+    change->uri = g_strdup(uri);
+    change->edits = edits;
+    g_ptr_array_add(changes, change);
+}
+
+GPtrArray *rh_lsp_bridge_preview_workspace_edit(RhLspBridge *self,
+                                                JsonNode *edit_node) {
+    GPtrArray *result = g_ptr_array_new_with_free_func(
+        rh_edit_preview_file_free);
+    if (self == NULL || edit_node == NULL ||
+        !JSON_NODE_HOLDS_OBJECT(edit_node)) {
+        return result;
+    }
+    JsonObject *edit = json_node_get_object(edit_node);
+    GPtrArray *changes = g_ptr_array_new_with_free_func(preview_change_free);
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                             NULL);
+    if (json_object_has_member(edit, "changes")) {
+        JsonNode *changes_node = json_object_get_member(edit, "changes");
+        if (changes_node != NULL && JSON_NODE_HOLDS_OBJECT(changes_node)) {
+            JsonObject *obj = json_node_get_object(changes_node);
+            GList *members = json_object_get_members(obj);
+            for (GList *l = members; l != NULL; l = l->next) {
+                const char *uri = l->data;
+                JsonNode *edits = json_object_get_member(obj, uri);
+                preview_add_change(changes, seen, uri, edits);
+            }
+            g_list_free(members);
+        }
+    }
+    if (json_object_has_member(edit, "documentChanges")) {
+        JsonNode *changes_node = json_object_get_member(edit, "documentChanges");
+        if (changes_node != NULL && JSON_NODE_HOLDS_ARRAY(changes_node)) {
+            JsonArray *array = json_node_get_array(changes_node);
+            guint n = json_array_get_length(array);
+            for (guint i = 0; i < n; i++) {
+                JsonNode *node = json_array_get_element(array, i);
+                if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+                    continue;
+                }
+                JsonObject *change = json_node_get_object(node);
+                if (!json_object_has_member(change, "textDocument") ||
+                    !json_object_has_member(change, "edits")) {
+                    continue;
+                }
+                JsonNode *td_node = json_object_get_member(change,
+                                                           "textDocument");
+                JsonNode *edits_node = json_object_get_member(change, "edits");
+                if (td_node == NULL || !JSON_NODE_HOLDS_OBJECT(td_node) ||
+                    edits_node == NULL || !JSON_NODE_HOLDS_ARRAY(edits_node)) {
+                    continue;
+                }
+                JsonObject *td = json_node_get_object(td_node);
+                const char *uri = json_object_get_string_member_with_default(
+                    td, "uri", "");
+                int expected_version = json_object_has_member(td, "version")
+                    ? (int)json_object_get_int_member_with_default(td,
+                                                                   "version",
+                                                                   -1)
+                    : -1;
+                if (expected_version >= 0) {
+                    gboolean stale = FALSE;
+                    for (guint di = 0; di < self->docs->len; di++) {
+                        LspDoc *doc = g_ptr_array_index(self->docs, di);
+                        if (uri_matches(doc, uri) &&
+                            doc->version != expected_version) {
+                            stale = TRUE;
+                            break;
+                        }
+                    }
+                    if (stale) {
+                        continue;
+                    }
+                }
+                preview_add_change(changes, seen, uri, edits_node);
+            }
+        }
+    }
+    g_hash_table_destroy(seen);
+
+    for (guint i = 0; i < changes->len; i++) {
+        PreviewChange *change = g_ptr_array_index(changes, i);
+        char *before = NULL;
+        for (guint di = 0; di < self->docs->len; di++) {
+            LspDoc *doc = g_ptr_array_index(self->docs, di);
+            if (uri_matches(doc, change->uri)) {
+                before = rh_editor_get_text(doc->editor, NULL);
+                break;
+            }
+        }
+        GError *error = NULL;
+        char *path = g_filename_from_uri(change->uri, NULL, &error);
+        g_clear_error(&error);
+        if (before == NULL) {
+            if (path == NULL || !rh_read_file(path, &before, NULL, &error)) {
+                char *line = g_strdup_printf("[jdtls] Cannot preview %s: %s",
+                    path != NULL ? path : change->uri,
+                    error != NULL ? error->message : "unreadable file");
+                log_emit(self, line);
+                g_free(line);
+                g_clear_error(&error);
+                g_free(path);
+                continue;
+            }
+        }
+        if (path == NULL) {
+            path = g_strdup(change->uri);
+        }
+        JsonArray *edits = json_node_get_array(change->edits);
+        guint edit_count = json_array_get_length(edits);
+        RhTextPatch *patches = g_new0(RhTextPatch, edit_count > 0 ? edit_count : 1);
+        guint patch_count = 0;
+        for (guint ei = 0; ei < edit_count; ei++) {
+            JsonNode *node = json_array_get_element(edits, ei);
+            if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) {
+                continue;
+            }
+            JsonObject *obj = json_node_get_object(node);
+            if (!json_object_has_member(obj, "range") ||
+                !json_object_has_member(obj, "newText")) {
+                continue;
+            }
+            JsonNode *range_node = json_object_get_member(obj, "range");
+            if (range_node == NULL || !JSON_NODE_HOLDS_OBJECT(range_node)) {
+                continue;
+            }
+            JsonObject *range = json_node_get_object(range_node);
+            if (!json_object_has_member(range, "start") ||
+                !json_object_has_member(range, "end")) {
+                continue;
+            }
+            JsonObject *start = json_object_get_object_member(range, "start");
+            JsonObject *end = json_object_get_object_member(range, "end");
+            if (start == NULL || end == NULL) {
+                continue;
+            }
+            RhTextPatch *patch = &patches[patch_count++];
+            patch->start_line = (int)json_object_get_int_member_with_default(
+                start, "line", 0);
+            patch->start_character = (int)json_object_get_int_member_with_default(
+                start, "character", 0);
+            patch->end_line = (int)json_object_get_int_member_with_default(
+                end, "line", 0);
+            patch->end_character = (int)json_object_get_int_member_with_default(
+                end, "character", 0);
+            patch->new_text = json_object_get_string_member_with_default(
+                obj, "newText", "");
+        }
+        char *after = NULL;
+        gboolean ok = rh_text_apply_patches(before, patches, patch_count,
+                                            &after, &error);
+        g_free(patches);
+        if (!ok) {
+            char *line = g_strdup_printf("[jdtls] Cannot preview edits for %s: %s",
+                path, error != NULL ? error->message : "invalid edits");
+            log_emit(self, line);
+            g_free(line);
+            g_clear_error(&error);
+            g_free(path);
+            g_free(before);
+            continue;
+        }
+        if (strcmp(before, after) == 0) {
+            g_free(path);
+            g_free(before);
+            g_free(after);
+            continue;
+        }
+        RhEditPreviewFile *file = g_new0(RhEditPreviewFile, 1);
+        file->uri = g_strdup(change->uri);
+        file->path = path;
+        file->before = before;
+        file->after = after;
+        GPtrArray *diff = rh_diff_lines(before, after);
+        rh_diff_counts(diff, &file->added, &file->removed);
+        rh_diff_free(diff);
+        g_ptr_array_add(result, file);
+    }
+    g_ptr_array_unref(changes);
+    return result;
 }
 
 /* ---- semantic token scheduling --------------------------------------- */

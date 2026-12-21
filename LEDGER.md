@@ -515,3 +515,12 @@ Append-only narrative of decisions, incidents and verified results.
   covers env/workdir/args. Fixed settings open/close freeing RhRunConfigs and
   free run configs with app. `make test` passes 100 C + 24 Java = 124 cases
   (0 failed); smoke clean.
+
+- **2026-12-20 — 0.33.0 Eclipse formatter profile import + refactoring preview dialog.**
+  Added core/formatter_profile (EPF/prefs→JDT XML, XML validation/name
+  extraction, atomic import) and Java → Import Eclipse Formatter Profile…
+  action restarting jdtls with the new settings. Added core/textpatch (UTF-16
+  LSP patch application with overlap validation) + lsp_bridge preview API +
+  refactor_preview dialog invoked for refactor/source code actions with Apply
+  Changes/Cancel. Tests: test_formatter_profile, test_textpatch. `make test`
+  passes 105 C + 24 Java = 129 cases (0 failed); smoke clean.

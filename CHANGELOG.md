@@ -2,6 +2,28 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.33.0 — 2026-12-20
+
+- **Eclipse formatter profile import.** New pure `core/formatter_profile`
+  converts Eclipse `.epf` / `org.eclipse.jdt.core.prefs` formatter settings
+  (including `/instance/...` scoped keys and Java properties escapes) into a
+  JDT `CodeFormatterProfile` XML file, validates existing Eclipse formatter
+  XML, and extracts profile names. Added Java → Import Eclipse Formatter
+  Profile… which writes `~/.config/reichide/formatter-profile.xml`, updates
+  the formatter URL/profile settings, saves them, and restarts jdtls to apply
+  the profile.
+- **Refactoring preview dialog.** New pure `core/textpatch` applies LSP-style
+  UTF-16 positional edits (with overlap/range validation and deterministic
+  ordering) to compute before/after previews. `lsp_bridge` now exposes
+  `rh_lsp_bridge_preview_workspace_edit()`; refactor and source code actions
+  open a modal preview with a changed-files list, per-file `+adds/-removes`
+  counts, colored line diffs, and Apply Changes / Cancel before any document
+  or file is modified. Undo Last Refactoring still reverts the whole edit.
+- **Tests and verification.** Added `test_formatter_profile` and
+  `test_textpatch` (EPF/XML conversion and import errors, UTF-16/CRLF edits,
+  overlapping/out-of-range rejection). `make test` passes 105 C + 24 Java =
+  129 test cases (0 failed); smoke clean.
+
 ## 0.32.0 — 2026-12-20
 
 - **Saved Java run configurations.** New pure `core/java_runs` module persists

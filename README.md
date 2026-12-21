@@ -103,7 +103,9 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   one-click plain-project conversion to Gradle, Javadoc location settings,
   `java.project.import` synchronization after LSP startup/Gradle sync, and
   saved Java run/debug configurations with environment variables, working
-  directory, VM/program arguments, and re-run last launch.
+  directory, VM/program arguments, and re-run last launch, Eclipse formatter
+  profile import (`.epf`/XML), and changed-files + diff preview before
+  applying refactor/source actions.
 - **Engine**: newline-delimited JSON-RPC over stdio; Gradle installation
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader

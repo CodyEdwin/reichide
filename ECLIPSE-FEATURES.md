@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.32.0).
+ReichIDE (as of 0.33.0).
 
 ---
 
@@ -177,8 +177,8 @@ ReichIDE (as of 0.32.0).
 - [x] Extract method/variable/constant/field/interface
 - [x] Inline variable/method
 - [x] Change method signature (parameters, exceptions, return type)
-- [~] Undoable multi-file refactorings as a single atomic operation
-- [~] Refactoring preview dialog (changed files + diff)
+- [x] Undoable multi-file refactorings as a single atomic operation
+- [x] Refactoring preview dialog (changed files + diff)
 - [x] Workspace edit version checks and stale-document handling for closed files
 
 ## 11. Formatting
@@ -187,7 +187,7 @@ ReichIDE (as of 0.32.0).
 - [x] Format selection/range (`textDocument/rangeFormatting`)
 - [~] Format on type (`textDocument/onTypeFormatting`)
 - [x] Format on save (configurable per workspace)
-- [~] Eclipse formatter profiles (`java.format.settings.url`, profile name)
+- [x] Eclipse formatter profiles (`java.format.settings.url`, profile name)
       and import from Eclipse `.epf`/XML formatter settings
 - [~] Line wrapping, indentation, blank lines, brace style, comment formatting options
 - [x] Organize imports (`Shift+Alt+O`, `source.organizeImports`) — exists as code action

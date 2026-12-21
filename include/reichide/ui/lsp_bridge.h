@@ -89,6 +89,19 @@ typedef void (*RhLspActionableFunc)(const char *type, const char *message,
  * undo and audit logging). @edit is borrowed for the call. */
 typedef void (*RhLspWorkspaceEditFunc)(JsonNode *edit, gpointer user_data);
 
+/* One document changed by a WorkspaceEdit preview; strings are owned by the
+ * preview file and freed with rh_edit_preview_file_free(). */
+typedef struct {
+    char *uri;
+    char *path;
+    char *before;
+    char *after;
+    int added;
+    int removed;
+} RhEditPreviewFile;
+
+void rh_edit_preview_file_free(gpointer data);
+
 typedef struct {
     RhLspStatusFunc status;
     RhLspLogFunc log;
@@ -255,6 +268,11 @@ void rh_lsp_bridge_file_renamed(RhLspBridge *self, const char *old_path,
 void rh_lsp_bridge_configure(RhLspBridge *self, const RhSettings *settings);
 /* Apply a standalone WorkspaceEdit JSON object (used by tests/peek actions). */
 void rh_lsp_bridge_apply_workspace_edit(RhLspBridge *self, JsonNode *edit);
+/* Compute before/after previews for a WorkspaceEdit without modifying any
+ * document or file. Returns a GPtrArray of RhEditPreviewFile* (free with
+ * g_ptr_array_unref); documents with no net change are omitted. */
+GPtrArray *rh_lsp_bridge_preview_workspace_edit(RhLspBridge *self,
+                                                JsonNode *edit);
 /* Request linked editing ranges at cursor; results via linked_editing. */
 void rh_lsp_bridge_linked_editing(RhLspBridge *self, RhEditor *editor);
 

@@ -707,3 +707,19 @@ with `java -agentlib:jdwp=...` through `ProcessBuilder` (cwd/env/program args),
 attaches to a reserved loopback port, emits `debug.started`, and resumes after
 250 ms so the client can install breakpoints first. Early launch failures
 return captured process output.
+
+## ADR-043: Formatter profile import and preview-before-apply for refactorings (2026-12-20)
+
+**Decision:** Formatter profile conversion is a pure core transform
+(`rh_formatter_epf_to_xml`) that accepts Eclipse EPF, JDT prefs and XML,
+normalizes `/instance/<plugin>/` key prefixes, unescapes Java properties, and
+emits a sorted single-profile `CodeFormatterProfile` XML. Import writes
+`$XDG_CONFIG_HOME/reichide/formatter-profile.xml`, persists formatter
+url/profile settings and restarts jdtls. WorkspaceEdit previews are computed
+without mutating documents via `core/textpatch` (UTF-16 columns, CRLF-aware,
+overlap rejection), collected by `rh_lsp_bridge_preview_workspace_edit()`, and
+shown by `ui/refactor_preview` for `refactor*` and `source*` code actions.
+Only Apply invokes the code action, preserving the existing whole-edit undo
+snapshot; quick fixes remain immediate. JS-style patches not representable as
+text edits (create/rename/delete resource operations) are outside the preview
+and handled by existing workspace-edit/resource handling.

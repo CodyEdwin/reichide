@@ -18,6 +18,12 @@ typedef struct {
     char *preferred_name;
 } XmlInfo;
 
+static gint compare_string_keys(gconstpointer a, gconstpointer b,
+                                gpointer user_data) {
+    (void)user_data;
+    return g_strcmp0((const char *)a, (const char *)b);
+}
+
 static char *xml_escape(const char *value) {
     GString *out = g_string_new(NULL);
     for (const char *p = value != NULL ? value : ""; *p != '\0'; p++) {
@@ -131,8 +137,8 @@ gboolean rh_formatter_epf_to_xml(const char *epf_text, const char *profile_name,
                     "Formatter profile text is empty");
         return FALSE;
     }
-    GTree *settings = g_tree_new_full(
-        (GCompareDataFunc)g_strcmp0, NULL, g_free, g_free);
+    GTree *settings = g_tree_new_full(compare_string_keys, NULL, g_free,
+                                      g_free);
     char **lines = g_strsplit_set(epf_text, "\r\n", -1);
     for (guint i = 0; lines[i] != NULL; i++) {
         char *line = g_strstrip(lines[i]);

@@ -33,6 +33,7 @@
 #include "reichide/core/tasks.h"
 #include "reichide/core/templates.h"
 #include "reichide/core/word_completion.h"
+#include "reichide/core/formatter_profile.h"
 #include "reichide/core/fileops.h"
 #include "reichide/core/project.h"
 #include "reichide/core/projects.h"
@@ -60,6 +61,7 @@
 #include "reichide/ui/project_selector.h"
 #include "reichide/ui/quick_open.h"
 #include "reichide/ui/quick_pick.h"
+#include "reichide/ui/refactor_preview.h"
 #include "reichide/ui/run_configs_dialog.h"
 #include "reichide/ui/java_runs_dialog.h"
 #include "reichide/ui/project_tree.h"
@@ -524,6 +526,9 @@ static void action_editor_zoom_reset(GSimpleAction *action,
                                      GVariant *parameter, gpointer user_data);
 static void action_java_build_path(GSimpleAction *action, GVariant *parameter,
                                    gpointer user_data);
+static void action_import_formatter_profile(GSimpleAction *action,
+                                            GVariant *parameter,
+                                            gpointer user_data);
 static void show_toast(RhApp *self, const char *message);
 static void action_preview_markdown(GSimpleAction *action, GVariant *parameter,
                                     gpointer user_data);
@@ -6285,6 +6290,61 @@ static void action_editor_zoom_reset(GSimpleAction *action,
     editor_zoom_by(self, 12 - rh_settings_get_font_size(self->settings));
 }
 
+static void on_formatter_profile_chosen(const char *path, gpointer user_data) {
+    RhApp *self = user_data;
+    if (self == NULL || path == NULL || path[0] == '\0') {
+        return;
+    }
+    char *dir = rh_config_dir();
+    char *target = g_build_filename(dir, "formatter-profile.xml", NULL);
+    g_free(dir);
+    char *profile = NULL;
+    GError *error = NULL;
+    if (!rh_formatter_import_file(path, target, &profile, &error)) {
+        char *msg = g_strdup_printf("==> Cannot import formatter profile: %s",
+            error != NULL ? error->message : "unknown error");
+        append_output(self, msg);
+        g_free(msg);
+        g_clear_error(&error);
+        g_free(target);
+        return;
+    }
+    rh_settings_set_formatter_url(self->settings, target);
+    rh_settings_set_formatter_profile(
+        self->settings, profile != NULL ? profile : "ReichIDE Imported");
+    save_settings_file(self);
+    char *msg = g_strdup_printf(
+        "==> Imported Eclipse formatter profile '%s' from %s",
+        profile != NULL ? profile : "ReichIDE Imported", path);
+    append_output(self, msg);
+    g_free(msg);
+    show_toast(self, "Formatter profile imported");
+    const char *root = project_root(self);
+    if (root != NULL && self->lsp != NULL && !self->smoke &&
+        ensure_engine(self)) {
+        rh_lsp_bridge_restart(self->lsp, root, self->settings);
+    }
+    g_free(profile);
+    g_free(target);
+}
+
+static void action_import_formatter_profile(GSimpleAction *action,
+                                            GVariant *parameter,
+                                            gpointer user_data) {
+    (void)action;
+    (void)parameter;
+    RhApp *self = user_data;
+    RhFileChooserOptions opts = {
+        .title = "Import Eclipse Formatter Profile",
+        .accept_label = "Import",
+        .mode = RH_FILE_CHOOSER_OPEN_FILE,
+        .initial_folder = project_root(self) != NULL ? project_root(self) : NULL,
+        .initial_name = NULL,
+    };
+    rh_file_chooser_present(self->window, &opts,
+                            on_formatter_profile_chosen, self);
+}
+
 static void action_java_build_path(GSimpleAction *action, GVariant *parameter,
                                    gpointer user_data) {
     (void)action; (void)parameter;
@@ -7352,6 +7412,7 @@ static const CommandDef COMMAND_DEFS[] = {
     {"new-junit-test", "New JUnit Test Case…", "File"},
     {"new-source-folder", "New Source Folder…", "File"},
     {"java-build-path", "Java Build Path & Dependencies…", "Java"},
+    {"import-formatter-profile", "Import Eclipse Formatter Profile…", "Java"},
     {"editor-zoom-in", "Zoom In", "View"},
     {"editor-zoom-out", "Zoom Out", "View"},
     {"editor-zoom-reset", "Reset Zoom", "View"},
@@ -8349,13 +8410,84 @@ static void on_lsp_hover_range(RhEditor *editor, int start_char,
     rh_editor_set_hover_range(editor, start_char, end_char);
 }
 
+typedef struct {
+    RhApp *app;
+    JsonNode *action;
+} CodeActionPreviewCtx;
+
+static void on_code_action_preview_apply(gpointer user_data) {
+    CodeActionPreviewCtx *ctx = user_data;
+    if (ctx == NULL || ctx->app == NULL || ctx->action == NULL) {
+        return;
+    }
+    RhApp *self = ctx->app;
+    rh_lsp_bridge_apply_code_action(self->lsp, active_editor(self),
+                                    ctx->action);
+}
+
+static void on_code_action_preview_destroy(gpointer user_data) {
+    CodeActionPreviewCtx *ctx = user_data;
+    if (ctx == NULL) {
+        return;
+    }
+    if (ctx->action != NULL) {
+        json_node_free(ctx->action);
+    }
+    g_free(ctx);
+}
+
+static gboolean code_action_prefers_preview(JsonObject *action) {
+    if (action == NULL || !json_object_has_member(action, "edit")) {
+        return FALSE;
+    }
+    const char *kind = json_object_get_string_member_with_default(
+        action, "kind", "");
+    return g_str_has_prefix(kind, "refactor") ||
+           g_str_has_prefix(kind, "source");
+}
+
+static void apply_code_action_with_preview(RhApp *self, RhEditor *editor,
+                                           JsonNode *action) {
+    if (self == NULL || action == NULL) {
+        return;
+    }
+    if (self->lsp != NULL && JSON_NODE_HOLDS_OBJECT(action)) {
+        JsonObject *obj = json_node_get_object(action);
+        if (code_action_prefers_preview(obj)) {
+            JsonNode *edit_node = json_object_get_member(obj, "edit");
+            GPtrArray *previews =
+                rh_lsp_bridge_preview_workspace_edit(self->lsp, edit_node);
+            if (previews != NULL && previews->len > 0) {
+                const char *title = json_object_get_string_member_with_default(
+                    obj, "title", "Refactoring");
+                char *window_title = g_strdup_printf("Preview: %s", title);
+                CodeActionPreviewCtx *ctx = g_new0(CodeActionPreviewCtx, 1);
+                ctx->app = self;
+                ctx->action = json_node_copy(action);
+                rh_refactor_preview_present(self->window, window_title,
+                                            previews,
+                                            on_code_action_preview_apply,
+                                            on_code_action_preview_destroy,
+                                            ctx);
+                g_free(window_title);
+                g_ptr_array_unref(previews);
+                return;
+            }
+            if (previews != NULL) {
+                g_ptr_array_unref(previews);
+            }
+        }
+    }
+    rh_lsp_bridge_apply_code_action(self->lsp, editor, action);
+}
+
 static void on_lsp_code_action_resolved(RhEditor *editor, JsonNode *action,
                                         gpointer user_data) {
     RhApp *self = user_data;
     if (self == NULL || editor == NULL || action == NULL) {
         return;
     }
-    rh_lsp_bridge_apply_code_action(self->lsp, editor, action);
+    apply_code_action_with_preview(self, editor, action);
 }
 
 static void client_command_collect(JsonNode *node, char **uri, int *line,
@@ -9254,7 +9386,7 @@ static void code_action_apply_row(CodeActionDialog *dlg, GtkListBoxRow *row) {
         JsonObject *action = json_node_get_object(copy);
         if (json_object_has_member(action, "edit") ||
             json_object_has_member(action, "command")) {
-            rh_lsp_bridge_apply_code_action(app->lsp, editor, copy);
+            apply_code_action_with_preview(app, editor, copy);
         } else {
             rh_lsp_bridge_resolve_code_action(app->lsp, editor, copy);
         }
@@ -10541,6 +10673,8 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.compare-history</attribute></item>"
     "      </section>"
     "      <section>"
+    "        <item><attribute name='label'>Import Eclipse Formatter Profile…</attribute>"
+    "          <attribute name='action'>app.import-formatter-profile</attribute></item>"
     "        <item><attribute name='label'>Java Build Path &amp; Dependencies…</attribute>"
     "          <attribute name='action'>app.java-build-path</attribute></item>"
     "        <item><attribute name='label'>Restart Language Server</attribute>"
@@ -11618,6 +11752,7 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "new-junit-test", .activate = action_new_junit_test},
         {.name = "new-source-folder", .activate = action_new_source_folder},
         {.name = "java-build-path", .activate = action_java_build_path},
+        {.name = "import-formatter-profile", .activate = action_import_formatter_profile},
         {.name = "editor-zoom-in", .activate = action_editor_zoom_in},
         {.name = "editor-zoom-out", .activate = action_editor_zoom_out},
         {.name = "editor-zoom-reset", .activate = action_editor_zoom_reset},
