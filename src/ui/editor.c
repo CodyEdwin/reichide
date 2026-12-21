@@ -3873,6 +3873,88 @@ static void refresh_extra_cursor_overlays(RhEditor *self) {
     position_extra_cursor_widgets(self);
 }
 
+void rh_editor_clear_extra_cursors(RhEditor *self) {
+    if (self == NULL) {
+        return;
+    }
+    clear_extra_cursors(self);
+}
+
+static void add_cursor_vertical(RhEditor *self, int direction) {
+    if (self == NULL || self->buffer == NULL || self->extra_cursors == NULL ||
+        (direction != 1 && direction != -1)) {
+        return;
+    }
+    int total_lines = gtk_text_buffer_get_line_count(self->buffer);
+    if (total_lines <= 1) {
+        return;
+    }
+    GArray *sources = g_array_new(FALSE, FALSE, sizeof(int));
+    int primary = rh_editor_get_cursor_offset(self);
+    g_array_append_val(sources, primary);
+    for (guint i = 0; i < self->extra_cursors->len; i++) {
+        int p = g_array_index(self->extra_cursors, int, i);
+        g_array_append_val(sources, p);
+    }
+    GArray *targets = g_array_new(FALSE, FALSE, sizeof(int));
+    for (guint i = 0; i < sources->len; i++) {
+        int pos = g_array_index(sources, int, i);
+        GtkTextIter iter;
+        gtk_text_buffer_get_iter_at_offset(self->buffer, &iter, pos);
+        int line = gtk_text_iter_get_line(&iter);
+        int column = gtk_text_iter_get_line_offset(&iter);
+        int target_line = line + direction;
+        if (target_line < 0 || target_line >= total_lines) {
+            continue;
+        }
+        GtkTextIter target;
+        gtk_text_buffer_get_iter_at_line(self->buffer, &target, target_line);
+        GtkTextIter line_end = target;
+        if (!gtk_text_iter_ends_line(&line_end)) {
+            gtk_text_iter_forward_to_line_end(&line_end);
+        }
+        int line_len = gtk_text_iter_get_line_offset(&line_end);
+        gtk_text_iter_set_line_offset(&target, MIN(column, line_len));
+        int target_offset = gtk_text_iter_get_offset(&target);
+        if (target_offset == primary) {
+            continue;
+        }
+        gboolean exists = FALSE;
+        for (guint j = 0; j < self->extra_cursors->len; j++) {
+            if ((int)g_array_index(self->extra_cursors, int, j) ==
+                target_offset) {
+                exists = TRUE;
+                break;
+            }
+        }
+        for (guint j = 0; j < targets->len && !exists; j++) {
+            if ((int)g_array_index(targets, int, j) == target_offset) {
+                exists = TRUE;
+            }
+        }
+        if (!exists) {
+            g_array_append_val(targets, target_offset);
+        }
+    }
+    if (targets->len > 0) {
+        for (guint i = 0; i < targets->len; i++) {
+            int offset = g_array_index(targets, int, i);
+            g_array_append_val(self->extra_cursors, offset);
+        }
+        refresh_extra_cursor_overlays(self);
+    }
+    g_array_free(targets, TRUE);
+    g_array_free(sources, TRUE);
+}
+
+void rh_editor_add_cursor_above(RhEditor *self) {
+    add_cursor_vertical(self, -1);
+}
+
+void rh_editor_add_cursor_below(RhEditor *self) {
+    add_cursor_vertical(self, 1);
+}
+
 static gboolean apply_multi_cursor_edit(RhEditor *self, int op,
                                         const char *insert_text) {
     if (self == NULL || self->buffer == NULL || self->extra_cursors == NULL) {

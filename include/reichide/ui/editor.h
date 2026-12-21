@@ -76,6 +76,12 @@ void rh_editor_apply_settings(RhEditor *self, const RhSettings *settings);
 void rh_editor_undo(RhEditor *self);
 void rh_editor_redo(RhEditor *self);
 void rh_editor_focus(RhEditor *self);
+/* Multi-cursor helpers: Alt+Click already adds cursors; these add a cursor
+ * one line above/below every active cursor at the same column (column
+ * selection) and clear extra cursors explicitly. */
+void rh_editor_add_cursor_above(RhEditor *self);
+void rh_editor_add_cursor_below(RhEditor *self);
+void rh_editor_clear_extra_cursors(RhEditor *self);
 
 /* Subscribe to dirty changes / cursor movement. Only one subscriber per
  * callback kind; pass NULL to clear. */

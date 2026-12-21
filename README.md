@@ -106,7 +106,8 @@ OpenCode ACP integration, and zero heavyweight runtimes.
   directory, VM/program arguments, and re-run last launch, Eclipse formatter
   profile import (`.epf`/XML), changed-files + diff preview before applying
   refactor/source actions, resolved Gradle classpath/dependency/source
-  attachment display in the Java Build Path, and whole-word workspace search.
+  attachment display in the Java Build Path, whole-word workspace search, and
+  column multi-cursor editing (`Ctrl+Alt+↑/↓`, Alt+Click).
 - **Engine**: newline-delimited JSON-RPC over stdio; Gradle installation
   discovery, Tooling API project sync and async task execution with streaming
   output/cancel. Tooling API jars are loaded in an isolated child class loader

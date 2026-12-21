@@ -739,3 +739,14 @@ controls remain future work.
 
 Whole-word search compiles patterns as `(?<!\w)(?:PATTERN)(?!\w)` so literal
 and regex searches (including alternations) share identical boundary rules.
+
+## ADR-045: Column multi-cursor as vertical cursor expansion (2026-12-20)
+
+**Decision:** Column selection is implemented by expanding every active cursor
+(primary plus Alt+Click extras) one line above/below at the same 0-based
+line offset, clamped to each target line's length and deduplicated against
+existing cursors. The existing `extra_cursors` overlay/edit machinery handles
+all resulting edits; Escape, a plain click, or Clear Extra Cursors resets.
+This keeps cursor state simple and avoids a separate rectangular selection
+model while covering column editing; a mouse drag-rectangle remains future
+polish.

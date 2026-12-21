@@ -39,6 +39,8 @@ static const char *const DEFAULT_KEYS[][2] = {
     {"app.editor-duplicate", "<Control>d"},
     {"app.editor-move-up", "<Alt>Up"},
     {"app.editor-move-down", "<Alt>Down"},
+    {"app.editor-cursor-above", "<Control><Alt>Up"},
+    {"app.editor-cursor-below", "<Control><Alt>Down"},
     {"app.settings", "<Control>comma"},
     {"app.gradle-sync", "<Control><Alt>s"},
     {"app.gradle-rerun", "F9"},

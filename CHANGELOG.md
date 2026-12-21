@@ -2,6 +2,22 @@
 
 SemVer; see `VERSIONING.md`.
 
+## 0.35.0 — 2026-12-20
+
+- **Column multi-cursor editing.** Added `rh_editor_add_cursor_above()` /
+  `rh_editor_add_cursor_below()` / `rh_editor_clear_extra_cursors()`: every
+  active cursor spawns another cursor one line up/down at the same column
+  (clamped at line ends, deduplicated), enabling rectangular column edits
+  alongside existing Alt+Click multi-cursor, typing, Backspace/Delete, Enter
+  and Tab. Exposed as Edit menu and command-palette actions with default
+  shortcuts `Ctrl+Alt+Up` / `Ctrl+Alt+Down`.
+- **Checklist audit.** Recorded already-integrated Eclipse features:
+  on-type formatting (`;`, `}`, newline), source/target compliance forwarding,
+  automatic multi-JDK `java.configuration.runtimes` discovery + project JDK
+  selection, and clarified remaining partial wizard/multi-cursor notes.
+- **Tests and verification.** `make test` passes 106 C + 24 Java = 130 test
+  cases (0 failed); smoke clean.
+
 ## 0.34.0 — 2026-12-20
 
 - **Resolved Gradle dependency & classpath model.** `gradle.sync` now also

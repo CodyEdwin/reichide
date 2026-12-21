@@ -7581,6 +7581,9 @@ static const CommandDef COMMAND_DEFS[] = {
     {"editor-duplicate", "Duplicate Line/Selection", "Edit"},
     {"editor-move-up", "Move Lines Up", "Edit"},
     {"editor-move-down", "Move Lines Down", "Edit"},
+    {"editor-cursor-above", "Add Cursor Above (Column)", "Edit"},
+    {"editor-cursor-below", "Add Cursor Below (Column)", "Edit"},
+    {"editor-cursor-clear", "Clear Extra Cursors", "Edit"},
     {"show-problems", "Show Problems", "View"},
     {"terminal", "Toggle Terminal", "View"},
     {"settings", "Open Settings…", "View"},
@@ -7721,6 +7724,36 @@ static void action_editor_duplicate(GSimpleAction *action, GVariant *parameter,
     RhEditor *editor = active_editor(self);
     if (editor != NULL) {
         rh_editor_duplicate(editor);
+    }
+}
+
+static void action_editor_cursor_above(GSimpleAction *action,
+                                       GVariant *parameter,
+                                       gpointer user_data) {
+    (void)action; (void)parameter;
+    RhEditor *editor = active_editor(user_data);
+    if (editor != NULL) {
+        rh_editor_add_cursor_above(editor);
+    }
+}
+
+static void action_editor_cursor_below(GSimpleAction *action,
+                                       GVariant *parameter,
+                                       gpointer user_data) {
+    (void)action; (void)parameter;
+    RhEditor *editor = active_editor(user_data);
+    if (editor != NULL) {
+        rh_editor_add_cursor_below(editor);
+    }
+}
+
+static void action_editor_cursor_clear(GSimpleAction *action,
+                                       GVariant *parameter,
+                                       gpointer user_data) {
+    (void)action; (void)parameter;
+    RhEditor *editor = active_editor(user_data);
+    if (editor != NULL) {
+        rh_editor_clear_extra_cursors(editor);
     }
 }
 
@@ -10789,6 +10822,12 @@ static const char *const MENU_XML =
     "          <attribute name='action'>app.editor-move-up</attribute></item>"
     "        <item><attribute name='label'>Move Lines Down</attribute>"
     "          <attribute name='action'>app.editor-move-down</attribute></item>"
+    "        <item><attribute name='label'>Add Cursor Above (Column)</attribute>"
+    "          <attribute name='action'>app.editor-cursor-above</attribute></item>"
+    "        <item><attribute name='label'>Add Cursor Below (Column)</attribute>"
+    "          <attribute name='action'>app.editor-cursor-below</attribute></item>"
+    "        <item><attribute name='label'>Clear Extra Cursors</attribute>"
+    "          <attribute name='action'>app.editor-cursor-clear</attribute></item>"
     "      </section>"
     "      <section>"
     "        <item><attribute name='label'>Line Endings: LF</attribute>"
@@ -11916,6 +11955,9 @@ void rh_app_startup(GApplication *application, gpointer user_data) {
         {.name = "editor-duplicate", .activate = action_editor_duplicate},
         {.name = "editor-move-up", .activate = action_editor_move_up},
         {.name = "editor-move-down", .activate = action_editor_move_down},
+        {.name = "editor-cursor-above", .activate = action_editor_cursor_above},
+        {.name = "editor-cursor-below", .activate = action_editor_cursor_below},
+        {.name = "editor-cursor-clear", .activate = action_editor_cursor_clear},
         {.name = "toggle-sidebar", .activate = NULL,
          .state = "true", .change_state = on_toggle_sidebar_change},
         {.name = "toggle-output", .activate = NULL,

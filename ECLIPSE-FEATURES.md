@@ -6,7 +6,7 @@ its LSP client. Organized by area, with the relevant LSP method/feature in
 parentheses where applicable, so each item can be mapped to UI and engine work.
 
 Legend: **[ ]** not yet integrated · **[~]** partial · **[x]** integrated in
-ReichIDE (as of 0.34.0).
+ReichIDE (as of 0.35.0).
 
 ---
 
@@ -22,8 +22,8 @@ ReichIDE (as of 0.34.0).
 - [x] Project import/update notifications and progress reporting (`$/progress`, `window/workDoneProgress/create`)
 - [x] Gradle classpath/source-root handoff (via jdtls project initialization options)
 - [~] Annotation processing configuration (`java.project.annotationProcessing` / compiler preferences)
-- [~] Source/target Java version and compliance configuration
-- [~] Multiple JDK/runtime configuration per project (`java.configuration.runtimes`)
+- [x] Source/target Java version and compliance configuration
+- [x] Multiple JDK/runtime configuration per project (`java.configuration.runtimes`)
 - [x] Inlay hints toggle and refresh (`workspace/inlayHint/refresh`)
 - [x] Semantic tokens refresh (`workspace/semanticTokens/refresh`)
 - [x] Code lens refresh (`workspace/codeLens/refresh`)
@@ -38,7 +38,7 @@ ReichIDE (as of 0.34.0).
 - [x] Closing-delimiter skip on typing
 - [x] Paired backspace for empty delimiter pairs
 - [x] Smart brace Enter with indentation
-- [~] On-type formatting (`textDocument/onTypeFormatting`: `;`, `}`, newline)
+- [x] On-type formatting (`textDocument/onTypeFormatting`: `;`, `}`, newline)
 - [x] Auto-indentation for comments/Javadoc (`/*`, `*`)
 - [~] Toggle block/line comment and Javadoc comment generation (`/**` + Enter)
 - [x] Import statement auto-insertion / quick fix imports while typing
@@ -213,7 +213,7 @@ ReichIDE (as of 0.34.0).
 - [~] Linked editing ranges (`textDocument/linkedEditingRange`)
 - [x] Document highlight occurrences (`textDocument/documentHighlight`)
 - [x] Folding structure-aware vs indentation-based (comments, imports, regions)
-- [~] Multi-cursor editing and rectangular selection
+- [~] Multi-cursor editing and rectangular selection (Alt+Click, typing/delete/Enter/Tab across cursors, Ctrl+Alt+↑/↓ column cursors; drag rectangle pending)
 - [x] Compare editor (diff two files/versions) and local history
 - [~] Binary/source attachment viewer for JAR entries
 - [x] Markdown/Javadoc preview for `README.md` and docs
@@ -242,7 +242,7 @@ ReichIDE (as of 0.34.0).
 - [x] Workspace chooser and project import/open/new project wizards (basic)
 - [x] New Java Package / Class / Interface / Enum / Record / Annotation wizards
       with signature generation (constructors, main, superclass, interfaces)
-- [~] New Source Folder / New JUnit Test Case / New Gradle build file wizards
+- [~] New Source Folder / New JUnit Test Case / New Gradle build file wizards (source folder + JUnit done; Gradle file wizard pending)
 - [~] Project properties: compiler compliance, source/target, encoding,
       formatter, save actions, code style
 - [~] Package Explorer grouping (packages, source folders, libraries, projects)

@@ -535,3 +535,9 @@ Append-only narrative of decisions, incidents and verified results.
   toggle. `make test` passes 106 C + 24 Java = 130 cases (0 failed); smoke
   clean. (Also fixed Code-tab Android IME typing duplication in ReichArch
   0.0.108: capture-phase composition/input handling in terminal asset.)
+
+- **2026-12-20 — 0.35.0 column multi-cursor + checklist audit.**
+  Editor gained add cursor above/below/clear APIs, Edit menu + palette
+  actions, and Ctrl+Alt+Up/Down default keybindings; checklist audited for
+  on-type formatting, compliance, multi-JDK runtimes and wizard notes. `make
+  test` passes 106 C + 24 Java = 130 cases (0 failed); smoke clean.
